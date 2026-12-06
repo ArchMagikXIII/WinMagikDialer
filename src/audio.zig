@@ -282,6 +282,21 @@ test "wav writer produces a valid header" {
     try std.testing.expectEqual(@as(u64, 44 + frame_pcm_bytes), size);
 }
 
+test "wav finalise reports a file it cannot patch" {
+    const path = "zig-cache-test-audio-unwritable.wav";
+    var w = try WavWriter.create(path);
+    defer std.fs.cwd().deleteFile(path) catch {};
+    var samples: [frame_samples]i16 = undefined;
+    for (&samples) |*s| s.* = 1000;
+    try w.writeSamples(&samples);
+
+    // Swap in a read-only handle so the header patch cannot land: the caller has
+    // to hear about it instead of keeping a file that claims a wrong size.
+    w.file.close();
+    w.file = try std.fs.cwd().openFile(path, .{ .mode = .read_only });
+    try std.testing.expect(std.meta.isError(w.close()));
+}
+
 test "wav writer honours a 16 kHz rate" {
     const path = "zig-cache-test-audio16.wav";
     var w = try WavWriter.createWithRate(path, 16000);
