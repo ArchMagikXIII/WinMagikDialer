@@ -108,10 +108,12 @@ WebView2 runtime (ships with Edge). The build script also looks for Zig in
 `%LOCALAPPDATA%\Programs\zig-x86_64-windows-0.14.1\zig.exe`.
 
 `zig build test` builds the unit tests in `ReleaseSafe`: safety checks stay on,
-but std does not print its Debug-only `error.Unexpected` stack dumps.
+but std does not print its Debug-only `error.Unexpected` stack dumps. Pass
+`-Dtest-debug` when that trace is the thing you are chasing.
 
 ```powershell
 zig build test                     # core unit tests (ReleaseSafe)
+zig build test -Dtest-debug        # same tests in Debug, with stack traces
 zig build check-windows            # compile-only Windows cross-check
 .\build-windows.ps1                # standalone app in dist\VoIPDialer
 .\build-windows.ps1 -Run           # build and launch
@@ -132,6 +134,32 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
   `OPTIONS` ping times out instead of hanging);
 - closing the window exits the host and leaves no `voipdialer-backend.exe`;
 - `dist\VoIPDialer\dialer.toml` survives rebuilds.
+
+### Local SIP check without a PBX
+
+`tests/fake_sip_server.py` (upstream) speaks digest REGISTER, OPTIONS,
+INVITE/ACK/BYE with an SDP answer and a 440 Hz RTP stream, inbound MESSAGE,
+call waiting and video, and logs everything it handles. Do not add a second
+stub next to it: this one covers the whole signalling and media surface, and
+keeping the upstream file means no merge churn.
+
+On Windows it needs `python` (there is no `python3` alias) and a config that
+registers `1001` with password `secret`. Python is only needed for this
+optional check.
+
+```powershell
+python tests\fake_sip_server.py 25060
+# second window; dialer.toml must use [server] host/port 127.0.0.1:25060,
+# register = true, and [account] username 1001 / password secret
+$env:VOIPDIALER_CONFIG = "C:\path\to\that\dialer.toml"
+.\zig-out\bin\voipdialer.exe doctor      # "answered OPTIONS" + registration
+( sleep 9; Echo h ) | .\zig-out\bin\voipdialer.exe call 1002
+```
+
+The server log should show `digest check: ok`, `INVITE answered (200 OK with
+SDP)`, the RTP stream, `RTCP SR from client` and the BYE; together those show
+signalling and media both flow. `tests/integration_test.sh` automates the same
+run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Windows-specific behaviour
 

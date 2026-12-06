@@ -40,11 +40,13 @@ pub fn build(b: *std.Build) void {
 
     // ReleaseSafe keeps every safety check but drops std's Debug-only
     // "error.Unexpected" stack dumps, which a test that exercises a failing
-    // syscall would otherwise print on Windows.
+    // syscall would otherwise print on Windows. Pass -Dtest-debug when a
+    // trace is exactly what you need.
+    const test_debug = b.option(bool, "test-debug", "Build the unit tests in Debug") orelse false;
     const unit_tests = b.addTest(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = if (test_debug) .Debug else .ReleaseSafe,
     });
     unit_tests.linkLibC();
     const run_unit_tests = b.addRunArtifact(unit_tests);
