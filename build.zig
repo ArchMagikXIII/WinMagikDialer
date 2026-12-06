@@ -38,10 +38,13 @@ pub fn build(b: *std.Build) void {
     const check_windows = b.step("check-windows", "Cross-compile for x86_64-windows-gnu (compile check only)");
     check_windows.dependOn(&windows_exe.step);
 
+    // ReleaseSafe keeps every safety check but drops std's Debug-only
+    // "error.Unexpected" stack dumps, which a test that exercises a failing
+    // syscall would otherwise print on Windows.
     const unit_tests = b.addTest(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
-        .optimize = optimize,
+        .optimize = .ReleaseSafe,
     });
     unit_tests.linkLibC();
     const run_unit_tests = b.addRunArtifact(unit_tests);

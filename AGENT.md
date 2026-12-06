@@ -107,8 +107,11 @@ Prerequisites: Zig 0.14.1, Windows 10/11, .NET Framework 4.x (`csc.exe`) and the
 WebView2 runtime (ships with Edge). The build script also looks for Zig in
 `%LOCALAPPDATA%\Programs\zig-x86_64-windows-0.14.1\zig.exe`.
 
+`zig build test` builds the unit tests in `ReleaseSafe`: safety checks stay on,
+but std does not print its Debug-only `error.Unexpected` stack dumps.
+
 ```powershell
-zig build test                     # core unit tests
+zig build test                     # core unit tests (ReleaseSafe)
 zig build check-windows            # compile-only Windows cross-check
 .\build-windows.ps1                # standalone app in dist\VoIPDialer
 .\build-windows.ps1 -Run           # build and launch
@@ -125,7 +128,8 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 - `host.log` shows `<token>` but never the 32-character capability;
 - `/` and `/api/command` return 404 without the token and a foreign `Host`
   returns 403;
-- `doctor` exits within 15s even when no SIP server answers;
+- `doctor` exits in a few seconds when no SIP server answers (the UDP
+  `OPTIONS` ping times out instead of hanging);
 - closing the window exits the host and leaves no `voipdialer-backend.exe`;
 - `dist\VoIPDialer\dialer.toml` survives rebuilds.
 
