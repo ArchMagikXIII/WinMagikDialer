@@ -12,9 +12,9 @@ drift into a separate implementation.
 
 ## Remotes and branches
 
-- `origin` — this fork, over SSH:
-  `git@github.com:ArchMagikXIII/WinMagikDialer.git`
-- `upstream` — the Linux version, over HTTPS so fetches work without a key:
+- `origin` — this fork, over HTTPS:
+  <https://github.com/ArchMagikXIII/WinMagikDialer.git>
+- `upstream` — the Linux version, over HTTPS:
   <https://github.com/ArchMagikXIII/MagikDialer.git>
 - `main` — the only long-lived branch; it must always build and run on Windows.
 
@@ -22,28 +22,41 @@ Never push to `upstream`. Never force-push `main`.
 
 ## GitHub authentication
 
-The Windows machine's GitHub SSH key is already present at
-`%USERPROFILE%\.ssh\id_ed25519` and is loaded in the Windows OpenSSH
-Authentication Agent:
+`gh` is logged in as **ArchMagikXIII** on this machine (keyring token with
+`gist`, `read:org` and `repo` scopes) and `gh auth setup-git` installed the
+credential helper, so `git push` and `gh` work over HTTPS without a token in
+the shell. Verify with:
+
+```powershell
+gh auth status
+git ls-remote origin HEAD
+```
+
+### SSH key (present, but not registered)
+
+The Windows machine's key is at `%USERPROFILE%\.ssh\id_ed25519`, loaded in the
+Windows OpenSSH Authentication Agent:
 
 ```text
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOmOn5JSj3cnTPbLGcwTbkG9NM8D1vd6eP1Fj85ySztX magik@magikxiii
 SHA256:qpokAw1mtUoyhADZ+CrUueEWY8higkW6ixDYts7dAVI (ED25519)
 ```
 
-Use SSH for `origin` (`git push origin main`); no `gh` login is needed for
-pushes once the key is accepted. Verify the key before pushing:
+> Verified 2026-12-06: `ssh -T git@github.com` returns
+> `Permission denied (publickey)`. This key is **not** one of the six keys on
+> <https://github.com/settings/keys>, so `origin` must stay HTTPS until it is
+> added. To switch to SSH later, with the key-management scope:
+>
+> ```powershell
+> gh auth refresh -h github.com -s admin:public_key
+> gh ssh-key add "$HOME\.ssh\id_ed25519.pub" --title "Windows MagikDialer"
+> ssh -T git@github.com
+> git remote set-url origin git@github.com:ArchMagikXIII/WinMagikDialer.git
+> ```
+>
+> Do not log or commit the private key.
 
-```powershell
-ssh -T git@github.com
-git ls-remote origin HEAD
-```
-
-> Verification note (2026-12-06): `ssh -T git@github.com` returned
-> `Permission denied (publickey)` on this machine even though the key is loaded
-> in the agent. The public key above must be present at
-> <https://github.com/settings/keys> (or the account/repo must grant it access)
-> before `origin` can be pushed. Do not log or commit the private key.
+The fork repository was created and `main` first pushed on 2026-12-06.
 
 
 ## On every session: check upstream first
