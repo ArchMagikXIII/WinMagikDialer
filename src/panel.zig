@@ -175,8 +175,7 @@ pub fn run(allocator: std.mem.Allocator, cfg: *const Config) !u8 {
 /// port up again at once and the child binds it for real a moment later.
 pub fn warnIfPortInUse(cfg: *const Config) bool {
     if (cfg.server.local_port == 0 or !portInUse(cfg.server.local_port)) return false;
-    util.err("SIP port {d} is already in use - another voipdialer is probably running;" ++
-        " stop it, or set server.local_port = 0 in {s}", .{ cfg.server.local_port, cfg.path });
+    util.errPortInUse(cfg.server.local_port, cfg.path);
     return true;
 }
 

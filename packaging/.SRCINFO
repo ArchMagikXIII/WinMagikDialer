@@ -1,0 +1,20 @@
+pkgbase = voipdialer-bin
+	pkgdesc = SIP softphone in Zig: calls, texts, recording and AI call summaries
+	pkgver = 0.1.1
+	pkgrel = 1
+	url = https://github.com/ArchMagikXIII/MagikDialer
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-or-later
+	optdepends = ffmpeg: video calls, and H.264 encode/decode
+	optdepends = libopus: Opus audio
+	optdepends = libspandsp: G.722 audio
+	optdepends = quickshell: the Wayland panel (voipdialer gui)
+	provides = voipdialer
+	conflicts = voipdialer
+	source_x86_64 = voipdialer-0.1.1-x86_64-linux-gnu.tar.gz::https://github.com/ArchMagikXIII/MagikDialer/releases/download/v0.1.1/voipdialer-0.1.1-x86_64-linux-gnu.tar.gz
+	sha256sums_x86_64 = 49bd4456188ce160950cdf8ff2073130118379394b011cee360eb8ed8f85a235
+	source_aarch64 = voipdialer-0.1.1-aarch64-linux-gnu.tar.gz::https://github.com/ArchMagikXIII/MagikDialer/releases/download/v0.1.1/voipdialer-0.1.1-aarch64-linux-gnu.tar.gz
+	sha256sums_aarch64 = 81ee8757b9adf7951b00d27fab0cd9a192791f84cceaed2f3216f6fe0258b563
+
+pkgname = voipdialer-bin

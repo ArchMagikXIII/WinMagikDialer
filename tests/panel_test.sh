@@ -105,7 +105,7 @@ else
     check "the refused requests placed no call" 0
 fi
 
-echo "== a second panel on a pinned port =="
+echo "== a taken SIP port =="
 # The panel above already holds 25091; on a machine with the systemd unit it
 # is the daemon that holds it. The fallback used to print its URL and open a
 # browser tab for a panel whose dialer died of AddressInUse straight away.
@@ -127,6 +127,20 @@ VOIPDIALER_NO_BROWSER=1 timeout 20 "$bin" --config "$tmp/dialer.toml" gui > "$tm
 gui_code=$?
 [ "$gui_code" -eq 1 ]; check "gui on a taken port exits 1 (got $gui_code)" "$?"
 grep -q "SIP port 25091 is already in use" "$tmp/busy-gui.log"; check "gui names the busy port" "$?"
+
+# The daemon reaches the port through the bind itself, so the message comes
+# from there. It used to be "cannot bind SIP port ...: AddressInUse" followed by
+# "fatal: AddressInUse"; the bind now prints the advice the frontends print,
+# and the daemon exits on it instead of letting the generic fatal line bury it.
+timeout 30 "$bin" --config "$tmp/dialer.toml" daemon > "$tmp/busy-daemon.log" 2>&1
+daemon_code=$?
+[ "$daemon_code" -eq 1 ]; check "the daemon on a taken port exits 1 (got $daemon_code)" "$?"
+grep -q "SIP port 25091 is already in use" "$tmp/busy-daemon.log"; check "the daemon names the busy port" "$?"
+if grep -q "fatal:" "$tmp/busy-daemon.log"; then
+    check "the daemon adds no fatal line" 1
+else
+    check "the daemon adds no fatal line" 0
+fi
 
 poll() { curl -fsS --max-time 3 "${base}api/poll?since=0" 2>/dev/null; }
 post() { curl -fsS --max-time 5 -X POST --data-binary "$1" "${base}api/command" 2>/dev/null; }

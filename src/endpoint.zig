@@ -1197,7 +1197,14 @@ pub const Endpoint = struct {
 
             var bind_addr = net.Address.initIp4(.{ 0, 0, 0, 0 }, cfg.server.local_port);
             posix.bind(s, &bind_addr.any, bind_addr.getOsSockLen()) catch |e| {
-                util.err("cannot bind SIP port {d}: {s}", .{ cfg.server.local_port, @errorName(e) });
+                // The same sentence the frontends print before they spawn a
+                // dialer: here it is the authority, since the bind is what
+                // failed, and it covers every command that binds the port.
+                if (e == error.AddressInUse) {
+                    util.errPortInUse(cfg.server.local_port, cfg.path);
+                } else {
+                    util.err("cannot bind SIP port {d}: {s}", .{ cfg.server.local_port, @errorName(e) });
+                }
                 return e;
             };
             try util.setRecvTimeout(s, 200);

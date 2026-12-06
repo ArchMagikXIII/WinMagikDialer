@@ -1,5 +1,8 @@
 # Maintainer: keep this file in sync with a release; bump pkgver and the
-# checksums from the release's SHA256SUMS.
+# checksums from the release's SHA256SUMS, then regenerate the AUR metadata
+# that sits beside it (the AUR reads that file, not this one):
+#
+#   makepkg --printsrcinfo > .SRCINFO
 #
 # This packages the released binary rather than building from source: the
 # project needs Zig 0.14.1 specifically (later Zig releases removed std APIs

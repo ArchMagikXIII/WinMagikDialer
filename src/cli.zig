@@ -921,7 +921,12 @@ fn cmdDaemon(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         }
     }
 
-    const ep = try Endpoint.init(allocator, cfg, store);
+    // A taken `server.local_port` has already been explained by the bind
+    // failure itself; ending on "fatal: AddressInUse" as well only hides it.
+    const ep = Endpoint.init(allocator, cfg, store) catch |e| switch (e) {
+        error.AddressInUse => return 1,
+        else => return e,
+    };
     defer ep.deinit();
 
     if (cfg.server.register) {

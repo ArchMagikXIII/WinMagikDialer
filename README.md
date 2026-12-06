@@ -137,7 +137,9 @@ to refresh the installed copy.
 A package installs the same layout under `/usr`, plus
 `/usr/lib/systemd/user/voipdialer.service`; `packaging/PKGBUILD` (AUR name
 `voipdialer-bin`) does exactly that from the released `x86_64`/`aarch64` Linux
-tarball, so no Zig is needed to install it.
+tarball, so no Zig is needed to install it. The AUR reads
+`packaging/.SRCINFO` - generated from the `PKGBUILD` with
+`makepkg --printsrcinfo` - and the package is not published there yet.
 
 Every tagged release also carries one tarball per target — `x86_64-linux-gnu`,
 `aarch64-linux-gnu`, `x86_64-windows-gnu` (`voipdialer.exe`) and
@@ -484,7 +486,7 @@ confirm the signalling and RTP path.
 zig build test                 # 108 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 61 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 41 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 44 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows

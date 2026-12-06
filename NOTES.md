@@ -13,11 +13,11 @@ Last updated: 2026-12-06.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 107 tests passed"
+zig test src/main.zig -lc       # same tests, prints "All 108 tests passed"
 bash tests/integration_test.sh  # 61 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 39 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 44 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -41,7 +41,76 @@ when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: the `gui` path refuses a busy port, and an allocator check that always fires (complete)
+## Latest increment: the bind names a busy port for the daemon, and the AUR gets its `.SRCINFO` (complete)
+
+The two gaps the last record left: only the two frontends explained a busy
+`server.local_port`, so `daemon`, `register` and the interactive commands still
+failed with `cannot bind SIP port ...: AddressInUse`, and the AUR had no
+`.SRCINFO` to publish. Neither changes the version - both sit under
+`Unreleased`, and `0.1.1` stays the released tag.
+
+### The bind, not the probe, explains a busy port
+
+The sentence lived in `panel.warnIfPortInUse`, which only the frontends call -
+and they call it because they spawn a dialer. The daemon has no such moment: it
+is the dialer, and its own bind is what fails.
+
+- `util.errPortInUse(port, config_path)` holds the sentence now. The panel's
+  probe prints it through that, and so does the failing `bind` in
+  `Endpoint.init`, so the frontends and the dialer say the same thing and
+  `daemon`, `register`, `shell` and `call` get it from the one place that knows
+  the port is really taken.
+- `cmdDaemon` returns 1 on `error.AddressInUse` instead of letting it reach
+  `main`, which printed `fatal: AddressInUse` right after the explanation and
+  made a taken port look like a crash. Observed with 25093 held, the whole
+  output is now:
+
+  `ERR SIP port 25093 is already in use - another voipdialer is probably running; stop it, or set server.local_port = 0 in <config>`
+
+- `register` and the interactive commands print the same sentence but still end
+  on the generic `fatal:` line; that path was left alone.
+- The bind is the authority the earlier hints deferred to: the probe can lose a
+  race between the check and the child's bind, the bind cannot.
+
+### `.SRCINFO` for `voipdialer-bin`
+
+`packaging/PKGBUILD` was written before there was an AUR repository to put it
+in, and the AUR reads `.SRCINFO` rather than the `PKGBUILD` alone.
+
+- `packaging/.SRCINFO` is `makepkg --printsrcinfo` output from the `PKGBUILD`,
+  unedited: `pkgbase voipdialer-bin`, `pkgver=0.1.1`, `pkgrel=1`,
+  `arch=(x86_64 aarch64)`, the per-arch sources and their `sha256sums`.
+  Publishing is copying the two files into the AUR clone, and still needs the
+  maintainer's account and key, so it stays a gap.
+- The `PKGBUILD` header records how to regenerate it, so the pair cannot drift
+  quietly: `cd packaging && makepkg --printsrcinfo > .SRCINFO`.
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig build check-windows` and `zig fmt --check build.zig src/`
+  clean. The changed bind path compiles for Windows; it was not run there.
+- `zig build test`: 108/108. No unit test covers the message - the bind needs a
+  real socket, so the panel suite is where it is checked.
+- `tests/panel_test.sh`: 44/44, run twice. The three new checks are the daemon
+  on the port the panel holds: it exits 1, names the port, and adds no `fatal:`
+  line.
+- `tests/integration_test.sh`: 61/0 and `tests/tcp_test.sh`: 49/0, because
+  `endpoint.zig` changed; only the text printed on a failed bind differs.
+- `makepkg --printsrcinfo` in `packaging/` regenerates `packaging/.SRCINFO`
+  identically. The package itself was not rebuilt: `makepkg -f` downloads the
+  release tarballs, and nothing the package installs changed.
+- CI run `47699496660` on `1a52914` is green on all thirteen steps - format,
+  ReleaseSafe build, unit tests, the Windows check, and the integration,
+  transport, panel and stress suites.
+
+### Known gaps
+
+- `register` and the interactive commands still add `fatal: AddressInUse` after
+  the explanation; only the daemon exits cleanly on it.
+- `packaging/PKGBUILD` and `packaging/.SRCINFO` are at `pkgver=0.1.1` and the
+  package is not in the AUR; publishing needs the maintainer's account and key.
+
+## Previous increment: the `gui` path refuses a busy port, and an allocator check that always fires (complete)
 
 The two gaps the last record left: the `qs` path still started quickshell for a
 dialer that died of `AddressInUse`, and the allocator fix could only be watched
@@ -101,6 +170,15 @@ rather than inline, so a test can build the same heap and probe it.
 - `tests/stress_test.sh` was not re-run: it takes 32 s and nothing on the path
   it exercises changed - `lockedArena` builds the same wrapper `main` built
   inline before.
+- CI run `47693524960` on `3146bec` is green on all thirteen steps, the unit
+  tests and the panel suite among them.
+
+### Known gaps
+
+- The `gui` check is the same hint the panel's is, so a process that takes the
+  port between the probe and the dialer's own bind still fails the old way.
+- `packaging/PKGBUILD` builds `voipdialer-bin` 0.1.1 but it is not in the AUR;
+  publishing needs the maintainer's AUR account and key.
 
 ## Previous increment: a stress suite, a busy-port guard, and `0.1.1` (complete)
 
@@ -1672,8 +1750,8 @@ happens, `upower -d`, `journalctl -b -1 | tail` and
    the loopback port is done (the latest increment).
 8. A `.deb`, and signatures for the release tarballs (the checksums are
    published, nothing is signed).
-9. Publishing the AUR package: `packaging/PKGBUILD` is in the tree, the AUR
-   repository is not created.
+9. Publishing the AUR package: `packaging/PKGBUILD` and its `.SRCINFO` are in
+   the tree, the AUR repository is not created.
 10. A daemon answer policy per caller (one global `dial.auto_answer` today),
    and a control channel for a headless call (DTMF, transfer, hang up).
 11. Running the aarch64 Linux, Windows and macOS binaries somewhere real;

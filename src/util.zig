@@ -82,6 +82,14 @@ pub fn debug(comptime fmt: []const u8, args: anytype) void {
     log(.debug, fmt, args);
 }
 
+/// The one explanation for a taken `server.local_port`: the frontends print it
+/// before they spawn a dialer, and the bind that really fails prints it too, so
+/// both say the same thing.
+pub fn errPortInUse(port: u16, config_path: []const u8) void {
+    err("SIP port {d} is already in use - another voipdialer is probably running;" ++
+        " stop it, or set server.local_port = 0 in {s}", .{ port, config_path });
+}
+
 pub fn nowMs() i64 {
     return std.time.milliTimestamp();
 }
