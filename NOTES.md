@@ -16,6 +16,7 @@ zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # same tests, prints "All 104 tests passed"
 bash tests/integration_test.sh  # 51 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
+                                   # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 35 checks, the browser panel's HTTP API
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -83,6 +84,16 @@ green CI run still says nothing about the QML panel.
 
 The three scripts that hard-coded `.toolchain/zig/zig` now fall back to
 `zig` on `PATH`, which is what CI installs.
+
+The first run failed at the transport suite, and the logs are not readable
+without admin rights on the repository. The cause was reproducible by
+hiding `parec`/`pactl` from `PATH`: a runner has no microphone, so the
+dialer sent no RTP and the four packets-from-us checks failed (including
+"negotiated opus", which reads the first client packet). The suite now
+checks for a capture source once and reports those four as `SKIP` with the
+reason, and CI starts PulseAudio with a null sink, whose monitor is a real
+source, so they run there instead. Verified locally both ways: 49/0/0 with
+audio, 45/0/4 without.
 
 ### Docs
 

@@ -38,9 +38,21 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libopus0
+          sudo apt-get install -y --no-install-recommends ffmpeg libopus0 pulseaudio pulseaudio-utils
           zig version
           ffmpeg -version | head -1
+
+      # A runner has no sound card. A null sink's monitor is a real capture
+      # source, so the transport suite still sends microphone packets and
+      # asserts they are the ones that arrive. If the sound server does not
+      # come up, those checks report SKIP instead of failing.
+      - name: Give the dialer a silent capture source
+        run: |
+          pulseaudio --start --exit-idle-time=-1 || echo "pulseaudio did not start"
+          pactl load-module module-null-sink sink_name=ci_null \
+            sink_properties=device.description=CI-Null || true
+          pactl set-default-source ci_null.monitor || true
+          pactl list short sources || true
 
       - name: Format
         run: zig fmt --check build.zig src/

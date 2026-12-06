@@ -32,6 +32,7 @@ Rules the build depends on:
 zig build test                 # 104 unit tests
 bash tests/integration_test.sh # 51 end-to-end checks over UDP
 bash tests/tcp_test.sh         # 49 checks over TCP, TLS, Opus, SRTP, reconnect
+                               # (4 skip when there is no capture source)
 bash tests/panel_test.sh       # 35 checks against the browser panel's HTTP API
 bash tests/gui_smoke.sh        # 8 checks that click and type (needs a desktop)
 zig build check-windows

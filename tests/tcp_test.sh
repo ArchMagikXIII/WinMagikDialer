@@ -11,6 +11,7 @@ mkdir -p "$WORK/data"
 
 pass=0
 fail=0
+skips=0
 check() {
     if eval "$2"; then
         echo "  PASS  $1"
@@ -20,6 +21,21 @@ check() {
         fail=$((fail + 1))
     fi
 }
+# A check that needs something this machine does not have is reported as a
+# skip, not as a failure: a headless box (or CI) has no microphone, and the
+# call still works there, it just sends no microphone packets.
+skip() {
+    echo "  SKIP  $1"
+    skips=$((skips + 1))
+}
+
+# Whether the dialer can capture at all: `parec` from the sound server's
+# tools and at least one source it can record from.
+capture_ok=0
+if command -v parec >/dev/null 2>&1 && command -v pactl >/dev/null 2>&1 &&
+    [ -n "$(pactl list short sources 2>/dev/null)" ]; then
+    capture_ok=1
+fi
 
 openssl req -x509 -newkey rsa:2048 -nodes -subj "/CN=localhost" \
     -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 1 >/dev/null 2>&1 || {
@@ -108,15 +124,27 @@ EOF
     check "$label recorded remote audio (rms ${rms:-0})" "[ ${rms:-0} -gt 100 ]"
 
     if [ "$codec" = "opus" ]; then
-        check "$label negotiated opus (PT 111 on the wire)" "grep -q 'first rtp pt 111' '$slog'"
+        if [ "$capture_ok" = "1" ]; then
+            check "$label negotiated opus (PT 111 on the wire)" "grep -q 'first rtp pt 111' '$slog'"
+        else
+            skip "$label negotiated opus (PT 111 on the wire): no audio source"
+        fi
         check "$label recording is 16 kHz" "[ \"\$(wav_rate '$wav')\" = 16000 ]"
     fi
     if [ "$capture" = "true" ]; then
-        check "$label sent microphone RTP" "grep -q 'rtp received: [1-9]' '$slog'"
+        if [ "$capture_ok" = "1" ]; then
+            check "$label sent microphone RTP" "grep -q 'rtp received: [1-9]' '$slog'"
+        else
+            skip "$label sent microphone RTP: no audio source"
+        fi
     fi
     if [ "$srtp" = "1" ]; then
         check "$label SRTP negotiated with the server" "grep -q 'srtp negotiated AES_CM_128_HMAC_SHA1_80' '$slog'"
-        check "$label server authenticated the client's SRTP" "grep -q 'rtp received: [1-9]' '$slog'"
+        if [ "$capture_ok" = "1" ]; then
+            check "$label server authenticated the client's SRTP" "grep -q 'rtp received: [1-9]' '$slog'"
+        else
+            skip "$label server authenticated the client's SRTP: no audio source"
+        fi
         check "$label no unauthenticated media" "! grep -q 'unauthenticated' '$slog'"
     fi
 }
@@ -169,5 +197,5 @@ run_case srtp tcp 25073 0 26030 pcmu true 1
 run_reconnect_case
 
 echo
-echo "final: passed: $pass   failed: $fail"
+echo "final: passed: $pass   failed: $fail   skipped: $skips"
 [ "$fail" -eq 0 ]
