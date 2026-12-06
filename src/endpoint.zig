@@ -555,7 +555,7 @@ pub const Session = struct {
         self.rec_mutex.lock();
         defer self.rec_mutex.unlock();
         if (self.recorder) |*r| {
-            r.close();
+            r.close() catch |e| util.warn("cannot finalise recording: {s}", .{@errorName(e)});
             self.recorder = null;
         }
     }
@@ -958,7 +958,7 @@ pub const Session = struct {
         }
 
         if (self.recorder) |*r| {
-            r.close();
+            r.close() catch |e| util.warn("cannot finalise recording: {s}", .{@errorName(e)});
             self.recorder = null;
         }
         if (self.codec_obj) |*c| c.deinit();

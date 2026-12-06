@@ -171,15 +171,19 @@ pub const WavWriter = struct {
         }
     }
 
-    pub fn close(self: *WavWriter) void {
+    /// Patch the RIFF and data sizes and release the file. Header write errors
+    /// are returned so a truncated recording is not dropped silently.
+    pub fn close(self: *WavWriter) !void {
+        const file = self.file;
+        defer self.* = undefined;
+        defer file.close();
+
         const riff_size: u32 = @intCast(@min(self.data_len + 36, std.math.maxInt(u32)));
         const data_size: u32 = @intCast(@min(self.data_len, std.math.maxInt(u32)));
-        self.file.seekTo(4) catch {};
-        self.file.writeAll(std.mem.asBytes(&std.mem.nativeToLittle(u32, riff_size))) catch {};
-        self.file.seekTo(40) catch {};
-        self.file.writeAll(std.mem.asBytes(&std.mem.nativeToLittle(u32, data_size))) catch {};
-        self.file.close();
-        self.* = undefined;
+        try file.seekTo(4);
+        try file.writeAll(std.mem.asBytes(&std.mem.nativeToLittle(u32, riff_size)));
+        try file.seekTo(40);
+        try file.writeAll(std.mem.asBytes(&std.mem.nativeToLittle(u32, data_size)));
     }
 };
 
@@ -263,7 +267,7 @@ test "wav writer produces a valid header" {
     var samples: [frame_samples]i16 = undefined;
     for (&samples) |*s| s.* = 1000;
     try w.writeSamples(&samples);
-    w.close();
+    try w.close();
     defer std.fs.cwd().deleteFile(path) catch {};
 
     const f = try std.fs.cwd().openFile(path, .{});
@@ -284,7 +288,7 @@ test "wav writer honours a 16 kHz rate" {
     var samples: [320]i16 = undefined;
     for (&samples) |*s| s.* = 500;
     try w.writeSamples(&samples);
-    w.close();
+    try w.close();
     defer std.fs.cwd().deleteFile(path) catch {};
 
     const f = try std.fs.cwd().openFile(path, .{});
