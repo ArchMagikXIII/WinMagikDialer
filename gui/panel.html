@@ -339,6 +339,11 @@
         <button id="mute" class="grow">Mute</button>
         <button id="hold" class="grow">Hold</button>
         <button id="record" class="grow">Record</button>
+        <button id="swap" class="grow hidden">Swap</button>
+      </div>
+      <div id="transferrow" class="row hidden">
+        <input id="transferto" class="grow" placeholder="transfer to number">
+        <button id="transfer">transfer</button>
       </div>
       <div id="callinfo"></div>
     </section>
@@ -466,6 +471,7 @@ const S = {
   settingsValues: {}, settingsLoaded: false, configPath: "",
   captureDevices: [], playbackDevices: [], settingsGeneration: -1,
   summarising: false, summaryText: "", syncing: false,
+  waiting: false, parked: "",
   seq: 0, failures: 0, started: false, stateAt: 0,
 };
 
@@ -556,6 +562,9 @@ function renderDial() {
   $("#call").classList.toggle("hidden", busy);
   $("#hangup").classList.toggle("hidden", !busy);
   $("#incall").classList.toggle("hidden", !inCall);
+  $("#transferrow").classList.toggle("hidden", !inCall);
+  // Swap is only there when a second call is on hold behind this one.
+  $("#swap").classList.toggle("hidden", S.parked.length === 0);
   $("#mute").classList.toggle("on", S.muted);
   $("#hold").classList.toggle("on", S.held);
   $("#record").classList.toggle("on", S.recording);
@@ -567,8 +576,8 @@ function renderDial() {
     text = "calling " + (S.peer || "…");
   } else if (inCall) {
     const elapsed = S.duration + Math.max(0, (Date.now() - S.stateAt) / 1000);
-    const flags = [S.muted ? "muted" : "", S.held ? "held" : "", S.recording ? "rec" : ""]
-      .filter(Boolean).join(" · ");
+    const flags = [S.muted ? "muted" : "", S.held ? "held" : "", S.recording ? "rec" : "",
+      S.parked ? "waiting " + S.parked : ""].filter(Boolean).join(" · ");
     text = (S.peer || "call") + " · " + clock(elapsed) + (flags ? " · " + flags : "");
   } else {
     text = S.registered ? "ready to dial" : "not registered";
@@ -713,8 +722,12 @@ function applyState(msg) {
   S.held = !!msg.held;
   S.recording = !!msg.recording;
   S.unread = Number(msg.unread || 0);
+  S.waiting = !!msg.waiting;
+  S.parked = String(msg.parked || "");
   S.stateAt = Date.now();
-  if (S.incoming && S.callState !== "ringing_in") S.incoming = false;
+  // A waiting call (a second one ringing behind the active one) keeps the
+  // banner up just like a first ring does.
+  S.incoming = S.callState === "ringing_in" || S.waiting;
   // A finished call changes the history and the recordings list.
   if (previous !== "idle" && S.callState === "idle") refresh();
 }
@@ -851,6 +864,12 @@ function handleLine(msg) {
     case "remote_hangup":
       notice("call ended by the other side");
       break;
+    case "waiting_ended":
+      notice("the waiting call ended");
+      break;
+    case "transfer_ok":
+      notice("call transferred to " + String(msg.to || ""));
+      break;
     case "registered":
       notice("");
       break;
@@ -955,6 +974,18 @@ function wire() {
   $("#record").addEventListener("click", () => send("record"));
   $("#answer").addEventListener("click", () => send("answer"));
   $("#decline").addEventListener("click", () => send("decline"));
+  $("#swap").addEventListener("click", () => send("swap"));
+  const transferCall = () => {
+    const field = $("#transferto");
+    const target = (field.value || "").trim();
+    if (target.length === 0) return;
+    send("transfer " + target);
+    field.value = "";
+  };
+  $("#transfer").addEventListener("click", transferCall);
+  $("#transferto").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") transferCall();
+  });
   $("#number").addEventListener("keydown", (event) => {
     if (event.key === "Enter") dial();
   });

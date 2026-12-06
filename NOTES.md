@@ -13,10 +13,10 @@ Last updated: 2026-12-06.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 101 tests passed"
-bash tests/integration_test.sh  # 39 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 102 tests passed"
+bash tests/integration_test.sh  # 51 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
-bash tests/panel_test.sh        # 22 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 28 checks, the browser panel's HTTP API
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
@@ -34,7 +34,86 @@ zig build check-windows         # compile-only Windows cross-build
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: the panel is no longer Quickshell-only (complete)
+## Latest increment: transfer, call waiting and session timers (complete)
+
+The three features a business phone is judged on that were still missing.
+
+### Blind transfer
+
+`voipdialer transfer <target>` (or `t <target>` in a call, or the `transfer`
+field in either panel) sends an in-dialog `REFER` to the far end:
+
+- `Refer-To: <sip:target@domain>`, built with the same target resolution as
+  a call, plus `Referred-By` and `Refer-Sub: false` (RFC 4488), so no
+  implicit subscription is created and the 2xx is the whole verdict.
+- A digest retry on 401/407, like every other request.
+- 2xx ends the call with BYE and records the status as `transferred`; a
+  3xx-6xx leaves the call up and returns `transfer rejected`.
+- A call waiting behind the active one is resumed when the active one is
+  transferred away.
+
+### Call waiting
+
+`Endpoint` now has two slots: the active dialog and session, and `parked`,
+an answered call held with `a=sendonly`.
+
+- A second INVITE while a call is up is accepted (100/180) and pushed as
+  `incoming_call`; a third caller gets 486. The state stays `active`, and
+  the `state` line carries `waiting` so both frontends keep the banner up.
+  (It used to be overwritten with `ringing_in`, which made the parking
+  impossible - the first integration run caught it.)
+- `answer()` parks the active call first (re-INVITE `sendonly`), then
+  answers the waiting one; `swap` holds the active one and resumes the
+  parked one; `hangup` ends the active call and resumes the parked one
+  automatically; `decline` leaves the active call untouched.
+- A BYE is matched against both Call-IDs: one for the parked call arrives
+  as `remote_bye_parked` and closes only that call. Declining or
+  cancelling a waiting call no longer resets the active call's state.
+- State: `waiting` (a second call is ringing) and `parked` (peer on hold).
+
+### Session timers and PRACK
+
+- INVITEs advertise `Supported: 100rel, replaces, timer` and offer
+  `Session-Expires: 1800;refresher=uac` with `Min-SE: 90`. A `422` retries
+  with the server's `Min-SE`; a 200 without `Session-Expires` means the
+  server has no timer.
+- Answering a caller that offered a timer echoes the interval with
+  `refresher=uas`, so we refresh in both directions.
+- `pump()` refreshes with an in-dialog re-INVITE at half the interval; if
+  the far end was the refresher and stays silent past the interval, the
+  call ends. A failed refresh retries in a minute instead of hanging up.
+- A reliable 18x (`RSeq`) is answered with `PRACK`/`RAck` (RFC 3262); the
+  unmatched 200 to a PRACK is dropped by capping the response queue at 64.
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig fmt --check src/`, `zig build check-windows` clean.
+- `zig test src/main.zig -lc`: 102 tests passed (one new: timer header
+  parsing for uac/uas/absent and `Min-SE`).
+- `tests/integration_test.sh`: 51 checks, 0 failed. New: a REFER transfer
+  (202, `Refer-Sub: false`, `Referred-By`, BYE after it) and call waiting
+  (second INVITE, `sendonly` hold on answer, `sendrecv` resume on hangup,
+  swap refused with nothing waiting). The fake PBX now answers in-dialog
+  re-INVITEs properly (it used to treat them as new calls) and echoes
+  `Session-Expires`.
+- `tests/tcp_test.sh` 49/0, `tests/panel_test.sh` 28/0 (the transfer a
+  panel command now performs, and the new page controls), `tests/gui_smoke.sh`
+  8/0 with `qs` present, so the QML loads without errors.
+- The page's JavaScript passes `node --check`; the new transfer field and
+  swap button were not clicked in a browser.
+
+### Known gaps
+
+- Two calls at most; no conferencing and no attended transfer (hold one
+  call, dial a second, complete); the transfer is blind only.
+- The waiting call is held with our own re-INVITE: a far-end re-INVITE is
+  still answered 488, so remote hold of the parked call is not supported.
+- No REFER progress reports (we ask for none), so a transfer the PBX
+  accepts and then fails cannot be reported.
+- Session timers are always ours; the "the far end refreshes" branch is
+  only exercised by unit tests, not end to end.
+
+## Previous increment: the panel is no longer Quickshell-only (complete)
 
 The GUI was a Quickshell config, and Quickshell is a Wayland layer-shell
 client, so the panel could not exist on Windows or macOS. There are now two

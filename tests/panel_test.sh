@@ -102,6 +102,10 @@ for tab in dial contacts msgs calls setup; do
     grep -q "id=\"tab-$tab\"" "$tmp/page.html" || tabs_ok=1
 done
 check "the page has all five tabs" "$tabs_ok"
+grep -q 'id="transferto"' "$tmp/page.html" && grep -q 'id="swap"' "$tmp/page.html"
+check "the page has the transfer field and the swap button" "$?"
+poll | grep -q '"waiting":false' && poll | grep -q '"parked":""'
+check "the state carries the call-waiting fields" "$?"
 if grep -q '/tmp/voipdialer-panel' "$tmp/page.html"; then
     check "the page embeds no config, it asks the dialer" 1
 else
@@ -122,6 +126,14 @@ await '"muted":true'; check "mute is reflected in the state" "$?"
 post "hangup" > /dev/null
 await '"state":"idle"'; check "hangup returns to idle" "$?"
 grep -q "BYE" "$tmp/server.log"; check "the dialer sent BYE on hangup" "$?"
+
+echo "== blind transfer from the panel =="
+post "call 1002" > /dev/null
+await '"state":"active"'; check "a second call connects for the transfer" "$?"
+post "transfer 1099" > /dev/null
+await '"event":"transfer_ok"' 32; check "the dialer reports the transfer" "$?"
+grep -q "REFER to <sip:1099@" "$tmp/server.log"; check "the PBX received the REFER" "$?"
+await '"state":"idle"' 32; check "the transferred call returns to idle" "$?"
 
 echo "== text message =="
 post "sms 1002 hello from the panel" > /dev/null

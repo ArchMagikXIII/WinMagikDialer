@@ -31,9 +31,12 @@ lock = threading.Lock()
 contacts = []
 call_state = {"rtp": None, "stop": threading.Event()}
 INVITE_AFTER_REGISTER = os.environ.get("INVITE_AFTER_REGISTER") == "1"
+# A second INVITE while the first call is up: call waiting.
+SECOND_INCOMING = os.environ.get("SECOND_INCOMING") == "1"
 VIDEO = os.environ.get("VIDEO") == "1"
 RETRANSMIT = os.environ.get("RETRANSMIT") == "1"
 incoming_started = {"value": False}
+waiting_started = {"value": False}
 video_count = {"packets": 0}
 
 
@@ -407,7 +410,62 @@ def place_incoming_call():
     log("sent BYE to client")
 
 
+def place_waiting_call():
+    """A second INVITE while the client is in a call (call waiting)."""
+    time.sleep(1.5)
+    with lock:
+        target = contacts[-1] if contacts else None
+    parsed = parse_contact_uri(target) if target else None
+    if not parsed:
+        log("cannot place the waiting call: no contact")
+        return
+
+    sdp = (
+        "v=0\r\n"
+        "o=- 3 3 IN IP4 127.0.0.1\r\n"
+        "s=fake\r\n"
+        "c=IN IP4 127.0.0.1\r\n"
+        "t=0 0\r\n"
+        "m=audio 24120 RTP/AVP 0\r\n"
+        "a=rtpmap:0 PCMU/8000\r\n"
+        "a=sendrecv\r\n"
+    )
+    invite = (
+        "INVITE sip:1001@127.0.0.1 SIP/2.0\r\n"
+        f"Via: SIP/2.0/UDP 127.0.0.1:{LISTEN[1]};branch=z9hG4bKsrv-wait;rport\r\n"
+        "From: \"Reception\" <sip:1004@127.0.0.1>;tag=srvwait\r\n"
+        "To: <sip:1001@127.0.0.1>\r\n"
+        "Call-ID: srv-waiting-1\r\n"
+        "CSeq: 1 INVITE\r\n"
+        f"Contact: <sip:1004@127.0.0.1:{LISTEN[1]}>\r\n"
+        "Content-Type: application/sdp\r\n"
+        f"Content-Length: {len(sdp)}\r\n\r\n{sdp}"
+    )
+    send(SOCK, invite.encode(), parsed)
+    log("sent second INVITE (call waiting)")
+
+
 def handle_invite(req, addr):
+    if "tag=" in req.header("to"):
+        # In-dialog re-INVITE: hold, resume or a session refresh. The client
+        # only reads the status and Contact, so a 200 with media is enough.
+        body = req.body.decode("utf-8", "replace")
+        direction = re.search(r"a=(sendonly|sendrecv|recvonly|inactive)", body)
+        log("re-INVITE in dialog, direction", direction.group(1) if direction else "?")
+        port = call_state.get("media_port") or 24000
+        sdp = (
+            "v=0\r\n"
+            "o=- 1 1 IN IP4 127.0.0.1\r\n"
+            "s=fake\r\n"
+            "c=IN IP4 127.0.0.1\r\n"
+            "t=0 0\r\n"
+            "m=audio %d RTP/AVP 0\r\n"
+            "a=rtpmap:0 PCMU/8000\r\n"
+            "a=sendrecv\r\n" % port
+        )
+        send(SOCK, build_response(req, 200, "OK", body=sdp.encode(), content_type="application/sdp"), addr)
+        return
+
     body = req.body.decode("utf-8", "replace")
     port = re.search(r"m=audio (\d+)", body)
     ip = re.search(r"c=IN IP4 ([\d.]+)", body)
@@ -447,8 +505,20 @@ def handle_invite(req, addr):
         )
     sdp = sdp_text.encode()
     time.sleep(0.2)
-    send(SOCK, build_response(req, 200, "OK", body=sdp, content_type="application/sdp"), addr)
+    extras = []
+    expires = req.header("session-expires")
+    if expires:
+        # Echo the client's session timer so it arms one on its side.
+        extras.append(f"Session-Expires: {expires}")
+        extras.append("Supported: timer")
+        log("session timer:", expires)
+    send(SOCK, build_response(req, 200, "OK", extra=extras, body=sdp, content_type="application/sdp"), addr)
+    call_state["media_port"] = media_port
     log("INVITE answered (200 OK with SDP)")
+
+    if SECOND_INCOMING and not waiting_started["value"]:
+        waiting_started["value"] = True
+        threading.Thread(target=place_waiting_call, daemon=True).start()
 
     if ip and port:
         call_state["stop"] = threading.Event()
@@ -504,6 +574,14 @@ def handle_message(req, addr):
     log("MESSAGE received:", req.body.decode("utf-8", "replace"))
 
 
+def handle_refer(req, addr):
+    """Blind transfer: accept it with 202 (RFC 3515 allows 202)."""
+    send(SOCK, build_response(req, 202, "Accepted"), addr)
+    log("REFER to", req.header("refer-to"))
+    log("refer-sub:", req.header("refer-sub", "(absent)"))
+    log("referred-by:", req.header("referred-by", "(absent)"))
+
+
 def main():
     global SOCK
     SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -537,6 +615,8 @@ def main():
             log("ACK")
         elif req.method == "BYE":
             handle_bye(req, addr)
+        elif req.method == "REFER":
+            handle_refer(req, addr)
         elif req.method == "MESSAGE":
             handle_message(req, addr)
         elif req.method == "OPTIONS":

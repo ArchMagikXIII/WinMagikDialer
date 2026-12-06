@@ -341,3 +341,50 @@ grep -q 'codec = "alaw"' "$tmp6/dialer.toml" && grep -q 'dial_prefix = "9"' "$tm
     && grep -q 'fps = 12' "$tmp6/dialer.toml"
 check "the config file carries the new values" "$?"
 grep -q 'display_name = "Renamed Phone"' "$tmp6/dialer.toml"; check "text values are written too" "$?"
+
+echo "== blind transfer (REFER) =="
+tmp7="/tmp/voipdialer-e2e-transfer"
+rm -rf "$tmp7" && mkdir -p "$tmp7"
+sed -e 's/local_port = 25070/local_port = 25570/' \
+    -e 's/port = 25060/port = 25560/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-transfer/data#' \
+    "$tmp/dialer.toml" > "$tmp7/dialer.toml"
+
+python3 "$here/tests/fake_sip_server.py" 25560 > "$tmp7/server.log" 2>&1 &
+server7_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid 2>/dev/null' EXIT
+sleep 0.6
+
+( sleep 3; echo "t 1099"; sleep 1 ) | "$bin" --config "$tmp7/dialer.toml" call 1002 > "$tmp7/call.log" 2>&1
+check "transfer command exits cleanly" "$?"
+grep -q "REFER to <sip:1099@" "$tmp7/server.log"; check "server received the REFER" "$?"
+grep -q "refer-sub: false" "$tmp7/server.log"; check "REFER asks for no implicit subscription" "$?"
+grep -q "referred-by: <sip:1001@" "$tmp7/server.log"; check "REFER carries Referred-By" "$?"
+grep -q "call transferred to 1099" "$tmp7/call.log"; check "dialer reports the transfer" "$?"
+grep -q "BYE" "$tmp7/server.log"; check "dialer ends the call after the transfer" "$?"
+
+echo "== call waiting (second INVITE, hold and resume) =="
+tmp8="/tmp/voipdialer-e2e-waiting"
+rm -rf "$tmp8" && mkdir -p "$tmp8"
+sed -e 's/local_port = 25070/local_port = 25571/' \
+    -e 's/port = 25060/port = 25561/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-waiting/data#' \
+    "$tmp/dialer.toml" > "$tmp8/dialer.toml"
+
+SECOND_INCOMING=1 python3 "$here/tests/fake_sip_server.py" 25561 > "$tmp8/server.log" 2>&1 &
+server8_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid 2>/dev/null' EXIT
+sleep 0.6
+
+( sleep 3; echo "a"; sleep 2; echo "h"; sleep 1; echo "x"; sleep 1; echo "h" ) \
+    | "$bin" --config "$tmp8/dialer.toml" call 1002 > "$tmp8/call.log" 2>&1
+check "call waiting exits cleanly" "$?"
+grep -q "call waiting from 1004" "$tmp8/call.log"; check "the second INVITE rings as call waiting" "$?"
+grep -q "re-INVITE in dialog, direction sendonly" "$tmp8/server.log"; check "answering puts the first call on hold" "$?"
+grep -q "re-INVITE in dialog, direction sendrecv" "$tmp8/server.log"; check "hanging up resumes the first call" "$?"
+grep -q "call resumed (1002)" "$tmp8/call.log"; check "the dialer reports the resumed call" "$?"
+grep -q "cannot swap: no call waiting" "$tmp8/call.log"; check "swap refuses when nothing waits" "$?"
+
+echo
+echo "total passed: $pass   failed: $fail"
+[ "$fail" -eq 0 ]

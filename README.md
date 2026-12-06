@@ -19,11 +19,19 @@ $ voipdialer calls
 ## Features
 
 - **Dialer** — outbound and inbound calls, hold/resume (re-INVITE with
-  `a=sendonly`), digest authentication (MD5, `qop=auth`), retransmission,
-  CANCEL, in-dialog BYE, RFC 4733 DTMF, mute, recording on/off mid-call,
-  automatic re-registration and NAT keepalives.
-- **Calls in both directions** — answer/decline prompts, busy handling for
-  second calls, and 487 handling for cancelled invitations.
+  `a=sendonly`), blind transfer (`REFER` with `Refer-Sub: false`, ending the
+  call once the server accepts), digest authentication (MD5, `qop=auth`),
+  retransmission, CANCEL, in-dialog BYE, RFC 4733 DTMF, mute, recording
+  on/off mid-call, automatic re-registration and NAT keepalives.
+- **Calls in both directions** — answer/decline prompts, call waiting (a
+  second caller rings while a call is up: answering puts the first call on
+  hold behind it and `swap` or hanging up brings it back), `486 Busy Here`
+  when both lines are taken, and 487 handling for cancelled invitations.
+- **Session timers (RFC 4028)** — every INVITE offers `Session-Expires` with
+  `refresher=uac` and honours the server's interval (raising ours after a
+  `422`); the refresh is an in-dialog re-INVITE at half the interval, and a
+  call the far end fails to refresh is ended. Reliable provisional responses
+  are acknowledged with PRACK (RFC 3262).
 - **Audio** — PCMU, PCMA, G.722 and Opus, negotiated in SDP with a G.711
   fallback, 20 ms packetisation, a jitter buffer with reordering and loss
   tolerance, symmetric RTP latching, and call recording to WAV (microphone and
@@ -49,8 +57,9 @@ $ voipdialer calls
 - **Panel GUI** — `voipdialer gui` (or the "VoIP Dialer" launcher) opens a
   Quickshell panel with a dial pad, contacts search and one-click sync,
   text-message threads with queued sending and an AI thread summary, call
-  history, plus mute/hold/recording/DTMF, keyboard dialling and automatic
-  restart of the dialer, driven by `voipdialer ipc`, a JSON-lines control
+  history, plus mute/hold/recording/DTMF, a transfer field, `swap` while a
+  call waits, keyboard dialling and automatic restart of the dialer, driven by
+  `voipdialer ipc`, a JSON-lines control
   channel. `voipdialer panel` shows the same panel in a browser on any
   platform (Windows included) with nothing installed but the browser, and
   `gui` falls back to it when Quickshell is missing.
@@ -118,8 +127,10 @@ wherever you like on the screen; the position is remembered for next time
 (`$XDG_STATE_HOME/voipdialer/panel.json`).
 
 - **Dial** — number field (click it and type, or tap the keys), call/end, mute
-  and DTMF while a call is active, plus `hold`/`resume` and `record` once the
-  call connects (the footer shows `held` and `rec`).
+  and DTMF while a call is active, plus `hold`/`resume`, `record` and a
+  `transfer to` field once the call connects (the footer shows `held`, `rec`
+  and `waiting <peer>`). `swap` appears when a second call is on hold behind
+  the active one.
 - **Contacts** — the cached phone book with incremental search; picking an
   entry fills the number field, and `sync` downloads `contacts.url` in the
   background without freezing the panel.
@@ -183,12 +194,13 @@ config its dialer uses; otherwise the normal lookup applies. The panel keeps one
 `voipdialer ipc` process alive and hangs up/unregisters when it exits.
 
 On that channel, stdin takes one command per line — `call <target>`, `answer`,
-`decline`, `hangup`, `mute`, `hold`, `record`, `dtmf <digits>`, `register`,
-`contacts [query]`, `threads`, `thread <peer>`, `sms <peer> <text>`,
-`history [n]`, `sync`, `summary <peer>`, `settings`, `save-settings <json>`,
-`status`, `quit` — and stdout carries
-`state` snapshots (written on change only, with `muted`, `held` and
-`recording`), the `settings` reply (the editable configuration, its path and
+`decline`, `hangup`, `mute`, `hold`, `swap`, `transfer <target>`, `record`,
+`dtmf <digits>`, `register`, `contacts [query]`, `threads`, `thread <peer>`,
+`sms <peer> <text>`, `history [n]`, `sync`, `summary <peer>`, `settings`,
+`save-settings <json>`, `status`, `quit` — and stdout carries
+`state` snapshots (written on change only, with `muted`, `held`,
+`recording`, `waiting` and the peer of the call on hold in `parked`), the
+`settings` reply (the editable configuration, its path and
 the detected audio devices), `settings_applied` with the new account/domain
 after a save, the `contacts`/`threads`/`thread`/`history` snapshots, one `sms`
 acknowledgement per queued message, `sync`/`summary` progress, and `event`
@@ -392,10 +404,10 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 101 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 39 end-to-end checks against a fake UDP SIP server
+zig build test                 # 102 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 51 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect
-bash tests/panel_test.sh       # 22 checks driving the browser panel's HTTP API
+bash tests/panel_test.sh       # 28 checks driving the browser panel's HTTP API
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
 ```
@@ -403,14 +415,22 @@ zig build check-windows        # compile-only: cross-compiles the binary for Win
 The integration suite (`tests/fake_sip_server.py`) speaks real SIP with MD5
 digest verification, answers INVITEs with SDP, streams a 440 Hz PCMU tone, and
 exercises REGISTER, OPTIONS, INVITE/ACK/BYE, MESSAGE in both directions,
-inbound calls, CANCEL → 487, and duplicate INVITEs. A final case points
-`server.outbound_proxy` at the fake server while `server.host` is unresolvable,
-so registration can only succeed through the proxy route. It asserts that recordings
+inbound calls, CANCEL → 487, and duplicate INVITEs. It asserts that recordings
 contain actual audio (RMS check), that H.264 RTP packets are sent, and that
 messages and call history persist across processes. The media stream also drops
 one frame on purpose: the fake PBX logs the RTCP report the dialer sends back
 and `s` shows that loss next to the jitter figure. A second call negotiates
 SRTP, and the fake PBX logs the SRTCP report that arrives instead.
+
+Two further cases cover the new call features: a blind transfer (the dialer
+sends `REFER` with `Refer-Sub: false` and `Referred-By`, the PBX answers 202,
+and the call ends with BYE), and call waiting (the PBX sends a second INVITE
+while the first call is up; answering it makes the dialer put the first call
+on hold with a `sendonly` re-INVITE, and hanging up resumes it with
+`sendrecv`). The PBX also echoes `Session-Expires`, so every call in these
+tests runs with a session timer armed. A final case points
+`server.outbound_proxy` at the fake server while `server.host` is unresolvable,
+so registration can only succeed through the proxy route.
 
 The transport suite (`tests/fake_sip_tcp.py`) serves SIP over a plain TCP socket
 and over TLS with a throwaway self-signed certificate. It exercises REGISTER
@@ -434,9 +454,9 @@ skips instead of failing. How the tools are obtained is in `NOTES.md`.
 The panel suite (`tests/panel_test.sh`) needs no desktop: it starts the fake PBX
 and `voipdialer panel`, then drives the loopback HTTP API the page uses — the
 served HTML, the poll stream, and the commands behind the buttons (call, mute,
-hangup, sms, settings save) — checks that `gui` falls back to the panel when
-`qs` is missing, and that SIGTERM takes the dialer child with it. The page's
-JavaScript itself needs a browser and is not covered there.
+hangup, transfer, sms, settings save) — checks that `gui` falls back to the
+panel when `qs` is missing, and that SIGTERM takes the dialer child with it.
+The page's JavaScript itself needs a browser and is not covered there.
 
 ## Windows and other targets
 
@@ -519,10 +539,14 @@ RTP sockets and threads for capture, playback, recording, and optional video.
 
 ## Limitations (honest list)
 
-- One signalling connection and one call at a time; no conferencing or
-  transfer. Hold/resume is sent as our own re-INVITE, but a re-INVITE *from the
-  far end* still gets `488 Not Acceptable`, so remote hold and session timers
-  are not supported.
+- One signalling connection and at most two calls: an active one and one on
+  hold behind it (call waiting). A third caller gets `486`, and there is no
+  conferencing. Hold/resume and the session-timer refresh are sent as our own
+  re-INVITE; a re-INVITE *from the far end* still gets `488 Not Acceptable`,
+  so remote hold is not supported. Session timers are always driven from our
+  side (we claim the refresher in both directions), and a transfer's progress
+  is not followed: `Refer-Sub: false` means the final response to the `REFER`
+  is the whole verdict, with no `NOTIFY` sipfrag reports.
 - No DNS SRV/NAPTR (A/AAAA only).
 - An active call is not survived by a TCP/TLS reconnect: signalling is
   restored and the registration refreshed, but the call's dialog and media end.

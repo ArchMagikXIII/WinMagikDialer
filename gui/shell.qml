@@ -49,7 +49,12 @@ ShellRoot {
   property bool recording: false
   property int unread: 0
   property bool incoming: false
+  property bool waiting: false
   property string caller: ""
+  // Peer of the call on hold behind the active one (call waiting), and the
+  // number typed into the transfer field.
+  property string parked: ""
+  property string transferTo: ""
   property string number: ""
   property string notice: ""
   property string account: ""
@@ -249,6 +254,17 @@ ShellRoot {
     send("hangup")
   }
 
+  function swapCalls() {
+    send("swap")
+  }
+
+  function transferCall() {
+    var target = transferTo.trim()
+    if (target.length === 0) return
+    send("transfer " + target)
+    transferTo = ""
+  }
+
   function openThread(p) {
     openPeer = p
     composing = false
@@ -386,7 +402,10 @@ ShellRoot {
       held = !!msg.held
       recording = !!msg.recording
       unread = Number(msg.unread || 0)
-      if (incoming && callState !== "ringing_in") incoming = false
+      waiting = !!msg.waiting
+      parked = String(msg.parked || "")
+      // A waiting call keeps the banner up just like a first ring does.
+      incoming = callState === "ringing_in" || waiting
       // A finished call changes the history and the recordings list.
       if (previous !== "idle" && callState === "idle") refresh()
       return
@@ -505,6 +524,12 @@ ShellRoot {
       break
     case "remote_hangup":
       notice = "call ended by the other side"
+      break
+    case "waiting_ended":
+      notice = "the waiting call ended"
+      break
+    case "transfer_ok":
+      notice = "call transferred to " + String(msg.to || "")
       break
     case "registered":
       notice = ""
@@ -956,6 +981,94 @@ ShellRoot {
                   MouseArea {
                     anchors.fill: parent
                     onClicked: root.send("record")
+                  }
+                }
+
+                // Only while a second call waits behind this one.
+                Rectangle {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 38
+                  radius: 11
+                  visible: root.parked.length > 0
+                  color: root.surface
+
+                  Text {
+                    anchors.centerIn: parent
+                    text: "swap"
+                    color: root.text
+                    font.pixelSize: 12
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.swapCalls()
+                  }
+                }
+              }
+
+              // Blind transfer: the far end dials this number instead.
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: root.inCall
+
+                Rectangle {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 38
+                  radius: 11
+                  color: root.inset
+                  border.width: 1
+                  border.color: transferInput.activeFocus ? root.accent : "#2a2a3e"
+
+                  TextInput {
+                    id: transferInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: root.text
+                    font.pixelSize: 12
+                    font.family: "monospace"
+                    onTextChanged: if (root.transferTo !== text) root.transferTo = text
+                    onAccepted: root.transferCall()
+                    Keys.onEscapePressed: root.transferTo = ""
+
+                    Connections {
+                      target: root
+                      function onTransferToChanged() {
+                        if (transferInput.text !== root.transferTo) transferInput.text = root.transferTo
+                      }
+                    }
+                  }
+
+                  Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.transferTo.length === 0
+                    text: "transfer to..."
+                    color: root.subtext
+                    font.pixelSize: 12
+                  }
+                }
+
+                Rectangle {
+                  Layout.preferredWidth: 76
+                  Layout.preferredHeight: 38
+                  radius: 11
+                  color: transferMouse.pressed ? root.surfaceHover : root.surface
+
+                  Text {
+                    anchors.centerIn: parent
+                    text: "transfer"
+                    color: root.text
+                    font.pixelSize: 11
+                  }
+
+                  MouseArea {
+                    id: transferMouse
+                    anchors.fill: parent
+                    onClicked: root.transferCall()
                   }
                 }
               }
@@ -1936,7 +2049,8 @@ ShellRoot {
                 ? (root.peer + "  " + root.clock(root.duration)
                    + (root.held ? "  held" : "")
                    + (root.muted ? "  muted" : "")
-                   + (root.recording ? "  rec" : ""))
+                   + (root.recording ? "  rec" : "")
+                   + (root.parked.length > 0 ? "  waiting " + root.parked : ""))
                 : (root.dialing ? "calling " + root.peer + "..." : (root.callState === "ringing_in" ? "ringing" : "ready"))
               color: root.subtext
               font.pixelSize: 11

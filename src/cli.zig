@@ -730,6 +730,8 @@ fn errorText(e: anyerror) []const u8 {
         error.MediaRejected => "far end rejected the media stream",
         error.MessageRejected => "message rejected",
         error.NoActiveCall => "no active call",
+        error.NoWaitingCall => "no call waiting",
+        error.TransferRejected => "transfer rejected by the far end",
         error.Busy => "already in a call",
         error.InvalidTarget => "invalid number or SIP address",
         else => @errorName(e),
@@ -1075,7 +1077,7 @@ fn cmdContacts(allocator: std.mem.Allocator, cfg: *Config, args: []const []const
 
 /// Turn a contact name into its number; anything dialable passes through.
 /// The caller owns the returned string.
-fn resolveTarget(allocator: std.mem.Allocator, cfg: *Config, target: []const u8) ![]u8 {
+fn resolveTarget(allocator: std.mem.Allocator, cfg: *const Config, target: []const u8) ![]u8 {
     if (looksLikeDialTarget(target)) return allocator.dupe(u8, target);
 
     var book = contacts_mod.Book.init(allocator, cfg.storage.dir) catch
@@ -1162,6 +1164,10 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                     prompted = false;
                 },
                 .remote_bye, .remote_cancel => {
+                    ep.destroyEvent(event);
+                },
+                .remote_bye_parked => {
+                    // Only the call behind the active one ended.
                     ep.destroyEvent(event);
                 },
                 .dtmf => |d| {
@@ -1474,13 +1480,13 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             switch (event) {
                 .incoming_call => |call| {
                     const ev = event;
-                    if (ep.info().state != .idle) {
-                        ep.decline(486);
-                        try ipcEventField(out, "busy", "from", call.from_user);
-                    } else {
-                        try ipcEvent2(out, "incoming_call", "from", call.from_user, "display", call.display);
-                        if (cfg.dial.auto_answer) ep.answer() catch {};
-                    }
+                    // The endpoint already answered a third caller with 486, so
+                    // this one was accepted: a new call, or call waiting while
+                    // a call is up (answering parks the current one).
+                    try ipcEvent2(out, "incoming_call", "from", call.from_user, "display", call.display);
+                    if (cfg.dial.auto_answer) ep.answer() catch |e| {
+                        util.err("cannot auto-answer: {s}", .{errorText(e)});
+                    };
                     ep.destroyEvent(ev);
                 },
                 .incoming_message => |msg| {
@@ -1495,6 +1501,11 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                         ep.remoteHangup();
                         try ipcEvent(out, "remote_hangup");
                     }
+                },
+                .remote_bye_parked => {
+                    ep.destroyEvent(event);
+                    ep.remoteParkedHangup();
+                    try ipcEvent(out, "waiting_ended");
                 },
                 .dtmf => |digit| {
                     ep.destroyEvent(event);
@@ -1547,6 +1558,25 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         } else if (std.mem.eql(u8, cmd, "hold")) {
             if (ep.toggleHold()) |_| {
                 force_state = true;
+            } else |e| {
+                try ipcEventField(out, "error", "message", errorText(e));
+            }
+        } else if (std.mem.eql(u8, cmd, "swap")) {
+            if (ep.swap()) |_| {
+                force_state = true;
+            } else |e| {
+                try ipcEventField(out, "error", "message", errorText(e));
+            }
+        } else if (std.mem.eql(u8, cmd, "transfer")) {
+            const target = words.next() orelse {
+                try ipcEventField(out, "error", "message", "usage: transfer <number|sip:user@domain>");
+                continue;
+            };
+            const number = try resolveTarget(allocator, cfg, target);
+            defer allocator.free(number);
+            if (ep.transfer(number)) |_| {
+                force_state = true;
+                try ipcEventField(out, "transfer_ok", "to", target);
             } else |e| {
                 try ipcEventField(out, "error", "message", errorText(e));
             }
@@ -1723,13 +1753,16 @@ fn ipcState(allocator: std.mem.Allocator, ep: *Endpoint, store: *Store) ![]u8 {
         if (info.registered) "true" else "false",
     });
     try writeJsonString(w, info.peer);
-    try w.print(",\"duration\":{d},\"muted\":{s},\"held\":{s},\"recording\":{s},\"unread\":{d}}}", .{
+    try w.print(",\"duration\":{d},\"muted\":{s},\"held\":{s},\"recording\":{s},\"unread\":{d},\"waiting\":{s},\"parked\":", .{
         info.duration_s,
         if (info.muted) "true" else "false",
         if (info.held) "true" else "false",
         if (info.recording.len > 0) "true" else "false",
         store.unreadCount(),
+        if (info.waiting) "true" else "false",
     });
+    try writeJsonString(w, info.parked);
+    try w.writeByte('}');
     return buf.toOwnedSlice();
 }
 
@@ -2166,6 +2199,8 @@ fn printStatus(ep: *Endpoint, store: *Store) void {
             if (info.muted) "yes" else "no",
             info.recording,
         });
+        if (info.waiting) std.debug.print("waiting:    yes\n", .{});
+        if (info.parked.len > 0) std.debug.print("on hold:    {s}\n", .{info.parked});
 
         var rtt_buf: [24]u8 = undefined;
         const rtt = if (info.rtt_us) |us|
@@ -2189,6 +2224,7 @@ fn callLoop(allocator: std.mem.Allocator, ep: *Endpoint, store: *Store, reader: 
     std.debug.print(
         \\
         \\--- call ---  h: hang up   m: mute   d<digits>: DTMF   s: status
+        \\  t <number>: transfer   a: answer waiting   x: swap calls
         \\
     , .{});
 
@@ -2222,6 +2258,29 @@ fn callLoop(allocator: std.mem.Allocator, ep: *Endpoint, store: *Store, reader: 
 
         if (std.mem.eql(u8, cmd, "h") or std.mem.eql(u8, cmd, "hangup") or std.mem.eql(u8, cmd, "q")) {
             ep.hangup("answered");
+            // A call waiting behind this one took over: stay in the call.
+            if (ep.info().state == .active) {
+                std.debug.print("\n--- switched to the waiting call ---\n", .{});
+                continue;
+            }
+            break;
+        } else if (std.mem.eql(u8, cmd, "a") or std.mem.eql(u8, cmd, "answer")) {
+            ep.answer() catch |e| std.debug.print("cannot answer: {s}\n", .{errorText(e)});
+        } else if (std.mem.eql(u8, cmd, "x") or std.mem.eql(u8, cmd, "swap")) {
+            ep.swap() catch |e| std.debug.print("cannot swap: {s}\n", .{errorText(e)});
+        } else if (std.mem.eql(u8, cmd, "t") or std.mem.eql(u8, cmd, "transfer")) {
+            const target = words.next() orelse {
+                std.debug.print("usage: transfer <number|uri>\n", .{});
+                continue;
+            };
+            const number = try resolveTarget(allocator, ep.cfg, target);
+            defer allocator.free(number);
+            ep.transfer(number) catch |e| {
+                std.debug.print("transfer failed: {s}\n", .{errorText(e)});
+                continue;
+            };
+            // The waiting call may have taken over; otherwise the call is over.
+            if (ep.info().state == .active) continue;
             break;
         } else if (std.mem.eql(u8, cmd, "m") or std.mem.eql(u8, cmd, "mute")) {
             const muted = ep.mute();
@@ -2247,7 +2306,13 @@ fn handleCallEvent(ep: *Endpoint, store: *Store, event: endpoint.Event, active: 
             ep.destroyEvent(event);
             std.debug.print("\nremote party hung up\n", .{});
             ep.remoteHangup();
-            active.* = false;
+            // A call waiting behind this one takes over; keep the loop up.
+            active.* = ep.info().state != .idle;
+            return true;
+        },
+        .remote_bye_parked => {
+            ep.destroyEvent(event);
+            std.debug.print("\nthe waiting call ended\n", .{});
             return true;
         },
         .incoming_message => |msg| {
@@ -2259,8 +2324,10 @@ fn handleCallEvent(ep: *Endpoint, store: *Store, event: endpoint.Event, active: 
         },
         .incoming_call => |call| {
             const ev = event;
-            std.debug.print("\nsecond call from {s} rejected (busy)\n", .{call.from_user});
-            ep.decline(486);
+            // The endpoint refused a caller when there was no room, so this one
+            // is call waiting: it rings until the user answers (the current
+            // call goes on hold) or declines it.
+            std.debug.print("\ncall waiting from {s} - 'answer' to switch, 'decline' to reject\n", .{call.from_user});
             ep.destroyEvent(ev);
             return true;
         },

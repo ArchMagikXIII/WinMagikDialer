@@ -28,6 +28,12 @@ pub const State = enum { idle, dialing, ringing_out, ringing_in, active };
 
 const user_agent = "voipdialer/0.1";
 const allow_methods = "INVITE, ACK, CANCEL, BYE, OPTIONS, MESSAGE, INFO";
+/// RFC 4028 session timer offered with every INVITE. A server that does not
+/// know the header simply ignores it; a server that answers with its own
+/// `Session-Expires` overrides this value.
+const session_expires_s: u32 = 1800;
+/// The smallest interval we accept for a refresh (RFC 4028 `Min-SE`).
+const min_se_s: u32 = 90;
 
 pub const IncomingMessage = struct {
     from_uri: []u8,
@@ -63,6 +69,9 @@ pub const Event = union(enum) {
     incoming_call: IncomingCall,
     incoming_message: IncomingMessage,
     remote_bye: void,
+    /// The parked call (the one on hold behind the active call) was ended by
+    /// the far end. The active call is unaffected.
+    remote_bye_parked: void,
     remote_cancel: void,
     dtmf: u8,
     socket_error: []u8,
@@ -86,6 +95,25 @@ pub const Dialog = struct {
         allocator.free(self.remote_uri);
         allocator.free(self.target_uri);
         allocator.free(self.peer);
+    }
+};
+
+/// A second call, answered once and now on hold behind the active one. Two
+/// parties is the whole point of call waiting, so there is at most one of
+/// these and the two slots together are the whole capacity.
+const ParkedCall = struct {
+    dialog: Dialog,
+    session: *Session,
+    peer: []u8,
+    record_id: []u8,
+    started_ms: i64,
+
+    fn deinit(self: *ParkedCall, allocator: std.mem.Allocator) void {
+        self.dialog.deinit(allocator);
+        self.session.stop();
+        self.session.destroy();
+        allocator.free(self.peer);
+        allocator.free(self.record_id);
     }
 };
 
@@ -1067,6 +1095,10 @@ pub const Info = struct {
     /// Path of the recording being written, or empty when not recording.
     recording: []const u8 = "",
     registered: bool = false,
+    /// A second call is ringing while the active one is up (call waiting).
+    waiting: bool = false,
+    /// Peer of the answered call on hold behind the active one, or empty.
+    parked: []const u8 = "",
     /// Media statistics from RTCP: packets received and sent, the cumulative
     /// loss, the interarrival jitter and the round trip time (null until the
     /// peer echoes one of our sender reports).
@@ -1116,6 +1148,18 @@ pub const Endpoint = struct {
     pending_invite: ?[]u8 = null,
     pending_call_id: ?[]u8 = null,
     last_invite_raw: ?[]u8 = null,
+    /// The answered call put on hold while a waiting call took the audio.
+    parked: ?ParkedCall = null,
+
+    /// RFC 4028 session timer for the active call; `timer_active` is false
+    /// when the far end did not offer or echo `Session-Expires`.
+    timer_active: bool = false,
+    timer_we_refresh: bool = false,
+    timer_interval_s: u32 = 0,
+    timer_refresh_at: u64 = 0,
+    timer_expire_at: u64 = 0,
+    /// CSeq counter for PRACK (RFC 3262), independent of any dialog's.
+    prack_cseq: u32 = 0,
 
     call_record_id: []u8,
     call_started_ms: i64 = 0,
@@ -1216,6 +1260,8 @@ pub const Endpoint = struct {
         }
         if (self.dialog) |*d| d.deinit(self.allocator);
         self.dialog = null;
+        if (self.parked) |*p| p.deinit(self.allocator);
+        self.parked = null;
         if (self.pending_invite) |p| self.allocator.free(p);
         if (self.pending_call_id) |p| self.allocator.free(p);
         if (self.last_invite_raw) |p| self.allocator.free(p);
@@ -1260,6 +1306,10 @@ pub const Endpoint = struct {
             out.peer = d.peer;
             out.duration_s = @intCast(@max(0, @divTrunc(util.nowMs() - d.started_ms, 1000)));
         }
+        if (self.parked) |*p| out.parked = p.peer;
+        self.mutex.lock();
+        out.waiting = self.pending_invite != null and self.state == .active;
+        self.mutex.unlock();
         if (self.session) |s| {
             out.muted = s.isMuted();
             out.held = s.isHeld();
@@ -1345,6 +1395,16 @@ pub const Endpoint = struct {
     pub fn pump(self: *Endpoint) void {
         self.pumpOutbox();
         const now = util.monoMs();
+        if (self.timer_active and self.state == .active) {
+            if (self.timer_we_refresh) {
+                if (now >= self.timer_refresh_at) self.refreshSession();
+            } else if (now >= self.timer_expire_at) {
+                // RFC 4028 10: the far end was the refresher and stayed
+                // silent, so the session is over.
+                util.warn("session timer expired - ending the call", .{});
+                self.hangup("answered");
+            }
+        }
         if (self.cfg.server.register and self.next_register_at != 0 and now >= self.next_register_at) {
             self.next_register_at = now + 30_000;
             _ = self.register() catch false;
@@ -1606,10 +1666,12 @@ pub const Endpoint = struct {
         var cseq: u32 = util.randomU32() % 100000 + 1;
         var attempt: u8 = 0;
         var accepted: ?sip.Message = null;
+        // Raised if the server rejects our session interval (RFC 4028 7.3).
+        var offered_expires: u32 = session_expires_s;
 
         while (attempt < 3) : (attempt += 1) {
             cseq += 1;
-            const raw = try self.buildInvite(target, call_id, local_tag, cseq, offer, auth);
+            const raw = try self.buildInvite(target, call_id, local_tag, cseq, offer, auth, offered_expires);
             if (self.last_invite_raw) |old| self.allocator.free(old);
             self.last_invite_raw = try self.allocator.dupe(u8, raw);
 
@@ -1618,6 +1680,19 @@ pub const Endpoint = struct {
                 self.state = .idle;
                 return e;
             };
+
+            if (resp.status == 422) {
+                // RFC 4028 7.3: the interval we offered is below the
+                // server's Min-SE, so offer its value instead.
+                const min_se = sessionMinSe(&resp) orelse 0;
+                resp.deinit();
+                if (min_se == 0 or min_se <= offered_expires) {
+                    self.state = .idle;
+                    return error.CallRejected;
+                }
+                offered_expires = min_se;
+                continue;
+            }
 
             if (resp.status == 401 or resp.status == 407) {
                 const proxy = resp.status == 407;
@@ -1662,6 +1737,14 @@ pub const Endpoint = struct {
             self.state = .idle;
             return error.CallFailed;
         };
+
+        // A server that answers with `Session-Expires` wants a session timer;
+        // one that leaves it out does not support timers at all.
+        if (sessionTimerInfo(&ok)) |timer| {
+            self.armSessionTimer(timer.secs, timer.we_refresh);
+        } else {
+            self.clearSessionTimer();
+        }
 
         // Parse the answer SDP, acknowledge and start media.
         var remote_ip: []const u8 = "";
@@ -1787,10 +1870,19 @@ pub const Endpoint = struct {
         const answer_sdp = (try session.sdpAnswer(self.allocator, offer)) orelse return error.UnsupportedCodec;
         defer self.allocator.free(answer_sdp.sdp);
 
+        // A second call while one is up: the active call goes on hold and
+        // waits behind this one (call waiting).
+        if (self.state == .active) try self.parkActive();
+
+        // RFC 4028: echo the caller's interval, but take over refreshing so
+        // the call survives a caller that does not.
+        const timer = if (sessionTimerInfo(&req)) |t| t.secs else null;
+
         const local_tag = try sip.newTag(self.allocator);
-        const resp = try self.buildResponse(raw, 200, "OK", "application/sdp", answer_sdp.sdp, local_tag);
+        const resp = try self.buildResponse(raw, 200, "OK", "application/sdp", answer_sdp.sdp, local_tag, timer);
         defer self.allocator.free(resp);
         self.sendRaw(resp) catch {};
+        if (timer) |secs| self.armSessionTimer(secs, true) else self.clearSessionTimer();
 
         const from_uri = sip.Message.addressUri(&req, "from") orelse "";
         const from_user = sip.Message.addressUser(&req, "from") orelse from_uri;
@@ -1830,6 +1922,9 @@ pub const Endpoint = struct {
             if (self.dialog) |*d| d.deinit(self.allocator);
             self.dialog = null;
             self.state = .idle;
+            // The call this one was replacing is still on hold: bring it back
+            // rather than leaving the line silent.
+            self.resumeWaiting();
             return e;
         };
         self.session = session;
@@ -1849,14 +1944,15 @@ pub const Endpoint = struct {
         const reason = if (code == 486) "Busy Here" else "Decline";
         const tag = sip.newTag(self.allocator) catch null;
         defer if (tag) |t| self.allocator.free(t);
-        const resp = self.buildResponse(raw, code, reason, null, null, tag) catch {
+        const resp = self.buildResponse(raw, code, reason, null, null, tag, null) catch {
             self.clearPendingInvite();
             return;
         };
         defer self.allocator.free(resp);
         self.sendRaw(resp) catch {};
         self.clearPendingInvite();
-        self.state = .idle;
+        // Declining a waiting call must not end the call that is up.
+        if (self.dialog == null) self.state = .idle;
         util.info("call declined", .{});
     }
 
@@ -1888,11 +1984,13 @@ pub const Endpoint = struct {
     /// Hang up, persist the record and (optionally) run the AI summary.
     pub fn hangup(self: *Endpoint, status: []const u8) void {
         self.endCall(status, true);
+        self.resumeWaiting();
     }
 
     /// The far end hung up (BYE received): tear down without sending BYE back.
     pub fn remoteHangup(self: *Endpoint) void {
         self.endCall("answered", false);
+        self.resumeWaiting();
     }
 
     fn endCall(self: *Endpoint, status: []const u8, send_bye: bool) void {
@@ -1928,9 +2026,158 @@ pub const Endpoint = struct {
         self.dialog = null;
         self.state = .idle;
         self.call_started_ms = 0;
+        self.clearSessionTimer();
 
         if (recording.len > 0) util.info("recording saved: {s}", .{recording});
         self.summarizeCall(duration, recording);
+    }
+
+    // --- call waiting --------------------------------------------------------
+
+    /// Put the active call on hold and keep it behind the next one.
+    fn parkActive(self: *Endpoint) !void {
+        if (self.parked != null) return error.Busy;
+        const session = self.session orelse return error.NoActiveCall;
+        const dlg = if (self.dialog) |*d| d else return error.NoActiveCall;
+
+        try self.reinvite(dlg, session, true);
+
+        const peer = try self.allocator.dupe(u8, self.call_peer);
+        errdefer self.allocator.free(peer);
+        const record_id = try self.allocator.dupe(u8, self.call_record_id);
+        errdefer self.allocator.free(record_id);
+        const empty = try self.allocator.dupe(u8, "");
+        errdefer self.allocator.free(empty);
+
+        self.parked = .{
+            .dialog = self.dialog.?,
+            .session = session,
+            .peer = peer,
+            .record_id = record_id,
+            .started_ms = self.call_started_ms,
+        };
+        self.dialog = null;
+        self.session = null;
+
+        // The active slots are free again for the call being answered.
+        self.allocator.free(self.call_record_id);
+        self.call_record_id = empty;
+        self.setCallPeer("");
+        self.call_started_ms = 0;
+        self.clearSessionTimer();
+        util.info("call on hold behind the waiting call ({s})", .{peer});
+    }
+
+    /// Bring the parked call back: it becomes the active one.
+    fn resumeParked(self: *Endpoint) !void {
+        const call = if (self.parked) |*p| p else return error.NoWaitingCall;
+        try self.reinvite(&call.dialog, call.session, false);
+
+        const dialog = call.dialog;
+        const session = call.session;
+        const peer = call.peer;
+        const record_id = call.record_id;
+        const started = call.started_ms;
+        self.allocator.destroy(call);
+        self.parked = null;
+
+        // `peer` and `record_id` now belong to the endpoint.
+        self.allocator.free(self.call_peer);
+        self.call_peer = peer;
+        self.allocator.free(self.call_record_id);
+        self.call_record_id = record_id;
+        self.dialog = dialog;
+        self.session = session;
+        self.call_started_ms = started;
+        self.state = .active;
+        util.info("call resumed ({s})", .{peer});
+    }
+
+    /// After a call ended, a call waiting behind it takes over.
+    fn resumeWaiting(self: *Endpoint) void {
+        if (self.parked == null or self.state != .idle) return;
+        self.resumeParked() catch |e| {
+            util.err("could not resume the waiting call: {s}", .{@errorName(e)});
+            self.dropParked();
+        };
+    }
+
+    /// The parked call ended, or cannot be resumed: close it without a BYE.
+    fn dropParked(self: *Endpoint) void {
+        if (self.parked) |*p| p.deinit(self.allocator);
+        self.parked = null;
+    }
+
+    /// The far end ended the parked call; the active one is untouched.
+    pub fn remoteParkedHangup(self: *Endpoint) void {
+        const peer = if (self.parked) |*p| p.peer else return;
+        util.info("waiting call ended by {s}", .{peer});
+        self.dropParked();
+    }
+
+    /// Swap the active call with the parked one: the active call goes on
+    /// hold and the waiting one takes the audio.
+    pub fn swap(self: *Endpoint) !void {
+        if (self.parked == null) return error.NoWaitingCall;
+        const session = self.session orelse return error.NoActiveCall;
+        const dlg = if (self.dialog) |*d| d else return error.NoActiveCall;
+
+        try self.reinvite(dlg, session, true);
+        // A refusal here leaves the active call on hold with the waiting one
+        // still parked; the user can resume either one from the panel.
+        try self.resumeParked();
+    }
+
+    // --- call transfer -------------------------------------------------------
+
+    /// Blind transfer: REFER the far end to `target_input` and end the call
+    /// once the server accepts (RFC 3515). `Refer-Sub: false` asks for no
+    /// progress subscription (RFC 4488), which is what business PBXs and
+    /// trunks support; a 2xx is then the whole verdict.
+    pub fn transfer(self: *Endpoint, target_input: []const u8) !void {
+        if (self.state != .active or self.session == null) return error.NoActiveCall;
+        const dlg = if (self.dialog) |*d| d else return error.NoActiveCall;
+
+        const target = try self.resolveTarget(target_input);
+        defer self.allocator.free(target);
+
+        var auth: ?[]u8 = null;
+        defer if (auth) |a| self.allocator.free(a);
+
+        var attempt: u8 = 0;
+        while (attempt < 2) : (attempt += 1) {
+            dlg.local_cseq +%= 1;
+            const cseq = dlg.local_cseq;
+            const raw = try self.buildRefer(dlg, cseq, target, auth);
+
+            var resp = try self.transact(raw, .refer, cseq, 8000);
+            defer resp.deinit();
+
+            if (resp.status == 401 or resp.status == 407) {
+                const proxy = resp.status == 407;
+                const chal = sip.parseChallenge(resp.get(sip.challengeHeaderName(proxy)) orelse "", proxy) orelse
+                    return error.AuthFailed;
+                if (auth) |a| self.allocator.free(a);
+                auth = try sip.buildAuthorization(
+                    self.allocator,
+                    chal,
+                    .{ .username = self.cfg.authUser(), .password = self.cfg.account.password },
+                    .refer,
+                    dlg.target_uri,
+                    cseq,
+                );
+                continue;
+            }
+            if (resp.status >= 300) {
+                util.err("transfer rejected: {d} {s}", .{ resp.status, resp.reason });
+                return error.TransferRejected;
+            }
+            break;
+        }
+
+        util.info("call transferred to {s}", .{target_input});
+        self.endCall("transferred", true);
+        self.resumeWaiting();
     }
 
     fn summarizeCall(self: *Endpoint, duration: u32, recording: []const u8) void {
@@ -1975,7 +2222,19 @@ pub const Endpoint = struct {
         const dlg = if (self.dialog) |*d| d else return error.NoActiveCall;
 
         const want = !session.isHeld();
-        const offer_sdp = try session.sdpOfferDirection(self.allocator, if (want) .sendonly else .sendrecv);
+        self.reinvite(dlg, session, want) catch |e| {
+            util.err("{s} rejected: {s}", .{ if (want) "hold" else "resume", @errorName(e) });
+            return error.CallRejected;
+        };
+        util.info("{s}", .{if (want) "call on hold" else "call resumed"});
+        return want;
+    }
+
+    /// In-dialog re-INVITE: `sendonly` to hold, `sendrecv` to resume. Every
+    /// re-INVITE carries the RFC 4028 session timer when one is running, so
+    /// the 200 OK re-arms it.
+    fn reinvite(self: *Endpoint, dlg: *Dialog, session: *Session, held: bool) !void {
+        const offer_sdp = try session.sdpOfferDirection(self.allocator, if (held) .sendonly else .sendrecv);
         defer self.allocator.free(offer_sdp);
 
         dlg.local_cseq +%= 1;
@@ -1985,7 +2244,7 @@ pub const Endpoint = struct {
         var resp = try self.transact(raw, .invite, cseq, 8000);
         defer resp.deinit();
         if (resp.status != 200) {
-            util.err("{s} rejected: {d} {s}", .{ if (want) "hold" else "resume", resp.status, resp.reason });
+            util.err("re-INVITE rejected: {d} {s}", .{ resp.status, resp.reason });
             return error.CallRejected;
         }
         const contact = sip.Message.addressUri(&resp, "contact") orelse dlg.target_uri;
@@ -1993,9 +2252,44 @@ pub const Endpoint = struct {
         defer self.allocator.free(ack);
         self.sendRaw(ack) catch {};
 
-        session.setHeld(want);
-        util.info("{s}", .{if (want) "call on hold" else "call resumed"});
-        return want;
+        session.setHeld(held);
+        if (sessionTimerInfo(&resp)) |timer| self.armSessionTimer(timer.secs, timer.we_refresh);
+    }
+
+    /// Refresh the session (RFC 4028): the same re-INVITE, sent exactly when
+    /// the negotiated timer says the half interval has passed.
+    fn refreshSession(self: *Endpoint) void {
+        const session = self.session orelse return;
+        const dlg = if (self.dialog) |*d| d else return;
+        self.reinvite(dlg, session, session.isHeld()) catch |e| {
+            util.warn("session refresh failed: {s}; retrying in a minute", .{@errorName(e)});
+            // A server that dropped one refresh may take the next: keep the
+            // call up rather than hanging up on a single lost packet.
+            self.timer_refresh_at = util.monoMs() + 60_000;
+        };
+        util.debug("session refreshed", .{});
+    }
+
+    fn armSessionTimer(self: *Endpoint, secs: u32, we_refresh: bool) void {
+        if (secs == 0) return;
+        self.timer_active = true;
+        self.timer_interval_s = secs;
+        self.timer_we_refresh = we_refresh;
+        if (we_refresh) {
+            self.timer_refresh_at = util.monoMs() + @as(u64, secs) * 500;
+            self.timer_expire_at = 0;
+        } else {
+            self.timer_refresh_at = 0;
+            self.timer_expire_at = util.monoMs() + @as(u64, secs) * 1000;
+        }
+    }
+
+    fn clearSessionTimer(self: *Endpoint) void {
+        self.timer_active = false;
+        self.timer_we_refresh = false;
+        self.timer_interval_s = 0;
+        self.timer_refresh_at = 0;
+        self.timer_expire_at = 0;
     }
 
     /// Toggle the recording of the current call; returns the new state.
@@ -2226,6 +2520,7 @@ pub const Endpoint = struct {
         cseq: u32,
         sdp_body: []const u8,
         auth: ?[]const u8,
+        session_expires: u32,
     ) ![]u8 {
         const branch = try sip.newBranch(self.allocator);
         defer self.allocator.free(branch);
@@ -2243,7 +2538,10 @@ pub const Endpoint = struct {
         try b.headerFmt("CSeq", "{d} INVITE", .{cseq});
         try b.headerFmt("Contact", "<{s}>", .{contact});
         try b.header("Allow", allow_methods);
-        try b.header("Supported", "replaces, timer");
+        // 100rel: reliable provisional responses (PRACK); timer: RFC 4028.
+        try b.header("Supported", "100rel, replaces, timer");
+        try b.headerFmt("Session-Expires", "{d};refresher=uac", .{session_expires});
+        try b.headerFmt("Min-SE", "{d}", .{min_se_s});
         try b.header("User-Agent", user_agent);
         if (auth) |a| try b.header("Authorization", a);
         try b.body("application/sdp", sdp_body);
@@ -2267,9 +2565,74 @@ pub const Endpoint = struct {
         try b.headerFmt("CSeq", "{d} INVITE", .{cseq});
         try b.headerFmt("Contact", "<{s}>", .{contact});
         try b.header("Allow", allow_methods);
+        try b.header("Supported", "100rel, replaces, timer");
+        // A refresh carries the timer too, so the server re-arms it.
+        if (self.timer_active) try b.headerFmt("Session-Expires", "{d};refresher=uac", .{self.timer_interval_s});
         try b.header("User-Agent", user_agent);
         try b.body("application/sdp", sdp_body);
         return b.finish();
+    }
+
+    fn buildRefer(self: *Endpoint, dlg: *Dialog, cseq: u32, target: []const u8, auth: ?[]const u8) ![]u8 {
+        const branch = try sip.newBranch(self.allocator);
+        defer self.allocator.free(branch);
+        const contact = try self.contactUri(self.allocator);
+        defer self.allocator.free(contact);
+        const refer_to = try std.fmt.allocPrint(self.allocator, "<{s}>", .{target});
+        defer self.allocator.free(refer_to);
+        const referred_by = try std.fmt.allocPrint(self.allocator, "<sip:{s}@{s}>", .{ self.cfg.localNumber(), self.domain });
+        defer self.allocator.free(referred_by);
+
+        var b = sip.Builder.init(self.allocator);
+        defer b.deinit();
+        try b.startRequest(.refer, dlg.target_uri);
+        try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
+        try b.header("Max-Forwards", "70");
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, dlg.local_tag });
+        try b.headerFmt("To", "<{s}>;tag={s}", .{ dlg.remote_uri, dlg.remote_tag });
+        try b.header("Call-ID", dlg.call_id);
+        try b.headerFmt("CSeq", "{d} REFER", .{cseq});
+        try b.headerFmt("Contact", "<{s}>", .{contact});
+        try b.header("Refer-To", refer_to);
+        try b.header("Referred-By", referred_by);
+        try b.header("Refer-Sub", "false");
+        try b.header("Allow", allow_methods);
+        try b.header("User-Agent", user_agent);
+        if (auth) |a| try b.header("Authorization", a);
+        return b.finish();
+    }
+
+    /// PRACK for a reliable provisional response (RFC 3262): `RAck` names the
+    /// response's RSeq and the INVITE's CSeq.
+    fn buildPrack(self: *Endpoint, invite_raw: []const u8, rseq: []const u8, resp: *const sip.Message) ![]u8 {
+        var req = try sip.parse(self.allocator, invite_raw);
+        defer req.deinit();
+        const cs = req.getCSeq() orelse return error.InvalidMessage;
+
+        const branch = try sip.newBranch(self.allocator);
+        defer self.allocator.free(branch);
+
+        var b = sip.Builder.init(self.allocator);
+        defer b.deinit();
+        try b.startRequest(.prack, req.uri);
+        try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
+        try b.header("Max-Forwards", "70");
+        try b.header("From", req.get("from") orelse "");
+        try b.header("To", resp.get("to") orelse "");
+        try b.header("Call-ID", req.get("call-id") orelse "");
+        self.prack_cseq +%= 1;
+        try b.headerFmt("CSeq", "{d} PRACK", .{self.prack_cseq});
+        try b.headerFmt("RAck", "{s} {d} INVITE", .{ rseq, cs.number });
+        try b.header("User-Agent", user_agent);
+        return b.finish();
+    }
+
+    fn sendPrack(self: *Endpoint, resp: *const sip.Message) void {
+        const rseq = resp.get("rseq") orelse return;
+        const invite_raw = self.last_invite_raw orelse return;
+        const raw = self.buildPrack(invite_raw, rseq, resp) catch return;
+        defer self.allocator.free(raw);
+        self.sendRaw(raw) catch {};
     }
 
     fn buildAck(
@@ -2348,6 +2711,7 @@ pub const Endpoint = struct {
         content_type: ?[]const u8,
         body: ?[]const u8,
         to_tag: ?[]const u8,
+        session_expires: ?u32,
     ) ![]u8 {
         var req = try sip.parse(self.allocator, req_raw);
         defer req.deinit();
@@ -2377,6 +2741,11 @@ pub const Endpoint = struct {
             defer self.allocator.free(contact);
             try b.headerFmt("Contact", "<{s}>", .{contact});
             try b.header("Allow", allow_methods);
+            try b.header("Supported", "100rel, replaces, timer");
+        }
+        if (session_expires) |secs| {
+            // RFC 4028 7.4: the answer takes over refreshing.
+            try b.headerFmt("Session-Expires", "{d};refresher=uas", .{secs});
         }
         if (body) |data| {
             try b.body(content_type orelse "application/sdp", data);
@@ -2418,6 +2787,9 @@ pub const Endpoint = struct {
                 var resp = resp_in;
                 if (resp.status < 200) {
                     util.debug("provisional {d} {s}", .{ resp.status, resp.reason });
+                    // RFC 3262: a reliable 18x carries RSeq and must be
+                    // acknowledged, or the peer keeps sending it again.
+                    if (method == .invite and resp.get("rseq") != null) self.sendPrack(&resp);
                     resp.deinit();
                     continue;
                 }
@@ -2590,6 +2962,12 @@ pub const Endpoint = struct {
         if (!msg.is_request) {
             const copy = self.allocator.dupe(u8, data) catch return;
             self.mutex.lock();
+            // A response nobody waits for (the 200 to a PRACK, say) would
+            // stay here for the rest of the call; keep the queue bounded.
+            while (self.responses.items.len >= 64) {
+                const old = self.responses.orderedRemove(0);
+                self.allocator.free(old);
+            }
             self.responses.append(copy) catch {
                 self.mutex.unlock();
                 self.allocator.free(copy);
@@ -2605,7 +2983,16 @@ pub const Endpoint = struct {
             .ack => {},
             .bye => {
                 self.respondSimple(&msg, 200, "OK");
-                self.pushEvent(.remote_bye);
+                const call_id = msg.get("call-id") orelse "";
+                // Two dialogs can be up at once: end the one the BYE belongs
+                // to and leave the other alone.
+                if (self.dialog != null and std.mem.eql(u8, self.dialog.?.call_id, call_id)) {
+                    self.pushEvent(.remote_bye);
+                } else if (self.parked != null and std.mem.eql(u8, self.parked.?.dialog.call_id, call_id)) {
+                    self.pushEvent(.remote_bye_parked);
+                } else {
+                    util.debug("BYE for an unknown dialog", .{});
+                }
             },
             .cancel => self.handleCancel(&msg),
             .options => self.respondSimple(&msg, 200, "OK"),
@@ -2634,7 +3021,13 @@ pub const Endpoint = struct {
         const is_retransmission = self.pending_invite != null and
             self.pending_call_id != null and
             std.mem.eql(u8, self.pending_call_id.?, call_id);
-        const busy = !is_retransmission and (self.state != .idle or self.pending_invite != null);
+        // One call up may have exactly one more ringing behind it (call
+        // waiting); with both slots taken a third caller gets 486.
+        const busy = !is_retransmission and switch (self.state) {
+            .idle => false,
+            .active => self.parked != null or self.pending_invite != null,
+            else => true,
+        };
         self.mutex.unlock();
 
         if (is_retransmission) {
@@ -2687,6 +3080,9 @@ pub const Endpoint = struct {
         const remote_port: u16 = if (offer.audio) |a| a.port else 0;
 
         self.mutex.lock();
+        // A second caller rings while the active call keeps the line: the
+        // state only changes for a first call.
+        const waiting = self.state == .active;
         if (self.pending_invite) |old| self.allocator.free(old);
         if (self.pending_call_id) |old| self.allocator.free(old);
         self.pending_invite = self.allocator.dupe(u8, raw) catch null;
@@ -2698,7 +3094,7 @@ pub const Endpoint = struct {
             return;
         }
 
-        self.state = .ringing_in;
+        if (!waiting) self.state = .ringing_in;
         self.pushEvent(.{ .incoming_call = .{
             .raw_invite = self.allocator.dupe(u8, raw) catch return,
             .from_uri = self.allocator.dupe(u8, from_uri) catch return,
@@ -2724,28 +3120,66 @@ pub const Endpoint = struct {
         self.mutex.unlock();
 
         if (copy) |raw| {
-            const resp = self.buildResponse(raw, 487, "Request Terminated", null, null, null) catch null;
+            const resp = self.buildResponse(raw, 487, "Request Terminated", null, null, null, null) catch null;
             if (resp) |r| {
                 defer self.allocator.free(r);
                 self.sendRaw(r) catch {};
             }
             self.allocator.free(raw);
             self.clearPendingInvite();
-            self.state = .idle;
             util.info("incoming call cancelled by caller", .{});
+            // A cancelled waiting call leaves the active call alone; only a
+            // cancelled first call ends the line.
+            if (self.dialog == null) {
+                self.state = .idle;
+                self.pushEvent(.remote_cancel);
+            }
         }
-        self.pushEvent(.remote_cancel);
     }
 
     fn respondSimple(self: *Endpoint, msg: *sip.Message, status: u16, reason: []const u8) void {
         // Rebuild from the original datagram; sip.Message keeps it in `raw`.
-        const resp = self.buildResponse(msg.raw, status, reason, null, null, null) catch return;
+        const resp = self.buildResponse(msg.raw, status, reason, null, null, null, null) catch return;
         defer self.allocator.free(resp);
         self.sendRaw(resp) catch {};
     }
 };
 
 // --- helpers ----------------------------------------------------------------
+
+/// RFC 4028 `Session-Expires` (the compact form is `x`) on a request or
+/// response. `we_refresh` reads the `refresher` parameter as seen from the
+/// original INVITE: `uac` means the caller, which is us after `placeCall`.
+const TimerInfo = struct { secs: u32, we_refresh: bool };
+
+fn sessionTimerInfo(msg: *const sip.Message) ?TimerInfo {
+    const value = msg.get("session-expires") orelse msg.get("x") orelse return null;
+    var it = std.mem.splitScalar(u8, value, ';');
+    const first = std.mem.trim(u8, it.next() orelse return null, " \t");
+    const secs = std.fmt.parseInt(u32, first, 10) catch return null;
+    if (secs == 0) return null;
+
+    // RFC 4028 4: without the parameter the caller refreshes.
+    var we_refresh = true;
+    while (it.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " \t");
+        const eq = std.mem.indexOfScalar(u8, trimmed, '=') orelse continue;
+        const name = std.mem.trim(u8, trimmed[0..eq], " \t");
+        if (!std.ascii.eqlIgnoreCase(name, "refresher")) continue;
+        const who = std.mem.trim(u8, trimmed[eq + 1 ..], " \t\"");
+        we_refresh = std.ascii.eqlIgnoreCase(who, "uac");
+    }
+    return .{ .secs = secs, .we_refresh = we_refresh };
+}
+
+/// RFC 4028 `Min-SE` from a 422 Session Interval Too Small.
+fn sessionMinSe(msg: *const sip.Message) ?u32 {
+    const value = msg.get("min-se") orelse return null;
+    const trimmed = std.mem.trim(u8, value, " \t");
+    const secs = std.fmt.parseInt(u32, trimmed, 10) catch return null;
+    if (secs == 0) return null;
+    return secs;
+}
 
 fn looksLikeSip(data: []const u8) bool {
     if (std.mem.startsWith(u8, data, "SIP/2.0")) return true;
@@ -2809,6 +3243,37 @@ test "sip detection heuristic" {
 test "display name extraction" {
     try std.testing.expectEqualStrings("Alice", displayPart("\"Alice\" <sip:alice@example.com>;tag=1"));
     try std.testing.expectEqualStrings("", displayPart("<sip:alice@example.com>"));
+}
+
+test "session timer headers" {
+    const raw =
+        "SIP/2.0 200 OK\r\n" ++
+        "Session-Expires: 600;refresher=uac\r\n" ++
+        "Content-Length: 0\r\n\r\n";
+    var msg = try sip.parse(std.testing.allocator, raw);
+    defer msg.deinit();
+    const timer = sessionTimerInfo(&msg).?;
+    try std.testing.expectEqual(@as(u32, 600), timer.secs);
+    try std.testing.expect(timer.we_refresh);
+
+    const uas =
+        "SIP/2.0 200 OK\r\n" ++
+        "Session-Expires: 900;refresher=uas\r\n" ++
+        "Min-SE: 1800\r\n" ++
+        "Content-Length: 0\r\n\r\n";
+    var msg2 = try sip.parse(std.testing.allocator, uas);
+    defer msg2.deinit();
+    const timer2 = sessionTimerInfo(&msg2).?;
+    try std.testing.expectEqual(@as(u32, 900), timer2.secs);
+    try std.testing.expect(!timer2.we_refresh);
+    try std.testing.expectEqual(@as(?u32, 1800), sessionMinSe(&msg2));
+
+    // No header at all: the server does not know session timers.
+    const plain = "SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n";
+    var msg3 = try sip.parse(std.testing.allocator, plain);
+    defer msg3.deinit();
+    try std.testing.expect(sessionTimerInfo(&msg3) == null);
+    try std.testing.expect(sessionMinSe(&msg3) == null);
 }
 
 test "address helpers" {
