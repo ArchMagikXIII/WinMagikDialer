@@ -79,6 +79,7 @@ update the Windows host and this document in the same change.
 | `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, calls, SRTP, video, CANCEL, proxy routing, IPC, transfer, call waiting, the daemon and `doctor --json`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: builds the standalone app on `windows-latest`, verifies the payload and version metadata, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
@@ -118,6 +119,7 @@ zig build check-windows            # compile-only Windows cross-check
 .\build-windows.ps1                # standalone app in dist\VoIPDialer
 .\build-windows.ps1 -Run           # build and launch
 .\build-windows.ps1 -SmokeTest     # build, verify lifecycle/token, close
+.\windows\integration-test.ps1     # end-to-end against tests/fake_sip_server.py
 ```
 
 The build refuses to run while `VoIPDialer.exe` is open, so a locked backend
@@ -198,6 +200,12 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   the build copies it to `dist\` only when no config exists yet.
 - `build-windows.ps1` compiles the host with the .NET Framework compiler; do
   not introduce a requirement for the .NET SDK.
+- Video pipes frames through `ffmpeg`, which must be on `PATH`: without it a
+  `[video] enabled` call still runs and only logs `video send disabled:
+  FileNotFound`, and `windows/integration-test.ps1` skips its H.264 check.
+- Windows cannot deliver `SIGTERM` to a native process, so `daemon` has no
+  graceful stop here; the integration suite stops it with `Stop-Process` and
+  skips the two shutdown checks that `tests/integration_test.sh` makes.
 
 ## Upstream areas that need care
 
@@ -234,4 +242,5 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 | 2026-12-06 | `373e612` | Merged call transfer, call waiting and RFC 4028 session timers. Core (`src/`), tests and QML came in unchanged; the panel gained the Swap button, transfer row and `waiting`/`parked` state without changing the black theme. `zig build test` and `zig build check-windows` pass, and the Windows app was rebuilt and relaunched. |
 | 2026-12-06 | `8f401fe` | Merged the per-launch panel token (`4a4572e`), CI (`101d5c6`, `8f401fe`), and the docs/security/contributing files (`0bf8e0d`). The panel now serves under `/<token>/` with relative API calls; the host regex captures the token path, still appends `?app=1`, and redacts the token from `host.log`. |
 | 2026-12-06 | `12b0643` | Merged the CI/test-only change that reports microphone checks as `SKIP` when the runner has no capture source. No Windows code changed. |
+| 2026-12-06 | `ff983d9` | Merged the busy-port message (`util.errPortInUse`, printed by the bind in `Endpoint.init`), the daemon's exit 1 on a taken port, and the AUR `.SRCINFO`/`PKGBUILD` metadata. No conflicts; the four merged Zig files came back CRLF and were normalised to LF again. `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. Checked on Windows: a second `daemon` on a busy `local_port` exits 1 with "SIP port 25673 is already in use - another voipdialer is probably running; stop it, or set server.local_port = 0 in <config>" and no `fatal:` line, while `register` prints the same sentence followed by `fatal: AddressInUse`. |
 | 2026-12-06 | `3146bec` | Merged the 0.1.1 release, `--log-level` and JSON `doctor`, the headless `daemon`, the release/AUR packaging and the shared-arena lock with its busy-port refusals. Only `.gitignore` conflicted and both sides were kept; `src/cli.zig`, `src/main.zig`, `src/panel.zig` and `src/util.zig` merged clean but needed LF line endings again. The host version metadata moved to 0.1.1, and `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. The smoke test still fails its two `doctor` checks: a blocking `recvfrom` in the endpoint's RX thread blocks `sendto` from the calling thread on the same UDP socket, so `doctor` and `register` hang against a silent server. Reproduced on the pre-merge commit, so it is not caused by this sync; fixed afterwards by polling the sockets with `select` before each `recvfrom`, which turns all 13 smoke checks green. |
