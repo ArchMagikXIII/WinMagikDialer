@@ -154,6 +154,13 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
   POSIX `timeval`. Always use `util.setRecvTimeout`/`util.setSendTimeout`; a
   raw `timeval` starts with zero seconds, which Windows reads as "wait forever"
   and hangs the receive threads during shutdown, hangup and TCP/TLS setup.
+- Winsock also serialises the blocking calls of one socket: while a thread sits
+  in `recvfrom`, another thread's `sendto` on that same socket never returns.
+  Signalling, RTP and RTCP each send and receive on one socket, so every RX
+  loop waits on `util.waitSocketReadable` (a 200 ms `select`) and only calls
+  `recvfrom` once a datagram is waiting. Never add a bare blocking `recvfrom`
+  to a socket that other threads send on, or `doctor`, `register` and outgoing
+  audio freeze on the first packet.
 - `windows/dialer.toml` is the tracked starter config despite the general
   `dialer.toml` ignore rule. It must stay placeholder-only (no credentials);
   the build copies it to `dist\` only when no config exists yet.
@@ -170,6 +177,11 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 - `src/panel.zig` — endpoint paths, the per-launch token URL and
   `VOIPDIALER_NO_BROWSER` must remain compatible with the host. If the URL
   shape changes, update the host regex and the redaction pattern together.
+- `src/endpoint.zig`, `src/util.zig` — the RX loops call
+  `util.waitSocketReadable` before `recvfrom` because of the Winsock blocking
+  serialisation described above. Upstream will not have that call; put it back
+  in `Endpoint.rxLoop`, `Session.recvLoop`, `Session.videoRxLoop` and
+  `Session.rtcpLoop` if a merge drops it.
 - `build.zig` — `check-windows` and native Windows builds must keep working.
 - `README.md` — preserve the Windows section when upstream edits nearby text.
 
@@ -190,4 +202,4 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 | 2026-12-06 | `373e612` | Merged call transfer, call waiting and RFC 4028 session timers. Core (`src/`), tests and QML came in unchanged; the panel gained the Swap button, transfer row and `waiting`/`parked` state without changing the black theme. `zig build test` and `zig build check-windows` pass, and the Windows app was rebuilt and relaunched. |
 | 2026-12-06 | `8f401fe` | Merged the per-launch panel token (`4a4572e`), CI (`101d5c6`, `8f401fe`), and the docs/security/contributing files (`0bf8e0d`). The panel now serves under `/<token>/` with relative API calls; the host regex captures the token path, still appends `?app=1`, and redacts the token from `host.log`. |
 | 2026-12-06 | `12b0643` | Merged the CI/test-only change that reports microphone checks as `SKIP` when the runner has no capture source. No Windows code changed. |
-| 2026-12-06 | `3146bec` | Merged the 0.1.1 release, `--log-level` and JSON `doctor`, the headless `daemon`, the release/AUR packaging and the shared-arena lock with its busy-port refusals. Only `.gitignore` conflicted and both sides were kept; `src/cli.zig`, `src/main.zig`, `src/panel.zig` and `src/util.zig` merged clean but needed LF line endings again. The host version metadata moved to 0.1.1, and `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. The smoke test still fails its two `doctor` checks: a blocking `recvfrom` in the endpoint's RX thread blocks `sendto` from the calling thread on the same UDP socket, so `doctor` and `register` hang against a silent server. Reproduced on the pre-merge commit, so it is not caused by this sync. |
+| 2026-12-06 | `3146bec` | Merged the 0.1.1 release, `--log-level` and JSON `doctor`, the headless `daemon`, the release/AUR packaging and the shared-arena lock with its busy-port refusals. Only `.gitignore` conflicted and both sides were kept; `src/cli.zig`, `src/main.zig`, `src/panel.zig` and `src/util.zig` merged clean but needed LF line endings again. The host version metadata moved to 0.1.1, and `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. The smoke test still fails its two `doctor` checks: a blocking `recvfrom` in the endpoint's RX thread blocks `sendto` from the calling thread on the same UDP socket, so `doctor` and `register` hang against a silent server. Reproduced on the pre-merge commit, so it is not caused by this sync; fixed afterwards by polling the sockets with `select` before each `recvfrom`, which turns all 13 smoke checks green. |

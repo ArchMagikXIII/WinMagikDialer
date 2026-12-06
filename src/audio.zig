@@ -282,6 +282,10 @@ test "wav writer produces a valid header" {
     try std.testing.expectEqual(@as(u64, 44 + frame_pcm_bytes), size);
 }
 
+// Debug builds print `error.Unexpected: GetLastError(5)` with this test: Windows
+// refuses the header write, Zig has no narrower mapping for ACCESS_DENIED, and
+// `std.posix.unexpected_error_tracing` is a compile-time constant, so it cannot
+// be switched off here. The test itself still asserts the failure and passes.
 test "wav finalise reports a file it cannot patch" {
     const path = "zig-cache-test-audio-unwritable.wav";
     var w = try WavWriter.create(path);

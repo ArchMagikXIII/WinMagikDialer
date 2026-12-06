@@ -667,6 +667,7 @@ pub const Session = struct {
     fn recvLoop(self: *Session) void {
         var buf: [2048]u8 = undefined;
         while (self.running.load(.acquire)) {
+            if (!util.waitSocketReadable(self.audio_sock, 200)) continue;
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
             const n = posix.recvfrom(self.audio_sock, &buf, 0, &src.any, &src_len) catch |e| switch (e) {
@@ -741,6 +742,7 @@ pub const Session = struct {
         var depack = &(self.depacketizer orelse return);
 
         while (self.running.load(.acquire)) {
+            if (!util.waitSocketReadable(sock, 200)) continue;
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
             const n = posix.recvfrom(sock, &buf, 0, &src.any, &src_len) catch |e| switch (e) {
@@ -782,6 +784,14 @@ pub const Session = struct {
         var next = util.monoMs() + rtcp.first_report_ms;
 
         while (self.running.load(.acquire)) {
+            if (!util.waitSocketReadable(sock, 200)) {
+                const now = util.monoMs();
+                if (now >= next) {
+                    self.sendReport(sock);
+                    next = now + rtcp.interval_ms;
+                }
+                continue;
+            }
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
             const n = posix.recvfrom(sock, &buf, 0, &src.any, &src_len) catch |e| switch (e) {
@@ -2838,6 +2848,7 @@ pub const Endpoint = struct {
         const sock = self.sip_sock orelse return;
         var buf: [65535]u8 = undefined;
         while (self.running.load(.acquire)) {
+            if (!util.waitSocketReadable(sock, 200)) continue;
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
 

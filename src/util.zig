@@ -114,6 +114,27 @@ pub fn setSendTimeout(sock: std.posix.socket_t, ms: u32) !void {
     return setSocketTimeout(sock, std.posix.SO.SNDTIMEO, ms);
 }
 
+/// Wait until `sock` has something to read, for at most `ms` milliseconds.
+///
+/// Winsock serialises the blocking calls of one socket: while a thread sits in
+/// `recvfrom`, another thread's `sendto` on that same socket never returns. A
+/// call has both a reader and senders on one socket, so the readers poll with
+/// `select` and only call `recvfrom` once a datagram is waiting, which leaves
+/// `sendto` free to run. Other platforms keep the blocking read.
+pub fn waitSocketReadable(sock: std.posix.socket_t, ms: u32) bool {
+    if (comptime builtin.os.tag == .windows) {
+        var set = std.mem.zeroes(std.os.windows.ws2_32.fd_set);
+        set.fd_count = 1;
+        set.fd_array[0] = sock;
+        var tv = std.os.windows.ws2_32.timeval{
+            .sec = @intCast(ms / 1000),
+            .usec = @intCast((ms % 1000) * 1000),
+        };
+        return std.os.windows.ws2_32.select(0, &set, null, null, &tv) > 0;
+    }
+    return true;
+}
+
 pub fn randomHex(allocator: std.mem.Allocator, byte_count: usize) ![]u8 {
     const bytes = try allocator.alloc(u8, byte_count);
     defer allocator.free(bytes);
