@@ -87,6 +87,36 @@ if (-not (Test-Path $hostExe)) {
     throw "Build the app first: $hostExe is missing."
 }
 
+# `doctor` probes a SIP port nobody may be listening on. It used to pass a
+# POSIX timeval to Winsock's SO_RCVTIMEO, which reads as "no timeout" and made
+# the endpoint wait forever when it shut its receive thread down.
+$backendExe = Join-Path $dist 'voipdialer-backend.exe'
+$doctorOut = Join-Path $env:TEMP 'voipdialer-doctor.out'
+$doctorErr = Join-Path $env:TEMP 'voipdialer-doctor.err'
+$doctor = $null
+try {
+    Remove-Item $doctorOut, $doctorErr -ErrorAction SilentlyContinue
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $doctor = Start-Process -FilePath $backendExe -ArgumentList 'doctor' `
+        -WorkingDirectory $dist -NoNewWindow -PassThru `
+        -RedirectStandardOutput $doctorOut -RedirectStandardError $doctorErr
+    $finished = $doctor.WaitForExit(15000)
+    $sw.Stop()
+    Check $finished ("doctor exits without a SIP server ({0:N1}s)" -f $sw.Elapsed.TotalSeconds)
+
+    $doctorText = ''
+    if (Test-Path $doctorOut) { $doctorText += Get-Content $doctorOut -Raw }
+    if (Test-Path $doctorErr) { $doctorText += Get-Content $doctorErr -Raw }
+    Check ($doctorText -match 'all good|some checks need attention') `
+        'doctor reaches its summary'
+}
+finally {
+    if ($doctor -and -not $doctor.HasExited) {
+        & taskkill /PID $doctor.Id /T /F 2>$null | Out-Null
+    }
+    Remove-Item $doctorOut, $doctorErr -ErrorAction SilentlyContinue
+}
+
 Remove-Item $log -ErrorAction SilentlyContinue
 
 $app = $null

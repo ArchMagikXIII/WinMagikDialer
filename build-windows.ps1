@@ -135,6 +135,9 @@ if (-not (Test-Path $distConfig)) {
     if (-not (Test-Path $sourceConfig)) {
         $sourceConfig = Join-Path $root 'windows\dialer.toml'
     }
+    if (-not (Test-Path $sourceConfig)) {
+        throw 'No starter config found (dialer.toml or windows\dialer.toml).'
+    }
     Copy-Item $sourceConfig $distConfig
 }
 

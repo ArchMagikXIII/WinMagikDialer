@@ -266,10 +266,6 @@ pub fn load(allocator: std.mem.Allocator, explicit_path: ?[]const u8) !Config {
         .url = t.getString("contacts.url", ""),
         .tls_verify = t.getBool("contacts.tls_verify", true),
     };
-    cfg.contacts = .{
-        .url = t.getString("contacts.url", ""),
-        .tls_verify = t.getBool("contacts.tls_verify", true),
-    };
     cfg.storage = .{ .dir = t.getString("storage.dir", "~/.local/share/voipdialer") };
 
     return cfg;

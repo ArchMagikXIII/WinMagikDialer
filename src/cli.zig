@@ -330,7 +330,6 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         for (problems.items) |p| allocator.free(p);
         problems.deinit();
     }
-    defer _ = 0;
     try config.problems(cfg, &problems);
     if (problems.items.len > 0) {
         ok = false;

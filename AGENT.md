@@ -125,6 +125,7 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 - `host.log` shows `<token>` but never the 32-character capability;
 - `/` and `/api/command` return 404 without the token and a foreign `Host`
   returns 403;
+- `doctor` exits within 15s even when no SIP server answers;
 - closing the window exits the host and leaves no `voipdialer-backend.exe`;
 - `dist\VoIPDialer\dialer.toml` survives rebuilds.
 
@@ -149,6 +150,13 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 - Config precedence stays `--config`, `$VOIPDIALER_CONFIG`, `./dialer.toml`,
   then `%APPDATA%\voipdialer\dialer.toml`.
 - The panel binds to `127.0.0.1` only. Do not change that to a public bind.
+- Winsock's `SO_RCVTIMEO`/`SO_SNDTIMEO` take a `DWORD` of milliseconds, not a
+  POSIX `timeval`. Always use `util.setRecvTimeout`/`util.setSendTimeout`; a
+  raw `timeval` starts with zero seconds, which Windows reads as "wait forever"
+  and hangs the receive threads during shutdown, hangup and TCP/TLS setup.
+- `windows/dialer.toml` is the tracked starter config despite the general
+  `dialer.toml` ignore rule. It must stay placeholder-only (no credentials);
+  the build copies it to `dist\` only when no config exists yet.
 - `build-windows.ps1` compiles the host with the .NET Framework compiler; do
   not introduce a requirement for the .NET SDK.
 

@@ -1,0 +1,67 @@
+# voipdialer configuration for the Windows desktop app.
+#
+# The panel has a Setup tab that edits this file and reconnects in place, so
+# filling in the SIP server details there is enough. The loopback placeholder
+# below keeps the app usable (unregistered) until real credentials are set.
+
+[server]
+host = "127.0.0.1"
+port = 5060
+# domain defaults to host when left empty
+domain = "127.0.0.1"
+transport = "udp"        # udp | tcp | tls (tls uses port 5061 by default)
+tls_verify = true
+outbound_proxy = ""
+local_port = 0
+register = false
+expiry = 300
+keepalive_secs = 30
+
+[account]
+username = "1001"
+auth_id = ""
+password = ""
+display_name = "1001"
+number = "1001"
+
+[audio]
+enabled = true
+capture = true
+playback = true
+# Empty uses the default WASAPI microphone and speakers.
+capture_device = ""
+playback_device = ""
+codec = "ulaw"          # ulaw, alaw, g722 or opus (last two need system libraries)
+record = true
+
+[video]
+enabled = false
+source = "testsrc"
+device = ""
+width = 640
+height = 480
+fps = 15
+display = true
+
+[ai]
+enabled = false
+base_url = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"
+transcribe_model = "whisper-1"
+language = "en"
+max_tokens = 400
+auto_summarize = true
+
+[dial]
+auto_answer = false
+ring_timeout_secs = 45
+strip_prefix = ""
+dial_prefix = ""
+
+[contacts]
+url = ""
+tls_verify = true
+
+[storage]
+dir = "~/.local/share/voipdialer"

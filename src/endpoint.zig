@@ -989,7 +989,7 @@ fn bindRtpSocket(sock_out: *posix.socket_t, port_out: *u16) !void {
     var len: posix.socklen_t = bound.getOsSockLen();
     try posix.getsockname(sock, &bound.any, &len);
 
-    try setRecvTimeout(sock, 100);
+    try util.setRecvTimeout(sock, 100);
     sock_out.* = sock;
     port_out.* = bound.getPort();
 }
@@ -1004,16 +1004,8 @@ fn bindRtcpSocket(port: u16) !posix.socket_t {
     var bind_addr = net.Address.initIp4(.{ 0, 0, 0, 0 }, port);
     try posix.bind(sock, &bind_addr.any, bind_addr.getOsSockLen());
 
-    try setRecvTimeout(sock, 100);
+    try util.setRecvTimeout(sock, 100);
     return sock;
-}
-
-fn setRecvTimeout(sock: posix.socket_t, ms: u32) !void {
-    const tv = posix.timeval{
-        .sec = @intCast(ms / 1000),
-        .usec = @intCast((ms % 1000) * 1000),
-    };
-    try posix.setsockopt(sock, posix.SOL.SOCKET, posix.SO.RCVTIMEO, std.mem.asBytes(&tv));
 }
 
 fn readExact(file: std.fs.File, buf: []u8) !void {
@@ -1198,7 +1190,7 @@ pub const Endpoint = struct {
                 util.err("cannot bind SIP port {d}: {s}", .{ cfg.server.local_port, @errorName(e) });
                 return e;
             };
-            try setRecvTimeout(s, 200);
+            try util.setRecvTimeout(s, 200);
 
             var bound = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var bound_len: posix.socklen_t = bound.getOsSockLen();
@@ -2783,7 +2775,8 @@ pub const Endpoint = struct {
         var attempts: u8 = 1;
 
         while (util.monoMs() < deadline) {
-            if (self.waitResponse(method, cseq, 200)) |resp_in| {
+            const got = self.waitResponse(method, cseq, 200);
+            if (got) |resp_in| {
                 var resp = resp_in;
                 if (resp.status < 200) {
                     util.debug("provisional {d} {s}", .{ resp.status, resp.reason });

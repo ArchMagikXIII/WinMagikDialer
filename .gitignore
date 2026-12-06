@@ -3,4 +3,6 @@ zig-out/
 dist/
 .toolchain/
 dialer.toml
+# The tracked Windows starter config (placeholder only, no credentials).
+!windows/dialer.toml
 *.wav

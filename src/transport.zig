@@ -84,7 +84,8 @@ pub const Stream = struct {
         errdefer conn.close();
 
         // Bound the handshake, then clear it: reads use poll() for timeouts.
-        setTimeout(conn.handle, 10_000) catch {};
+        util.setRecvTimeout(conn.handle, 10_000) catch {};
+        util.setSendTimeout(conn.handle, 10_000) catch {};
 
         const self = try allocator.create(Stream);
         errdefer allocator.destroy(self);
@@ -118,7 +119,8 @@ pub const Stream = struct {
         }
 
         // Back to blocking reads; receive() polls before touching the socket.
-        setTimeout(conn.handle, 0) catch {};
+        util.setRecvTimeout(conn.handle, 0) catch {};
+        util.setSendTimeout(conn.handle, 0) catch {};
         return self;
     }
 
@@ -189,15 +191,6 @@ fn waitReadable(fd: posix.socket_t, timeout_ms: i32) !bool {
     var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
     const n = try posix.poll(&fds, timeout_ms);
     return n > 0;
-}
-
-fn setTimeout(fd: posix.socket_t, ms: u32) !void {
-    const tv = posix.timeval{
-        .sec = @intCast(ms / 1000),
-        .usec = @intCast((ms % 1000) * 1000),
-    };
-    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.RCVTIMEO, std.mem.asBytes(&tv));
-    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.SNDTIMEO, std.mem.asBytes(&tv));
 }
 
 test "frame a complete sip message" {

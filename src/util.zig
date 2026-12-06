@@ -75,6 +75,28 @@ pub fn monoMs() u64 {
     return @intCast(@divTrunc(ns, std.time.ns_per_ms));
 }
 
+fn setSocketTimeout(sock: std.posix.socket_t, option: u32, ms: u32) !void {
+    if (comptime builtin.os.tag == .windows) {
+        // Winsock reads a DWORD of milliseconds here. A POSIX timeval starts
+        // with zero seconds, which Winsock would take as "wait forever".
+        const timeout: u32 = ms;
+        return std.posix.setsockopt(sock, std.posix.SOL.SOCKET, option, std.mem.asBytes(&timeout));
+    }
+    const tv = std.posix.timeval{
+        .sec = @intCast(ms / 1000),
+        .usec = @intCast((ms % 1000) * 1000),
+    };
+    return std.posix.setsockopt(sock, std.posix.SOL.SOCKET, option, std.mem.asBytes(&tv));
+}
+
+pub fn setRecvTimeout(sock: std.posix.socket_t, ms: u32) !void {
+    return setSocketTimeout(sock, std.posix.SO.RCVTIMEO, ms);
+}
+
+pub fn setSendTimeout(sock: std.posix.socket_t, ms: u32) !void {
+    return setSocketTimeout(sock, std.posix.SO.SNDTIMEO, ms);
+}
+
 pub fn randomHex(allocator: std.mem.Allocator, byte_count: usize) ![]u8 {
     const bytes = try allocator.alloc(u8, byte_count);
     defer allocator.free(bytes);
