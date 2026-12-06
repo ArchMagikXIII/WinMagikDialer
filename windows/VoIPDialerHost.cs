@@ -137,8 +137,16 @@ namespace VoipDialerHost
         {
             try
             {
+                // The WebView2 runtime and the dialer are independent. Start
+                // both now so the window is ready as soon as the panel URL
+                // arrives instead of paying for them one after the other.
+                string userData = Path.Combine(DataDir, "WebView2");
+                Directory.CreateDirectory(userData);
+                Task<CoreWebView2Environment> environment =
+                    CoreWebView2Environment.CreateAsync(null, userData, null);
+
                 panelUrl = await StartBackendAsync();
-                await InitializeWebViewAsync(panelUrl);
+                await InitializeWebViewAsync(panelUrl, await environment);
                 status.Visible = false;
                 webView.Visible = true;
                 webView.Focus();
@@ -248,13 +256,9 @@ namespace VoipDialerHost
             return await urlReady.Task;
         }
 
-        private async Task InitializeWebViewAsync(string url)
+        private async Task InitializeWebViewAsync(
+            string url, CoreWebView2Environment environment)
         {
-            string userData = Path.Combine(DataDir, "WebView2");
-            Directory.CreateDirectory(userData);
-
-            CoreWebView2Environment environment =
-                await CoreWebView2Environment.CreateAsync(null, userData, null);
             await webView.EnsureCoreWebView2Async(environment);
 
             CoreWebView2Settings settings = webView.CoreWebView2.Settings;

@@ -76,7 +76,10 @@ update the Windows host and this document in the same change.
 | Path | Purpose |
 | --- | --- |
 | `build-windows.ps1` | Builds the Zig backend and C# host, fetches/pins the WebView2 SDK, and assembles `dist\VoIPDialer\`. |
-| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. |
+| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
+| `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
+| `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
+| `.github/workflows/windows.yml` | Fork-only CI job: builds the standalone app on `windows-latest`, verifies the payload and version metadata, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
 | `windows/dialer.toml` | Starter config used when the repo has no `dialer.toml`: loopback and `register = false` so the app opens before a PBX is configured. |
@@ -105,17 +108,24 @@ WebView2 runtime (ships with Edge). The build script also looks for Zig in
 `%LOCALAPPDATA%\Programs\zig-x86_64-windows-0.14.1\zig.exe`.
 
 ```powershell
-zig build test                  # core unit tests
-zig build check-windows         # compile-only Windows cross-check
-.\build-windows.ps1             # standalone app in dist\VoIPDialer
-.\build-windows.ps1 -Run        # build and launch
+zig build test                     # core unit tests
+zig build check-windows            # compile-only Windows cross-check
+.\build-windows.ps1                # standalone app in dist\VoIPDialer
+.\build-windows.ps1 -Run           # build and launch
+.\build-windows.ps1 -SmokeTest     # build, verify lifecycle/token, close
 ```
 
-Smoke test after any panel or host change:
+The build refuses to run while `VoIPDialer.exe` is open, so a locked backend
+cannot leave a half-updated `dist\`. Close the window before rebuilding.
+
+`windows\smoke-test.ps1` checks, with no manual clicking:
 
 - the window opens with the black UI, 13.5px tab labels and no browser chrome;
-- the backend runs without a console window;
-- closing the window leaves no `voipdialer-backend.exe` or `ipc` processes;
+- the backend runs without a console window and listens on loopback;
+- `host.log` shows `<token>` but never the 32-character capability;
+- `/` and `/api/command` return 404 without the token and a foreign `Host`
+  returns 403;
+- closing the window exits the host and leaves no `voipdialer-backend.exe`;
 - `dist\VoIPDialer\dialer.toml` survives rebuilds.
 
 ## Windows-specific behaviour
@@ -127,6 +137,9 @@ Smoke test after any panel or host change:
   full-bleed standalone layout. The browser panel keeps the floating card.
   The host must never log the token: `LogLine` replaces it with
   `http://127.0.0.1:<port>/<token>/`.
+- WebView2 environment creation starts before the backend URL is awaited, so
+  startup does not pay for the two sequentially. Keep `EnsureCoreWebView2Async`
+  on the UI thread.
 - The panel only answers its own `Host` and same-origin requests. The host's
   `quit` POST needs no `Origin` header, but do not move the page or API off the
   token path; both are security boundaries upstream maintains.

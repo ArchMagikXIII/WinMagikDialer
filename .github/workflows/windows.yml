@@ -1,0 +1,62 @@
+name: Windows app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build standalone app
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      - name: Build
+        shell: pwsh
+        run: ./build-windows.ps1
+
+      - name: Verify app folder
+        shell: pwsh
+        run: |
+          $dist = 'dist/VoIPDialer'
+          $required = @(
+            'VoIPDialer.exe',
+            'voipdialer-backend.exe',
+            'Microsoft.Web.WebView2.Core.dll',
+            'Microsoft.Web.WebView2.WinForms.dll',
+            'WebView2Loader.dll',
+            'gui/panel.html',
+            'dialer.toml'
+          )
+          foreach ($name in $required) {
+            if (-not (Test-Path (Join-Path $dist $name))) {
+              throw "Missing $name"
+            }
+          }
+          $version = (Get-Item (Join-Path $dist 'VoIPDialer.exe')).VersionInfo
+          if ($version.ProductName -ne 'VoIP Dialer') {
+            throw "Unexpected product name: $($version.ProductName)"
+          }
+          $version | Format-List FileVersion, ProductName, ProductVersion
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoIPDialer-windows
+          path: dist/VoIPDialer
+          if-no-files-found: error

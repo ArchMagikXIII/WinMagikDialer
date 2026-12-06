@@ -497,8 +497,12 @@ as a console program:
   process, so closing it shuts the dialer down; there is no browser tab, chrome
   or address bar. It needs the WebView2 runtime (installed with Edge on current
   Windows) and .NET Framework 4.x. The folder keeps its own `dialer.toml`
-  across rebuilds, and the Setup tab edits it. Plain `voipdialer gui` still
-  falls back to a browser tab when the app host is not used.
+  across rebuilds, and the Setup tab edits it. `build-windows.ps1 -SmokeTest`
+  launches the packaged app, checks the window, token refusal and clean
+  shutdown, and closes it. The host carries product/version metadata, and the
+  build refuses while the app is open so `dist\` is never half-updated. Plain
+  `voipdialer gui` still falls back to a browser tab when the app host is not
+  used.
 
 G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are

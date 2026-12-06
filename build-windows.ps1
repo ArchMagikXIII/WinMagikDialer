@@ -5,12 +5,14 @@
 # without a console and shows the panel in its own window, so there is no
 # browser tab to deal with.
 #
-#   .\build-windows.ps1          build only
-#   .\build-windows.ps1 -Run     build and launch
+#   .\build-windows.ps1            build only
+#   .\build-windows.ps1 -Run       build and launch
+#   .\build-windows.ps1 -SmokeTest build, launch, verify and close the app
 
 [CmdletBinding()]
 param(
-    [switch]$Run
+    [switch]$Run,
+    [switch]$SmokeTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +20,12 @@ $root = $PSScriptRoot
 $dist = Join-Path $root 'dist\VoIPDialer'
 $webView2Version = '1.0.4370.26'
 $buildCache = Join-Path $env:LOCALAPPDATA 'VoIPDialer\build'
+
+$running = @(Get-Process -Name 'VoIPDialer' -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    $pids = ($running | ForEach-Object { $_.Id }) -join ', '
+    throw "VoIP Dialer is running (PID $pids). Close the app window before rebuilding."
+}
 
 function Find-Zig {
     $cmd = Get-Command zig -ErrorAction SilentlyContinue
@@ -108,6 +116,7 @@ $cscArgs = @(
     ('/win32icon:' + $icon),
     ('/win32manifest:' + (Join-Path $root 'windows\app.manifest')),
     ('/reference:' + ($references -join ',')),
+    (Join-Path $root 'windows\AssemblyInfo.cs'),
     (Join-Path $root 'windows\VoIPDialerHost.cs')
 )
 & $csc $cscArgs
@@ -132,6 +141,11 @@ if (-not (Test-Path $distConfig)) {
 Write-Host ''
 Write-Host ('Built ' + $hostExe)
 Write-Host ('Config ' + $distConfig + ' (kept across rebuilds)')
+
+if ($SmokeTest) {
+    & (Join-Path $root 'windows\smoke-test.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
+}
 
 if ($Run) {
     Start-Process -FilePath $hostExe -WorkingDirectory $dist

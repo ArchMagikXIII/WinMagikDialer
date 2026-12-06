@@ -1,0 +1,156 @@
+# Smoke test the packaged Windows app: window startup, backend lifecycle,
+# token redaction, unauthenticated HTTP refusal and clean shutdown.
+#
+# Run after build-windows.ps1; it leaves no app or backend process behind.
+
+[CmdletBinding()]
+param(
+    [int]$TimeoutSeconds = 20
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$dist = Join-Path $root 'dist\VoIPDialer'
+$hostExe = Join-Path $dist 'VoIPDialer.exe'
+$log = Join-Path $env:LOCALAPPDATA 'VoIPDialer\host.log'
+
+$script:failures = 0
+function Pass([string]$message) { Write-Host "  PASS  $message" -ForegroundColor Green }
+function Fail([string]$message) {
+    Write-Host "  FAIL  $message" -ForegroundColor Red
+    $script:failures++
+}
+function Check([bool]$condition, [string]$message) {
+    if ($condition) { Pass $message } else { Fail $message }
+}
+
+function Get-AppProcesses {
+    @(Get-Process -Name 'VoIPDialer' -ErrorAction SilentlyContinue)
+}
+
+function Get-BackendProcesses {
+    @(Get-Process -Name 'voipdialer-backend' -ErrorAction SilentlyContinue)
+}
+
+function Get-PanelPort([int[]]$backendPids) {
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+        $listener = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+            Where-Object {
+                $backendPids -contains $_.OwningProcess -and
+                $_.LocalAddress -eq '127.0.0.1'
+            } |
+            Select-Object -First 1
+        if ($listener) { return [int]$listener.LocalPort }
+    }
+
+    # Fallback for systems without the NetTCPIP module.
+    foreach ($line in (netstat -ano -p tcp 2>$null)) {
+        if ($line -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and
+            $backendPids -contains [int]$matches[2]) {
+            return [int]$matches[1]
+        }
+    }
+    return 0
+}
+
+function Get-HttpCode([string]$url, [string[]]$curlOptions = @()) {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        $arguments = @('-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '3') +
+            $curlOptions + @($url)
+        return (& $curl.Source @arguments 2>$null)
+    }
+
+    try {
+        $request = [System.Net.WebRequest]::Create($url)
+        $request.Method = 'GET'
+        $request.Timeout = 3000
+        $response = $request.GetResponse()
+        $code = [int]$response.StatusCode
+        $response.Close()
+        return [string]$code
+    } catch {
+        if ($_.Exception.Response) {
+            return [string][int]$_.Exception.Response.StatusCode
+        }
+        return '000'
+    }
+}
+
+if ((Get-AppProcesses).Count -gt 0) {
+    throw 'VoIP Dialer is already running; close it before the smoke test.'
+}
+if ((Get-BackendProcesses).Count -gt 0) {
+    throw 'A voipdialer backend is already running; stop it before the smoke test.'
+}
+if (-not (Test-Path $hostExe)) {
+    throw "Build the app first: $hostExe is missing."
+}
+
+Remove-Item $log -ErrorAction SilentlyContinue
+
+$app = $null
+try {
+    $app = Start-Process -FilePath $hostExe -WorkingDirectory $dist -PassThru
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        Start-Sleep -Milliseconds 250
+        $app.Refresh()
+    } while (-not $app.HasExited -and
+             $app.MainWindowTitle -ne 'VoIP Dialer' -and
+             (Get-Date) -lt $deadline)
+
+    Check (-not $app.HasExited) 'the app stays running'
+    Check ($app.MainWindowTitle -eq 'VoIP Dialer') 'the window opens'
+
+    $backends = Get-BackendProcesses
+    Check ($backends.Count -ge 1) 'the backend starts'
+    $backendPids = @($backends | ForEach-Object { $_.Id })
+    $port = if ($backendPids.Count -gt 0) { Get-PanelPort $backendPids } else { 0 }
+    Check ($port -gt 0) 'the panel listens on loopback'
+
+    $deadline = (Get-Date).AddSeconds(10)
+    $text = ''
+    do {
+        Start-Sleep -Milliseconds 250
+        if (Test-Path $log) { $text = Get-Content $log -Raw }
+    } while ($text -notmatch 'panel:' -and (Get-Date) -lt $deadline)
+
+    Check ($text -match 'panel: http://127\.0\.0\.1:<port>/<token>/') `
+        'the log redacts the capability'
+    Check ($text -notmatch '127\.0\.0\.1:\d+/[0-9a-f]{32}/') `
+        'the log contains no full token'
+
+    if ($port -gt 0) {
+        Check ((Get-HttpCode "http://127.0.0.1:$port/") -eq '404') `
+            'the page needs the token'
+        Check ((Get-HttpCode "http://127.0.0.1:$port/api/command" `
+                    @('-X', 'POST', '--data-binary', 'call 1002')) -eq '404') `
+            'commands need the token'
+        Check ((Get-HttpCode "http://127.0.0.1:$port/" `
+                    @('-H', 'Host: evil.example')) -eq '403') `
+            'a foreign Host is refused'
+    }
+
+    if (-not $app.HasExited) { $null = $app.CloseMainWindow() }
+    $exited = $app.WaitForExit(10000)
+    Check $exited 'closing the window exits the host'
+    Start-Sleep -Milliseconds 500
+    Check ((Get-BackendProcesses).Count -eq 0) 'the backend exits with the host'
+}
+finally {
+    if ($app -and -not $app.HasExited) {
+        & taskkill /PID $app.Id /T /F 2>$null | Out-Null
+    }
+    foreach ($process in (Get-BackendProcesses)) {
+        & taskkill /PID $process.Id /T /F 2>$null | Out-Null
+    }
+}
+
+Write-Host ''
+if ($script:failures -eq 0) {
+    Write-Host 'smoke test passed' -ForegroundColor Green
+    exit 0
+}
+Write-Host ("smoke test failed: {0} check(s)" -f $script:failures) -ForegroundColor Red
+exit 1
