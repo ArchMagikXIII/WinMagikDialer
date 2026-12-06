@@ -13,14 +13,18 @@ Last updated: 2026-12-06.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 102 tests passed"
+zig test src/main.zig -lc       # same tests, prints "All 104 tests passed"
 bash tests/integration_test.sh  # 51 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
-bash tests/panel_test.sh        # 28 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 35 checks, the browser panel's HTTP API
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
 ```
+
+All of it except `gui_smoke.sh` runs in CI (`.github/workflows/ci.yml`) on
+every push and pull request. The test scripts use `.toolchain/zig/zig`
+when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
 
 - Single static binary, no third-party Zig packages. Codecs that need C
   libraries (`libopus`, `libspandsp` for G.722) are loaded at runtime with
@@ -34,7 +38,90 @@ zig build check-windows         # compile-only Windows cross-build
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: transfer, call waiting and session timers (complete)
+## Latest increment: the panel is locked down, CI runs the suites, docs (complete)
+
+### The panel is no longer an open port
+
+`src/panel.zig` bound 127.0.0.1 on a random port and answered anything that
+found it, so any local process (or a page in the browser you already have
+open, with a cross-site `POST` or DNS rebinding) could place calls. The port
+was the only secret, and a random port is not one.
+
+The page is now served under `/<token>/`, 32 hex characters from
+`std.crypto.random`, printed in the URL and nowhere else. Findings:
+
+- `tokenRoute()` compares the path against the token and returns the route
+  after it, so every route (`/`, `/api/poll`, `/api/command`) needs it; a
+  path without it is a plain 404, which does not confirm the server exists.
+- `trusted()` refuses a request whose `Host` is not our `127.0.0.1:<port>`
+  (that is the DNS-rebinding case: the browser thinks it is on the
+  attacker's domain and sends that host), whose `Origin` is present and not
+  `http://127.0.0.1:<port>`, or whose `Sec-Fetch-Site` is present and not
+  `same-origin`/`none`.
+- curl and the tests send no `Origin`/`Sec-Fetch-Site` and always send the
+  matching `Host`, so a script that already knows the token still works;
+  that is fine, because knowing the token means it read the URL.
+- The page's two `fetch` calls are relative now (`api/poll`,
+  `api/command`), so the token path is carried by the URL itself and the
+  page has no idea what the token is. Opened without the trailing slash,
+  `/<token>` answers 301 to `/<token>/`, because a relative fetch from the
+  bare path would resolve to `/api/poll` and lose the token.
+- Responses add `Referrer-Policy: no-referrer` and
+  `X-Content-Type-Options: nosniff`.
+- The token is generated per launch with `util.randomHex(heap, 16)`; a
+  restart gives a new one, and nothing logs it (only the URL line does).
+
+### CI
+
+`.github/workflows/ci.yml`, one job on `ubuntu-latest`: Zig 0.14.1 via
+`mlugg/setup-zig`, `ffmpeg` and `libopus0` installed (the fake servers use
+the Opus library to encode, and the dialer needs ffmpeg to send H.264), then
+`zig fmt --check`, a ReleaseSafe build, `zig build test`, `zig build
+check-windows`, and the three end-to-end suites. `gui_smoke.sh` is not run:
+it needs a sway session and ydotool, and it skips itself without them, so a
+green CI run still says nothing about the QML panel.
+
+The three scripts that hard-coded `.toolchain/zig/zig` now fall back to
+`zig` on `PATH`, which is what CI installs.
+
+### Docs
+
+`CHANGELOG.md` (Keep a Changelog: everything is under `Unreleased`, because
+nothing is tagged yet), `SECURITY.md` (private reporting through GitHub,
+scope, and what is deliberately not a vulnerability: the panel token is a
+capability, plain RTP and unencrypted video are the documented defaults),
+and `CONTRIBUTING.md` (build rules, the test commands with their counts,
+style, the PR checklist).
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig fmt --check src/`, `zig build check-windows` clean.
+- `zig test src/main.zig -lc`: 104 tests passed (two new: the origin/host
+  checks and the token route).
+- `tests/panel_test.sh`: 35 checks, 0 failed. New: the address carries a
+  32-character token, the page and a command without the token are 404, the
+  bare token path redirects (301) so a relative `fetch` keeps the token, a
+  cross-site `POST` is 403, a request with another `Host` is 403, and the
+  refused requests placed no call (the PBX log has no INVITE).
+- `tests/integration_test.sh` 51/0 and `tests/tcp_test.sh` 49/0, unchanged.
+- The page's JavaScript passes `node --check`; the token URL was not opened
+  in a real browser here, so what a browser does with a relative `fetch` and
+  the `Sec-Fetch-Site` header is covered by unit tests only.
+- The workflow itself cannot run here: the YAML parses, and the first push
+  is its first execution.
+
+### Known gaps
+
+- The panel token is a capability, not a login: whoever reads the printed
+  URL can drive the dialer, and it lives as long as the process. A
+  screenshot or a shared terminal leaks it, and that is outside the dialer's
+  control.
+- CI has never run. If the toolchain action, a port or a missing package
+  differs there, the badge will say so.
+- The QML panel and the page's JavaScript are still not covered by an
+  automated check.
+
+## Previous increment: transfer, call waiting and session timers (complete)
 
 The three features a business phone is judged on that were still missing.
 
@@ -1234,9 +1321,16 @@ happens, `upower -d`, `journalctl -b -1 | tail` and
 6. A native panel window (Win32, or Qt Quick as a cross-platform toolkit)
    instead of the browser page, if a real window turns out to matter more than
    "works everywhere with nothing installed".
-7. A quit control and a per-session token on the panel's loopback port, so a
-   stray local process cannot drive the dialer and closing the tab can stop
-   it.
+7. A quit control on the panel (a button that stops the dialer, not only the
+   process), and a way for a closed tab to stop it. The per-session token on
+   the loopback port is done (the latest increment).
+8. A first tag with release artifacts: ReleaseSafe binaries for Linux
+   x86_64/aarch64 and Windows, plus checksums, so `install.sh` can download
+   instead of requiring Zig. The first push also proves the CI workflow.
+9. Packaging beyond the `.desktop` files: a PKGBUILD (AUR), a `.deb`, and a
+   systemd user unit for autostart.
+10. `doctor --json` and `--log-level`, so a support ticket and a long-running
+    install get machine-readable output and quiet logs.
 
 ## Small pre-existing oddities noticed, deliberately untouched
 

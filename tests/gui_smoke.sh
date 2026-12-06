@@ -15,6 +15,8 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 zig="$here/.toolchain/zig/zig"
+# CI installs Zig on PATH instead of shipping .toolchain/.
+[ -x "$zig" ] || zig="zig"
 bin="$here/zig-out/bin/voipdialer"
 qml="$here/gui/shell.qml"
 tmp="/tmp/voipdialer-gui-smoke"

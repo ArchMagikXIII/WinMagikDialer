@@ -1,5 +1,7 @@
 # voipdialer
 
+[![CI](https://github.com/ArchMagikXIII/MagikDialer/actions/workflows/ci.yml/badge.svg)](https://github.com/ArchMagikXIII/MagikDialer/actions/workflows/ci.yml)
+
 A small SIP softphone in Zig: dial, talk, text, record, and get AI call
 summaries. It talks plain SIP over UDP with G.711 audio, which means it works
 with any standard PBX or SIP trunk that accepts a username/password — Asterisk
@@ -216,22 +218,33 @@ report back when they finish; neither task touches the event loop.
 ### GUI panel without Quickshell (any platform)
 
 `voipdialer panel` serves that same panel from the binary on a loopback port and
-opens the default browser (`http://127.0.0.1:<port>/`). It needs nothing but a
+opens the default browser (`http://127.0.0.1:<port>/<token>/`). It needs nothing but a
 browser — no Quickshell, no QML runtime, no toolkit — so it is the GUI on
 Windows and macOS and works on any Linux desktop. `voipdialer gui` opens it
 automatically when `qs` is not installed, and always on Windows.
 
-The page is only a view, exactly like the QML one: it polls `/api/poll` for
-state changes and posts each button to `/api/command`, which is the same
-JSON-lines channel. Server address, credentials and every other setting come
-from the dialer (the Setup tab asks for `settings`), never from the page.
+The page is only a view, exactly like the QML one: it polls `api/poll` for
+state changes and posts each button to `api/command`, which is the same
+JSON-lines channel (both relative, so they travel under the token path).
+Server address, credentials and every other setting come from the dialer (the
+Setup tab asks for `settings`), never from the page.
 
-- The address is printed on stderr. `VOIPDIALER_NO_BROWSER=1` skips opening the
-  browser, for a headless box or a test, and the page can be opened by hand.
+The port is not the boundary: the page is served under an unguessable
+`/<token>/` path, and a request is only answered when its `Host` is our
+loopback address and its `Origin`/`Sec-Fetch-Site` say it came from the page we
+opened. Finding the port is therefore not enough to place a call, and another
+page in the same browser cannot post button presses to the dialer.
+
+- The address — token included — is printed on stderr and printed only once
+  per launch. Treat it like a password: a restart prints a new URL, and the old
+  one stops working. `VOIPDIALER_NO_BROWSER=1` skips opening the browser, for a
+  headless box or a test, and the page can be opened by hand.
 - On Windows, `build-windows.ps1` packages this panel in a standalone WebView2
   window instead of a browser tab; see [Windows and other targets](#windows-and-other-targets).
-- It binds to 127.0.0.1 only, closes when the process stops, and killing the
-  panel kills the dialer child, so a `kill` cannot leave a registration behind.
+- It binds to 127.0.0.1 only, and a request without the token is a 404 while a
+  cross-site `Origin` or a foreign `Host` (a rebinding domain) is a 403. It
+  closes when the process stops, and killing the panel kills the dialer child,
+  so a `kill` cannot leave a registration behind.
 - Closing the tab does not stop the panel: the dialer keeps running until the
   process is stopped (Ctrl+C) or the dialer exits.
 - `--config`/`VOIPDIALER_CONFIG` choose the config the panel's dialer uses, as
@@ -404,13 +417,18 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 102 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+zig build test                 # 104 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 51 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect
-bash tests/panel_test.sh       # 28 checks driving the browser panel's HTTP API
+bash tests/panel_test.sh       # 35 checks driving the browser panel's HTTP API, token and origin checks included
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
 ```
+
+The same list runs in CI (`.github/workflows/ci.yml`) on every push and pull
+request, minus `gui_smoke.sh`, which needs a desktop session and skips itself.
+The scripts use `.toolchain/zig/zig` when the checkout has it and `zig` on
+`PATH` otherwise, which is what CI installs.
 
 The integration suite (`tests/fake_sip_server.py`) speaks real SIP with MD5
 digest verification, answers INVITEs with SDP, streams a 440 Hz PCMU tone, and
@@ -565,6 +583,7 @@ RTP sockets and threads for capture, playback, recording, and optional video.
   window. It always uses the default audio devices. The app starts and the
   panel works, but calls and audio have not been verified on real Windows
   hardware.
-- The browser panel is a local web page with no authentication: anything on
-  the machine that can reach its 127.0.0.1 port can drive the dialer, so treat
-  the printed URL as a capability and do not expose the port.
+- The browser panel is a local web page guarded by a per-launch token in the
+  printed URL, not by a login: whoever can read that URL can drive the dialer
+  for as long as the process runs, so treat it as a capability, keep it out of
+  screenshots and tickets, and do not expose the port.

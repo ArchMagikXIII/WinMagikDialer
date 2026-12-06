@@ -11,6 +11,8 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 zig="$here/.toolchain/zig/zig"
+# CI installs Zig on PATH instead of shipping .toolchain/.
+[ -x "$zig" ] || zig="zig"
 bin="$here/zig-out/bin/voipdialer"
 
 pass=0
@@ -75,11 +77,33 @@ panel_pid=$!
 
 base=""
 for _ in $(seq 1 40); do
-    base=$(grep -o 'http://127.0.0.1:[0-9]*/' "$tmp/panel.log" 2>/dev/null | head -1)
+    base=$(grep -o 'http://127.0.0.1:[0-9]*/[0-9a-f]*/' "$tmp/panel.log" 2>/dev/null | head -1)
     [ -n "$base" ] && break
     sleep 0.25
 done
 [ -n "$base" ]; check "panel prints the address it serves on ($base)" "$?"
+
+port=$(printf '%s' "$base" | sed 's|http://127.0.0.1:\([0-9]*\)/.*|\1|')
+token=$(printf '%s' "$base" | sed 's|http://127.0.0.1:[0-9]*/||; s|/$||')
+[ "${#token}" -eq 32 ]; check "the address carries a 32-character token" "$?"
+
+status() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$@" 2>/dev/null; }
+
+[ "$(status "http://127.0.0.1:$port/")" = "404" ]
+check "the page is not served without the token" "$?"
+[ "$(status -X POST --data-binary 'call 1002' "http://127.0.0.1:$port/api/command")" = "404" ]
+check "a command without the token is refused" "$?"
+[ "$(status "${base%/}")" = "301" ]
+check "the token path without a trailing slash redirects" "$?"
+[ "$(status -X POST --data-binary 'call 1002' -H 'Origin: https://evil.example' "${base}api/command")" = "403" ]
+check "a cross-site post is refused" "$?"
+[ "$(status -H 'Host: evil.example' "${base}api/poll?since=0")" = "403" ]
+check "a request through another host is refused" "$?"
+if grep -q "INVITE" "$tmp/server.log"; then
+    check "the refused requests placed no call" 1
+else
+    check "the refused requests placed no call" 0
+fi
 
 poll() { curl -fsS --max-time 3 "${base}api/poll?since=0" 2>/dev/null; }
 post() { curl -fsS --max-time 5 -X POST --data-binary "$1" "${base}api/command" 2>/dev/null; }

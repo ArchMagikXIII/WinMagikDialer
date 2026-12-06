@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.14.1
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # v2 is required: v1 cannot download 0.14.x, whose tarball names
+      # changed from zig-linux-x86_64-... to zig-x86_64-linux-....
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      # The suites drive the dialer against fake SIP servers and check that a
+      # recorded call carries audio, so they need python3, openssl and curl
+      # (all preinstalled on the runner), the H.264 encoder, and the Opus
+      # library the transport suite encodes with.
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libopus0
+          zig version
+          ffmpeg -version | head -1
+
+      - name: Format
+        run: zig fmt --check build.zig src/
+
+      - name: Build (ReleaseSafe)
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Unit tests
+        run: zig build test
+
+      - name: Windows compile check
+        run: zig build check-windows
+
+      - name: Integration suite (UDP, SDP, RTP, RTCP, SRTP, transfer, call waiting)
+        run: bash tests/integration_test.sh
+
+      - name: Transport suite (TCP, TLS, Opus, SRTP, reconnect)
+        run: bash tests/tcp_test.sh
+
+      - name: Panel suite (loopback HTTP API, token and origin checks)
+        run: bash tests/panel_test.sh

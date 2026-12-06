@@ -12,6 +12,14 @@
 //! thread per request (a browser preconnect socket must not stall a poll), and
 //! `GET /api/poll?since=N` handing back the state snapshot plus every protocol
 //! line the page has not seen yet.
+//!
+//! The port alone is not the boundary. Found by anything on the machine, it
+//! would let another local process place calls, so the page is served under an
+//! unguessable path (`/<token>/`, printed in the URL and nowhere else) and a
+//! request is only answered when its `Host`, `Origin` and `Sec-Fetch-Site` say
+//! it came from the page we opened. A hostile web page cannot learn the token,
+//! and one that reaches this port through a rebinding domain fails the `Host`
+//! check, so neither can dial.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -116,7 +124,17 @@ pub fn run(allocator: std.mem.Allocator, cfg: *const Config) !u8 {
     };
     defer server.deinit();
 
-    const url = try std.fmt.allocPrint(heap, "http://127.0.0.1:{d}/", .{server.listen_address.getPort()});
+    // The page lives under an unguessable path, so finding the port is not
+    // enough to drive the dialer. The token is printed in the URL and nowhere
+    // else; treat the URL as a capability.
+    const token = try util.randomHex(heap, 16);
+    const host = try std.fmt.allocPrint(heap, "127.0.0.1:{d}", .{server.listen_address.getPort()});
+    const origin = try std.fmt.allocPrint(heap, "http://{s}", .{host});
+    const url = try std.fmt.allocPrint(heap, "{s}/{s}/", .{ origin, token });
+
+    const view = try heap.create(Server);
+    view.* = .{ .bridge = bridge, .html = html, .token = token, .host = host, .origin = origin };
+
     util.info("panel: {s}  (Ctrl+C or closing this process closes the dialer)", .{url});
     if (!noBrowser(allocator)) openBrowser(allocator, url);
 
@@ -132,7 +150,7 @@ pub fn run(allocator: std.mem.Allocator, cfg: *const Config) !u8 {
             accepted.stream.close();
             continue;
         }
-        const worker = std.Thread.spawn(.{}, serve, .{ bridge, accepted.stream, html }) catch {
+        const worker = std.Thread.spawn(.{}, serve, .{ view, accepted.stream }) catch {
             _ = bridge.live.fetchSub(1, .release);
             accepted.stream.close();
             continue;
@@ -157,9 +175,9 @@ fn forwardSignal(sig: i32) callconv(.c) void {
 }
 
 /// The page reads, and everything it sends is a command line.
-fn serve(bridge: *Bridge, conn: std.net.Stream, html: []const u8) void {
+fn serve(view: *const Server, conn: std.net.Stream) void {
     defer {
-        _ = bridge.live.fetchSub(1, .release);
+        _ = view.bridge.live.fetchSub(1, .release);
         conn.close();
     }
 
@@ -177,11 +195,59 @@ fn serve(bridge: *Bridge, conn: std.net.Stream, html: []const u8) void {
         len += n;
     }
 
-    handle(bridge, conn, html, request orelse return);
+    handle(view, conn, request orelse return);
 }
 
-fn handle(bridge: *Bridge, conn: std.net.Stream, html: []const u8, request: Request) void {
-    const path = stripQuery(request.target);
+/// Only the page we opened may drive the dialer. The token already keeps the
+/// port unguessable; these headers keep a page reached through a hostile domain
+/// (DNS rebinding) and a `fetch` from another origin out even if it learned the
+/// URL. A script that sends neither header (curl, the tests) is still answered,
+/// because it can only run if it already found the token.
+fn trusted(view: *const Server, request: Request) bool {
+    const host = request.host orelse return false;
+    if (!std.ascii.eqlIgnoreCase(host, view.host)) return false;
+    if (request.origin) |origin| {
+        if (!std.mem.eql(u8, origin, view.origin)) return false;
+    }
+    if (request.fetch_site) |site| {
+        if (!std.mem.eql(u8, site, "same-origin") and !std.mem.eql(u8, site, "none")) return false;
+    }
+    return true;
+}
+
+/// The route after `/<token>`; null when the path does not carry the token.
+fn tokenRoute(token: []const u8, path: []const u8) ?[]const u8 {
+    const rest = if (std.mem.startsWith(u8, path, "/")) path[1..] else path;
+    if (!std.mem.startsWith(u8, rest, token)) return null;
+    const route = rest[token.len..];
+    if (route.len > 0 and route[0] != '/') return null;
+    return route;
+}
+
+fn handle(view: *const Server, conn: std.net.Stream, request: Request) void {
+    if (!trusted(view, request)) {
+        respondStatus(conn, "403 Forbidden", "this panel only answers its own page");
+        return;
+    }
+
+    const route = tokenRoute(view.token, stripQuery(request.target)) orelse {
+        respondStatus(conn, "404 Not Found", "not found");
+        return;
+    };
+    if (route.len == 0) {
+        // Opened without the trailing slash: relative fetches would lose the
+        // token, so send the browser to the canonical path.
+        var location: [96]u8 = undefined;
+        const target = std.fmt.bufPrint(&location, "/{s}/", .{view.token}) catch {
+            respondStatus(conn, "404 Not Found", "not found");
+            return;
+        };
+        redirect(conn, target);
+        return;
+    }
+    const path = route;
+    const bridge = view.bridge;
+    const html = view.html;
 
     if (std.mem.eql(u8, request.method, "GET")) {
         if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/index.html")) {
@@ -346,12 +412,29 @@ const Bridge = struct {
     }
 };
 
+/// The panel as the request threads see it.
+const Server = struct {
+    bridge: *Bridge,
+    html: []const u8,
+    /// Unguessable path the page is served under, and the only one answered.
+    token: []const u8,
+    /// `http://127.0.0.1:<port>`: the origin a browser posts from.
+    origin: []const u8,
+    /// `127.0.0.1:<port>`: the only `Host` we answer (DNS rebinding).
+    host: []const u8,
+};
+
 const Request = struct {
     method: []const u8,
     target: []const u8,
     body: []const u8,
     /// False while a declared body is still arriving.
     complete: bool,
+    /// `Host` the browser asked for; absent in a hand-written request.
+    host: ?[]const u8 = null,
+    /// `Origin` and `Sec-Fetch-Site`, which a browser sends but curl does not.
+    origin: ?[]const u8 = null,
+    fetch_site: ?[]const u8 = null,
 };
 
 /// Parse a request head; null until the blank line that ends it has arrived.
@@ -366,18 +449,45 @@ fn parseRequest(bytes: []const u8) ?Request {
     const target = parts.next() orelse return null;
 
     var content_length: usize = 0;
+    var host: ?[]const u8 = null;
+    var origin: ?[]const u8 = null;
+    var fetch_site: ?[]const u8 = null;
     while (lines.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const name = std.mem.trim(u8, line[0..colon], " \t");
-        if (!std.ascii.eqlIgnoreCase(name, "content-length")) continue;
-        content_length = std.fmt.parseInt(usize, std.mem.trim(u8, line[colon + 1 ..], " \t"), 10) catch 0;
+        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        if (std.ascii.eqlIgnoreCase(name, "host")) {
+            host = value;
+        } else if (std.ascii.eqlIgnoreCase(name, "origin")) {
+            origin = value;
+        } else if (std.ascii.eqlIgnoreCase(name, "sec-fetch-site")) {
+            fetch_site = value;
+        } else if (std.ascii.eqlIgnoreCase(name, "content-length")) {
+            content_length = std.fmt.parseInt(usize, value, 10) catch 0;
+        }
     }
 
     const body = bytes[head_end + 4 ..];
     if (body.len < content_length or content_length > max_request) {
-        return .{ .method = method, .target = target, .body = "", .complete = false };
+        return .{
+            .method = method,
+            .target = target,
+            .body = "",
+            .complete = false,
+            .host = host,
+            .origin = origin,
+            .fetch_site = fetch_site,
+        };
     }
-    return .{ .method = method, .target = target, .body = body[0..content_length], .complete = true };
+    return .{
+        .method = method,
+        .target = target,
+        .body = body[0..content_length],
+        .complete = true,
+        .host = host,
+        .origin = origin,
+        .fetch_site = fetch_site,
+    };
 }
 
 fn stripQuery(target: []const u8) []const u8 {
@@ -397,10 +507,10 @@ fn sinceValue(target: []const u8) ?u64 {
 }
 
 fn respond(conn: std.net.Stream, status: []const u8, content_type: []const u8, body: []const u8) void {
-    var head: [320]u8 = undefined;
+    var head: [512]u8 = undefined;
     const text = std.fmt.bufPrint(
         &head,
-        "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         .{ status, content_type, body.len },
     ) catch return;
     conn.writeAll(text) catch return;
@@ -409,6 +519,16 @@ fn respond(conn: std.net.Stream, status: []const u8, content_type: []const u8, b
 
 fn respondStatus(conn: std.net.Stream, status: []const u8, text: []const u8) void {
     respond(conn, status, "text/plain; charset=utf-8", text);
+}
+
+fn redirect(conn: std.net.Stream, location: []const u8) void {
+    var head: [512]u8 = undefined;
+    const text = std.fmt.bufPrint(
+        &head,
+        "HTTP/1.1 301 Moved Permanently\r\nLocation: {s}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        .{location},
+    ) catch return;
+    conn.writeAll(text) catch return;
 }
 
 /// Wait for a connection, with a timeout so the loop can also notice the
@@ -505,6 +625,71 @@ test "http requests are parsed once the body arrives" {
     try std.testing.expectEqualStrings("/api/poll", stripQuery(get.target));
     try std.testing.expectEqual(@as(?u64, 7), sinceValue(get.target));
     try std.testing.expect(sinceValue("/api/poll") == null);
+}
+
+test "the panel only answers its own page" {
+    const view = Server{
+        .bridge = undefined,
+        .html = "<!doctype html>",
+        .token = "0123456789abcdef0123456789abcdef",
+        .origin = "http://127.0.0.1:4321",
+        .host = "127.0.0.1:4321",
+    };
+
+    // curl and the tests: the host matches and no browser headers are sent.
+    const script = parseRequest(
+        "POST /0123456789abcdef0123456789abcdef/api/command HTTP/1.1\r\n" ++
+            "Host: 127.0.0.1:4321\r\nContent-Length: 4\r\n\r\ncall",
+    ).?;
+    try std.testing.expect(script.origin == null);
+    try std.testing.expect(script.fetch_site == null);
+    try std.testing.expect(trusted(&view, script));
+
+    // The page itself: same origin, same host, a same-origin fetch.
+    const page = parseRequest(
+        "GET /0123456789abcdef0123456789abcdef/api/poll HTTP/1.1\r\nHost: 127.0.0.1:4321\r\n" ++
+            "Origin: http://127.0.0.1:4321\r\nSec-Fetch-Site: same-origin\r\n\r\n",
+    ).?;
+    try std.testing.expect(trusted(&view, page));
+
+    // Another web page posts to the port from its own origin.
+    const cross = parseRequest(
+        "POST /0123456789abcdef0123456789abcdef/api/command HTTP/1.1\r\nHost: 127.0.0.1:4321\r\n" ++
+            "Origin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 4\r\n\r\ncall",
+    ).?;
+    try std.testing.expect(!trusted(&view, cross));
+
+    // DNS rebinding: the request arrives with the attacker's own `Host`.
+    const rebound = parseRequest(
+        "POST /0123456789abcdef0123456789abcdef/api/command HTTP/1.1\r\n" ++
+            "Host: evil.example:4321\r\nContent-Length: 4\r\n\r\ncall",
+    ).?;
+    try std.testing.expect(!trusted(&view, rebound));
+
+    // No `Host` at all is not the browser we opened.
+    const nameless = parseRequest("GET /0123456789abcdef0123456789abcdef/ HTTP/1.1\r\n\r\n").?;
+    try std.testing.expect(!trusted(&view, nameless));
+
+    // A `fetch` from another origin without an `Origin` header cannot happen
+    // in a browser, but a mismatch is refused anyway.
+    const empty_origin = parseRequest(
+        "POST /0123456789abcdef0123456789abcdef/api/command HTTP/1.1\r\nHost: 127.0.0.1:4321\r\n" ++
+            "Origin: null\r\nContent-Length: 4\r\n\r\ncall",
+    ).?;
+    try std.testing.expect(!trusted(&view, empty_origin));
+}
+
+test "every route needs the token" {
+    const token = "0123456789abcdef0123456789abcdef";
+    try std.testing.expectEqualStrings("/", tokenRoute(token, "/0123456789abcdef0123456789abcdef/").?);
+    try std.testing.expectEqualStrings("", tokenRoute(token, "/0123456789abcdef0123456789abcdef").?);
+    try std.testing.expectEqualStrings("/api/poll", tokenRoute(token, "/0123456789abcdef0123456789abcdef/api/poll").?);
+
+    // The bare routes, a short prefix and a longer one are all refused.
+    try std.testing.expect(tokenRoute(token, "/") == null);
+    try std.testing.expect(tokenRoute(token, "/api/poll") == null);
+    try std.testing.expect(tokenRoute(token, "/0123/api/poll") == null);
+    try std.testing.expect(tokenRoute(token, "/0123456789abcdef0123456789abcdef0") == null);
 }
 
 test "poll hands back the state and only the lines a page has not seen" {

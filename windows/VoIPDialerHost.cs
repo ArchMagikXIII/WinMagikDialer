@@ -210,7 +210,10 @@ namespace VoipDialerHost
                 if (a.Data == null)
                     return;
                 LogLine("err: " + a.Data);
-                Match match = Regex.Match(a.Data, @"panel:\s+(http://127\.0\.0\.1:\d+/)");
+                // The panel URL carries a per-launch token in its path; that
+                // whole URL is the capability, so it is parsed here but never
+                // written to the log (LogLine redacts it).
+                Match match = Regex.Match(a.Data, @"panel:\s+(http://127\.0\.0\.1:\d+/[0-9a-f]+/)");
                 if (match.Success)
                     urlReady.TrySetResult(match.Groups[1].Value);
             };
@@ -355,8 +358,14 @@ namespace VoipDialerHost
             }
         }
 
+        private static readonly Regex TokenUrl =
+            new Regex(@"http://127\.0\.0\.1:\d+/[0-9a-fA-F]+/");
+
         private void LogLine(string line)
         {
+            // Never persist the panel capability. The backend prints the
+            // tokenized URL once on stderr; diagnostics only need the shape.
+            line = TokenUrl.Replace(line, "http://127.0.0.1:<port>/<token>/");
             lock (logLock)
             {
                 backendLog.AppendLine(line);

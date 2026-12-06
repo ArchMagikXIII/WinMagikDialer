@@ -16,8 +16,10 @@
   macOS with only a browser. It is a view and nothing else: SIP, audio,
   recording and the config file all live in the binary.
 
-  Protocol: GET /api/poll?since=N returns the current `state` object and every
-  protocol line the page has not seen; POST /api/command sends one command line.
+  Protocol (relative to this page, which is served under an unguessable
+  `/<token>/` path): GET api/poll?since=N returns the current `state` object
+  and every protocol line the page has not seen; POST api/command sends one
+  command line. The server only answers its own origin and host.
 -->
 <style>
   :root {
@@ -497,7 +499,7 @@ function dropRendered(prefix) {
 
 async function send(cmd) {
   try {
-    const res = await fetch("/api/command", {
+    const res = await fetch("api/command", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: cmd,
@@ -884,7 +886,7 @@ function handleLine(msg) {
 
 async function poll() {
   try {
-    const res = await fetch("/api/poll?since=" + S.seq, { cache: "no-store" });
+    const res = await fetch("api/poll?since=" + S.seq, { cache: "no-store" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     S.failures = 0;

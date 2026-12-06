@@ -85,7 +85,7 @@ update the Windows host and this document in the same change.
 | Path | Purpose |
 | --- | --- |
 | `build-windows.ps1` | Builds the Zig backend and C# host, fetches/pins the WebView2 SDK, and assembles `dist\VoIPDialer\`. |
-| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the loopback URL, hosts it in WebView2, and sends `quit` when the window closes. |
+| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
 | `windows/dialer.toml` | Starter config used when the repo has no `dialer.toml`: loopback and `register = false` so the app opens before a PBX is configured. |
@@ -131,8 +131,14 @@ Smoke test after any panel or host change:
 
 - Plain `voipdialer gui` still falls back to the browser panel; the packaged
   app uses `voipdialer-backend.exe panel` plus WebView2.
-- The host appends `?app=1`; `gui/panel.html` uses it for the full-bleed
-  standalone layout. The browser panel keeps the floating card.
+- The host captures the full printed URL, including the per-launch
+  `/<token>/` path, then appends `?app=1`; `gui/panel.html` uses that for the
+  full-bleed standalone layout. The browser panel keeps the floating card.
+  The host must never log the token: `LogLine` replaces it with
+  `http://127.0.0.1:<port>/<token>/`.
+- The panel only answers its own `Host` and same-origin requests. The host's
+  `quit` POST needs no `Origin` header, but do not move the page or API off the
+  token path; both are security boundaries upstream maintains.
 - Audio uses WASAPI (`src/win_audio.zig`) and the default devices; config
   `capture_device`/`playback_device` are PipeWire/PulseAudio names and are
   ignored with a warning.
@@ -149,8 +155,9 @@ Smoke test after any panel or host change:
   the stylesheet or markup.
 - `src/cli.zig` (`cmdGui`, `cmdPanel`, `cmdIpc`) — upstream may change the
   panel/IPC contract; keep the host's URL parsing and `quit` shutdown working.
-- `src/panel.zig` — endpoint paths and `VOIPDIALER_NO_BROWSER` must remain
-  compatible with the host.
+- `src/panel.zig` — endpoint paths, the per-launch token URL and
+  `VOIPDIALER_NO_BROWSER` must remain compatible with the host. If the URL
+  shape changes, update the host regex and the redaction pattern together.
 - `build.zig` — `check-windows` and native Windows builds must keep working.
 - `README.md` — preserve the Windows section when upstream edits nearby text.
 
@@ -169,3 +176,4 @@ Smoke test after any panel or host change:
 | --- | --- | --- |
 | 2026-12-06 | `28aae0d` | Fork created from MagikDialer `main`; added the standalone WebView2 host, black panel theme, Windows build script and this file. |
 | 2026-12-06 | `373e612` | Merged call transfer, call waiting and RFC 4028 session timers. Core (`src/`), tests and QML came in unchanged; the panel gained the Swap button, transfer row and `waiting`/`parked` state without changing the black theme. `zig build test` and `zig build check-windows` pass, and the Windows app was rebuilt and relaunched. |
+| 2026-12-06 | `8f401fe` | Merged the per-launch panel token (`4a4572e`), CI (`101d5c6`, `8f401fe`), and the docs/security/contributing files (`0bf8e0d`). The panel now serves under `/<token>/` with relative API calls; the host regex captures the token path, still appends `?app=1`, and redacts the token from `host.log`. |
