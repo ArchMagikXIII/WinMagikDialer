@@ -1,0 +1,138 @@
+# Build the standalone Windows desktop app.
+#
+# Produces dist\VoIPDialer\ with the native window host, the voipdialer backend,
+# the panel page and the WebView2 runtime DLLs. The host starts the backend
+# without a console and shows the panel in its own window, so there is no
+# browser tab to deal with.
+#
+#   .\build-windows.ps1          build only
+#   .\build-windows.ps1 -Run     build and launch
+
+[CmdletBinding()]
+param(
+    [switch]$Run
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$dist = Join-Path $root 'dist\VoIPDialer'
+$webView2Version = '1.0.4370.26'
+$buildCache = Join-Path $env:LOCALAPPDATA 'VoIPDialer\build'
+
+function Find-Zig {
+    $cmd = Get-Command zig -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\zig-x86_64-windows-0.14.1\zig.exe'),
+        (Join-Path $root '.toolchain\zig\zig.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path $candidate) { return $candidate }
+    }
+    $installed = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Filter 'zig-x86_64-windows-*\zig.exe' -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($installed) { return $installed.FullName }
+
+    throw 'Zig was not found. Install Zig 0.14.1 or put zig.exe on PATH.'
+}
+
+function Get-WebView2Package {
+    $packageDir = Join-Path $buildCache ('webview2-' + $webView2Version)
+    $core = Join-Path $packageDir 'lib\net462\Microsoft.Web.WebView2.Core.dll'
+    if (Test-Path $core) { return $packageDir }
+
+    Write-Host 'Downloading Microsoft.Web.WebView2 SDK...'
+    New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+    $nupkg = Join-Path $buildCache ('webview2-' + $webView2Version + '.nupkg')
+    $zip = Join-Path $buildCache ('webview2-' + $webView2Version + '.zip')
+    $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/' +
+        $webView2Version + '/microsoft.web.webview2.' + $webView2Version + '.nupkg'
+    Invoke-WebRequest -Uri $url -OutFile $nupkg -UseBasicParsing
+    Copy-Item $nupkg $zip -Force
+    Expand-Archive -Path $zip -DestinationPath $packageDir -Force
+    return $packageDir
+}
+
+$zig = Find-Zig
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) {
+    throw '.NET Framework 4.x csc.exe was not found; it ships with Windows.'
+}
+
+Write-Host 'Building voipdialer backend (ReleaseSafe)...'
+Push-Location $root
+try {
+    & $zig build -Doptimize=ReleaseSafe
+    if ($LASTEXITCODE -ne 0) { throw 'zig build failed.' }
+}
+finally {
+    Pop-Location
+}
+
+$packageDir = Get-WebView2Package
+$coreDll = Join-Path $packageDir 'lib\net462\Microsoft.Web.WebView2.Core.dll'
+$winFormsDll = Join-Path $packageDir 'lib\net462\Microsoft.Web.WebView2.WinForms.dll'
+$loaderDll = Join-Path $packageDir 'runtimes\win-x64\native\WebView2Loader.dll'
+foreach ($file in @($coreDll, $winFormsDll, $loaderDll)) {
+    if (-not (Test-Path $file)) { throw "WebView2 SDK file missing: $file" }
+}
+
+$icon = Join-Path $root 'windows\app.ico'
+if (-not (Test-Path $icon)) {
+    & (Join-Path $root 'windows\make-icon.ps1')
+}
+
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$references = @(
+    (Join-Path $framework 'System.dll'),
+    (Join-Path $framework 'System.Core.dll'),
+    (Join-Path $framework 'System.Drawing.dll'),
+    (Join-Path $framework 'System.Windows.Forms.dll'),
+    $coreDll,
+    $winFormsDll
+)
+
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $dist 'gui') | Out-Null
+
+Write-Host 'Compiling the Windows host...'
+$hostExe = Join-Path $dist 'VoIPDialer.exe'
+$cscArgs = @(
+    '/nologo',
+    '/target:winexe',
+    '/platform:x64',
+    '/optimize+',
+    '/codepage:65001',
+    ('/out:' + $hostExe),
+    ('/win32icon:' + $icon),
+    ('/win32manifest:' + (Join-Path $root 'windows\app.manifest')),
+    ('/reference:' + ($references -join ',')),
+    (Join-Path $root 'windows\VoIPDialerHost.cs')
+)
+& $csc $cscArgs
+if ($LASTEXITCODE -ne 0) { throw 'csc failed.' }
+
+Write-Host 'Assembling the app folder...'
+Copy-Item (Join-Path $root 'zig-out\bin\voipdialer.exe') (Join-Path $dist 'voipdialer-backend.exe') -Force
+Copy-Item $coreDll $dist -Force
+Copy-Item $winFormsDll $dist -Force
+Copy-Item $loaderDll $dist -Force
+Copy-Item (Join-Path $root 'gui\panel.html') (Join-Path $dist 'gui\panel.html') -Force
+
+$distConfig = Join-Path $dist 'dialer.toml'
+if (-not (Test-Path $distConfig)) {
+    $sourceConfig = Join-Path $root 'dialer.toml'
+    if (-not (Test-Path $sourceConfig)) {
+        $sourceConfig = Join-Path $root 'windows\dialer.toml'
+    }
+    Copy-Item $sourceConfig $distConfig
+}
+
+Write-Host ''
+Write-Host ('Built ' + $hostExe)
+Write-Host ('Config ' + $distConfig + ' (kept across rebuilds)')
+
+if ($Run) {
+    Start-Process -FilePath $hostExe -WorkingDirectory $dist
+}

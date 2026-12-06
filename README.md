@@ -216,6 +216,8 @@ from the dialer (the Setup tab asks for `settings`), never from the page.
 
 - The address is printed on stderr. `VOIPDIALER_NO_BROWSER=1` skips opening the
   browser, for a headless box or a test, and the page can be opened by hand.
+- On Windows, `build-windows.ps1` packages this panel in a standalone WebView2
+  window instead of a browser tab; see [Windows and other targets](#windows-and-other-targets).
 - It binds to 127.0.0.1 only, closes when the process stops, and killing the
   panel kills the dialer child, so a `kill` cannot leave a registration behind.
 - Closing the tab does not stop the panel: the dialer keeps running until the
@@ -442,8 +444,7 @@ JavaScript itself needs a browser and is not covered there.
 as a compile check (it does not install the result), and it is what keeps the
 portability guards honest: signalling, SDP, RTP, SRTP, WAV, HTTP/TLS and the
 contacts parser are plain Zig plus libc, so a Windows binary builds and starts
-as a console program. Audio goes through WASAPI there; one piece is still
-Linux-only:
+as a console program:
 
 - **Audio** — capture and playback go through WASAPI in shared mode
   (`src/win_audio.zig`) instead of `parec`/`pacat`, and `audio-test` and
@@ -452,17 +453,21 @@ Linux-only:
   are. The default microphone and speakers are used: `audio.capture_device`
   and `audio.playback_device` are PulseAudio names and are ignored with a
   warning.
-- **The panel** — Quickshell is Wayland-only, so `voipdialer gui` opens the
-  cross-platform panel instead: `voipdialer panel` serves the page on 127.0.0.1
-  and starts the default browser. There is no native (toolkit) window, and the
-  page has not been run on real Windows.
+- **Desktop app** — `build-windows.ps1` builds `dist\VoIPDialer\`: a native
+  WinForms window (`windows/VoIPDialerHost.cs`) that starts `voipdialer panel`
+  without a console and hosts the page in WebView2. The window owns the backend
+  process, so closing it shuts the dialer down; there is no browser tab, chrome
+  or address bar. It needs the WebView2 runtime (installed with Edge on current
+  Windows) and .NET Framework 4.x. The folder keeps its own `dialer.toml`
+  across rebuilds, and the Setup tab edits it. Plain `voipdialer gui` still
+  falls back to a browser tab when the app host is not used.
 
 G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are
 installed. The config is looked up in `%APPDATA%/voipdialer/dialer.toml` when
-neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. None of
-this has run on real Windows: only the build was checked, so treat it as
-"compiles", not "supported".
+neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
+binary and app window have been run on Windows; real calls still depend on a
+reachable SIP server and valid credentials, so treat call audio as untested.
 
 ## How it is put together
 
@@ -531,10 +536,11 @@ RTP sockets and threads for capture, playback, recording, and optional video.
 - Video is H.264 only and experimental; received video needs `ffplay`.
 - The AI summary depends on an external transcription API; there is no local
   speech-to-text.
-- Windows: the console binary cross-compiles and has a WASAPI audio backend
-  plus the `%APPDATA%` config fallback, but none of it has run on real
-  Windows; it always uses the default audio devices, and the GUI there is the
-  browser panel rather than a native window.
+- Windows: the console binary has a WASAPI audio backend plus the `%APPDATA%`
+  config fallback, and `build-windows.ps1` gives the panel its own WebView2
+  window. It always uses the default audio devices. The app starts and the
+  panel works, but calls and audio have not been verified on real Windows
+  hardware.
 - The browser panel is a local web page with no authentication: anything on
   the machine that can reach its 127.0.0.1 port can drive the dialer, so treat
   the printed URL as a capability and do not expose the port.
