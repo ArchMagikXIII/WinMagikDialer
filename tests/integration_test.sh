@@ -387,6 +387,91 @@ grep -q "re-INVITE in dialog, direction sendrecv" "$tmp8/server.log"; check "han
 grep -q "call resumed (1002)" "$tmp8/call.log"; check "the dialer reports the resumed call" "$?"
 grep -q "cannot swap: no call waiting" "$tmp8/call.log"; check "swap refuses when nothing waits" "$?"
 
+echo "== daemon (headless: answer, then stop on SIGTERM) =="
+tmp10="/tmp/voipdialer-e2e-daemon"
+rm -rf "$tmp10" && mkdir -p "$tmp10"
+sed -e 's/local_port = 25070/local_port = 25573/' \
+    -e 's/port = 25060/port = 25563/' \
+    -e 's/ring_timeout_secs = 8/ring_timeout_secs = 5\nauto_answer = true/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-daemon/data#' \
+    "$tmp/dialer.toml" > "$tmp10/dialer.toml"
+
+INVITE_AFTER_REGISTER=1 python3 "$here/tests/fake_sip_server.py" 25563 > "$tmp10/server.log" 2>&1 &
+server10_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid 2>/dev/null' EXIT
+sleep 0.6
+
+"$bin" --config "$tmp10/dialer.toml" daemon > "$tmp10/daemon.log" 2>&1 &
+daemon_pid=$!
+sleep 7
+kill -TERM "$daemon_pid" 2>/dev/null
+wait "$daemon_pid"
+check "the daemon exits 0 on SIGTERM" "$?"
+grep -q "client answered incoming call" "$tmp10/server.log"; check "the daemon answers a call" "$?"
+grep -q "daemon: call with 1003 is up" "$tmp10/daemon.log"; check "the daemon logs the call" "$?"
+grep -q "daemon: stopped" "$tmp10/daemon.log"; check "the daemon logs its shutdown" "$?"
+
+# Without dial.auto_answer the headless daemon declines after the ring
+# timeout, and the server sees the 480.
+echo "== daemon (no auto_answer: decline 480) =="
+tmp11="/tmp/voipdialer-e2e-daemon-decline"
+rm -rf "$tmp11" && mkdir -p "$tmp11"
+sed -e 's/local_port = 25070/local_port = 25574/' \
+    -e 's/port = 25060/port = 25564/' \
+    -e 's|ring_timeout_secs = 8|ring_timeout_secs = 2\nauto_answer = false|' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-daemon-decline/data#' \
+    "$tmp/dialer.toml" > "$tmp11/dialer.toml"
+
+INVITE_AFTER_REGISTER=1 python3 "$here/tests/fake_sip_server.py" 25564 > "$tmp11/server.log" 2>&1 &
+server11_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid 2>/dev/null' EXIT
+sleep 0.6
+
+"$bin" --config "$tmp11/dialer.toml" daemon > "$tmp11/daemon.log" 2>&1 &
+daemon_pid=$!
+sleep 6
+kill -TERM "$daemon_pid" 2>/dev/null
+wait "$daemon_pid"
+check "the declining daemon exits 0" "$?"
+grep -q "response 480" "$tmp11/server.log"; check "the ring timeout declines with 480" "$?"
+grep -q "daemon: nothing here to answer" "$tmp11/daemon.log"; check "the daemon says why it declined" "$?"
+
+echo "== doctor --json (machine-readable checks) =="
+tmp9="/tmp/voipdialer-e2e-doctor"
+rm -rf "$tmp9" && mkdir -p "$tmp9"
+sed -e 's/local_port = 25070/local_port = 25572/' \
+    -e 's/port = 25060/port = 25562/' \
+    -e 's/register = true/register = false/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-doctor/data#' \
+    "$tmp/dialer.toml" > "$tmp9/dialer.toml"
+
+python3 "$here/tests/fake_sip_server.py" 25562 > "$tmp9/server.log" 2>&1 &
+server9_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid 2>/dev/null' EXIT
+sleep 0.6
+
+"$bin" --config "$tmp9/dialer.toml" doctor --json > "$tmp9/doctor.json" 2> "$tmp9/doctor.err"
+check "doctor --json exits 0" "$?"
+python3 - "$tmp9/doctor.json" <<'PY'
+import json, sys
+
+doc = json.load(open(sys.argv[1]))
+assert doc["ok"] is True, doc
+assert doc["version"] == "0.1.1", doc
+names = [section["name"] for section in doc["sections"]]
+assert names[:2] == ["config", "network"], names
+network = doc["sections"][1]["checks"][0]
+assert network["status"] == "ok", network
+assert "25562" in network["message"], network
+for section in doc["sections"]:
+    for check in section["checks"]:
+        assert check["status"] in {"ok", "missing", "failed"}, check
+        assert check["message"], check
+PY
+check "the JSON report has the sections and verdicts" "$?"
+[ ! -s "$tmp9/doctor.err" ]
+check "doctor --json prints nothing on stderr" "$?"
+
 echo
 echo "total passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]

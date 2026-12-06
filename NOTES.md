@@ -13,14 +13,16 @@ Last updated: 2026-12-06.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 104 tests passed"
-bash tests/integration_test.sh  # 51 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 107 tests passed"
+bash tests/integration_test.sh  # 61 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 35 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 39 checks, the browser panel's HTTP API
+bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
+packaging/make-dist.sh          # release tarballs for four targets + SHA256SUMS
 ```
 
 All of it except `gui_smoke.sh` runs in CI (`.github/workflows/ci.yml`) on
@@ -39,7 +41,329 @@ when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: the panel is locked down, CI runs the suites, docs (complete)
+## Latest increment: the `gui` path refuses a busy port, and an allocator check that always fires (complete)
+
+The two gaps the last record left: the `qs` path still started quickshell for a
+dialer that died of `AddressInUse`, and the allocator fix could only be watched
+by a probabilistic stress suite. Neither changes the version - both sit under
+`Unreleased`, and `0.1.1` stays the released tag.
+
+### One busy-port check for both frontends
+
+`panel.warnIfPortInUse(cfg)` holds the probe and the message now, so the check
+is one function instead of one call site: `panel.run` asks it first, and
+`cmdGui` asks it after the Windows early return (which lands in `panel.run`
+anyway) and before it looks for `qs` or spawns it.
+
+- A held port prints the same `SIP port 25091 is already in use - another
+  voipdialer is probably running; stop it, or set server.local_port = 0 in
+  <config>` line and exits 1 for `gui` as for `panel` - no QML panel appearing
+  over a dialer that is already gone, and no browser tab either when the
+  fallback would have served one.
+- Asking before `qs` is located keeps the behaviour identical on a machine with
+  quickshell (`qs` is installed on this one) and on CI, where it is missing and
+  `panel.run` is the fallback: nothing is spawned either way, so the two new
+  checks in the panel suite run everywhere.
+- The probe is still a hint, not the authority: it gives the port up at once and
+  the child binds it for real a moment later, so losing a race to another
+  process still surfaces through the dialer's own bind error.
+- `tests/panel_test.sh` adds two checks - `gui` on the held port exits 1, and it
+  names the port - for 41.
+
+### An allocator check that fails every time
+
+`src/main.zig` builds the process heap through `lockedArena(&arena, &shared)`
+rather than inline, so a test can build the same heap and probe it.
+
+- The test holds `shared.mutex`, starts a thread that allocates, waits for that
+  thread to say it has started, sleeps 100 ms, and asserts the allocation has
+  not finished; then unlocks, joins, and asserts it did. A heap wired to the
+  bare arena finishes at once, and the test fails.
+- That is the lock, not the crash: the crash needs two threads to reach the arena
+  in the same instant, which no test can stage. What this backs is the claim
+  "the allocator every thread uses serialises its allocations" - the property
+  `0285571` added and the stress suite could only sample.
+- Checked by breaking it: with `lockedArena` returning `arena.allocator()`,
+  `zig build test` reports `107/108 passed, 1 failed` on exactly this test; the
+  restored tree is `108/108`.
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig build check-windows` and `zig fmt --check build.zig src/`
+  clean. The helper and the port check compile for Windows; neither was run
+  there.
+- `zig build test`: 108/108, one more than before; the temporary bare-arena
+  version fails 107/108.
+- `tests/panel_test.sh`: 41/41, the two new `gui` checks included. The busy
+  `gui` run printed only the port line and left no `qs` behind.
+- `tests/integration_test.sh`: 61/0, `tests/tcp_test.sh`: 49/0. Neither touches
+  the GUI, but `cli.zig` and `main.zig` changed, so they were run again.
+- `tests/stress_test.sh` was not re-run: it takes 32 s and nothing on the path
+  it exercises changed - `lockedArena` builds the same wrapper `main` built
+  inline before.
+
+## Previous increment: a stress suite, a busy-port guard, and `0.1.1` (complete)
+
+The three follow-ups the last record listed: `v0.1.0` still carried the
+allocator abort, nothing in the suites would notice a concurrency regression,
+and the `gui` fallback still opened a browser for a panel it could not keep.
+
+### The stress suite
+
+`tests/stress_test.sh` gives each instance its own fake PBX and SIP port, then
+places 45 calls per instance in four processes at once, so 180 calls run with
+four processes allocating concurrently. A call is hung up on stdin 0.4 s in, so
+the next one starts while the previous one's threads are still winding down -
+the window the bare arena used to lose.
+
+- Three checks: no call exited non-zero, every call was answered (the PBX's
+  `INVITE answered` line), and every call was hung up (`<- BYE`), so an abort
+  cannot hide behind a call that never got that far. One run is about 32 s.
+- It is a stress check, not a deterministic one. Measured here: the pre-`0285571`
+  binary (`/tmp/vd-old`) failed two runs with 2 and 1 aborts in 180 calls
+  (`incorrect alignment`, `@memcpy arguments alias`); the current binary
+  passed two runs with 0 in 180. A reverted allocator therefore fails the
+  suite most of the time, not every time.
+- `.github/workflows/ci.yml` runs it as its own step, after the panel suite.
+
+### A pinned port that is already taken
+
+`voipdialer panel` (and so the `gui` fallback) spawned the dialer and printed
+its URL before the child found the port busy, so the browser opened a page whose
+server was already gone; with the `daemon` unit running, that was silent apart
+from one line in the terminal.
+
+- `panel.run` now binds the configured `server.local_port` as a plain UDP
+  socket before it does anything else (nothing when the port is 0, the
+  ephemeral default). A held port prints
+  `SIP port 25091 is already in use - another voipdialer is probably running;
+  stop it, or set server.local_port = 0 in <config>` and exits 1, before the
+  dialer is spawned and before the browser is opened.
+- The probe is a hint, not the authority: it gives the port up at once and the
+  dialer binds it for real a moment later, so a process that takes it in
+  between still fails the old way. It binds the wildcard address, which is what
+  the dialer binds, so it also sees an instance that holds 127.0.0.1 only.
+- The `qs` path is not covered: there the dialer is Quickshell's child and the
+  line above is all the user gets. The probe was compile-checked for Windows
+  with `zig build check-windows`, not run there.
+- `tests/panel_test.sh` starts a second panel on the port the first one holds
+  and checks that it exits 1, names the port, and prints no `panel: http://`
+  line (39 checks now).
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`
+  clean. The probe compiles for Windows; it was not run there.
+- `zig build test`: 107 unit tests, unchanged - the probe needs a real socket,
+  so the panel suite is what covers it.
+- `tests/panel_test.sh`: 39 checks, 0 failed, twice (three new ones).
+- `tests/stress_test.sh`: 3/3, three runs, about 32 s each; `/tmp/vd-old` (the
+  binary before `0285571`) failed its two runs with 1 and 2 aborts in 180
+  calls.
+- `tests/integration_test.sh`: 61/0 (its doctor JSON assertion pins the version,
+  so it now expects `0.1.1`), `tests/tcp_test.sh`: 49/0.
+- CI run `47646510276` on `4fb95eb` is green on all thirteen steps,
+  including the new "Stress suite (concurrent calls, shared allocator)".
+
+### The release
+
+- `v0.1.1` is tagged on `4fb95eb`; the release workflow (`47646512359`) is
+  green and the release carries the four tarballs and `SHA256SUMS`.
+- The published `x86_64` tarball was downloaded: `sha256sum -c` passes,
+  `voipdialer version` says `0.1.1`, `doctor --json` says `ok` with that
+  version, and a second `panel` on the running one's pinned port exits 1 with
+  the busy-port line - so the two things this tag is for are in the artifact.
+- `packaging/PKGBUILD` is at `pkgver=0.1.1` with the two new `sha256sums`;
+  `makepkg -f` built it and the packaged binary reports `0.1.1`.
+
+### Known gaps
+
+- The stress suite is probabilistic: a reverted allocator fails it most of the
+  time, not every time (1-2 aborts per 180 calls here). ThreadSanitizer would
+  be deterministic but still cannot be built on this machine (`libtsan` wants
+  `linux/scc.h`).
+- At this tag the busy-port probe was in the browser panel only; the Quickshell
+  path was closed in the next increment. A `daemon` that holds the port still
+  reports through the dialer's own bind line, and the probe was
+  compile-checked for Windows, not run there.
+- CI step logs still need repository admin, so the runs above are known green
+  from the job and step list, not from what the steps printed.
+- The aarch64 Linux, Windows and macOS tarballs were cross-built, never run.
+
+## Previous increment: the shared allocator takes a lock (complete)
+
+One CI run failed on `b7ea5dc` in the panel suite and its step log could not be
+read back (the logs endpoint wants repository admin), so the failure was put
+down as a suspected flake. It was not: re-running `tests/panel_test.sh` locally
+reproduced it, one run in eight, with nine checks failing from the second call
+onwards - the point where the panel's `ipc` child stops answering, because the
+child had died.
+
+A core dump from that child (`coredumpctl info`) named the abort: `sip.parse`
+-> `Allocator.dupe` -> `memcpyAlias`, reached through `placeCall` -> `transact`
+-> `waitResponse`. `dupe` copies into a fresh allocation, so the panic means the
+allocator handed back memory that overlapped the source. The same crash had
+left cores behind on earlier days, from both `call 1002` and `ipc`.
+
+`main` gave every thread one `ArenaAllocator`, and an arena keeps its bump
+pointer without a lock: two threads allocating at the same moment read the same
+`end_index` and are handed the same bytes. That is a real overlap, not a
+false alarm from the check, and it also explains the second panic shape
+(`incorrect alignment`) seen under load. Nothing else in the process can do
+this - the panel's own `GeneralPurposeAllocator` is thread-safe, and the
+endpoint's `responses` list is mutex-guarded, with entries freed only after
+`orderedRemove`.
+
+- Fix: `main.zig` shares the arena through `std.heap.ThreadSafeAllocator`, so
+  `alloc`, `resize` and `free` are serialised. The arena is still never really
+  freed before exit; the lock only makes it safe to share.
+- Measured with four concurrent `call 1002` loops (180 calls): the old binary
+  aborted 3 times (`@memcpy arguments alias`, `incorrect alignment`), the fixed
+  one 0 times. ThreadSanitizer would have been the direct check but cannot be
+  built here (`libtsan` wants `linux/scc.h`).
+- The suites were re-run after the change: unit tests, integration, TCP and the
+  panel suite.
+
+A second, unrelated flake turned up in the same suite while re-running it: "the
+fallback serves the panel" failed once in six runs. The `gui` fallback starts a
+second panel, which started a second dialer on the same `local_port` as the
+panel already running above it, so that child always died of `AddressInUse` and
+took the fallback panel with it - the URL only appeared first because printing
+it happens to come before the child notices. The test now gives the fallback
+its own port and storage, waits for the exact line it asserts, and checks that
+the fallback's dialer stays up (36 checks now).
+
+What this does not settle: the CI step log itself is still unreadable without a
+token, so the link between this abort and the `b7ea5dc` failure rests on the
+local reproduction matching it check for check, not on reading that log.
+`pkexec` is no help there - the 403 comes from GitHub's authorization, not from
+file permissions on this machine. `v0.1.1` is the tag that ships this fix;
+the `v0.1.0` tarballs are from before it.
+
+## Previous increment: doctor JSON, log levels, a headless daemon, packaging (complete)
+
+The three follow-ups the last record listed: machine-readable doctor output
+and log levels, a systemd user unit (which needed a headless mode to run) and
+a first tag with release artifacts.
+
+### `doctor --json` and `--log-level`
+
+`cmdDoctor` printed its checks with `std.debug.print`, so a support ticket had
+to quote indented text and nothing could read the result. The checks now go
+through `DoctorReport` in `src/cli.zig`: each is recorded with its section and
+a verdict (`ok`, `missing`, `failed`) and rendered either as the same indented
+text on stderr or, with `--json`, as one object on stdout. One set of checks
+feeds both, so the two cannot drift.
+
+- `{"ok": ..., "version": ..., "config": ..., "sections": [{"name": ...,
+  "checks": [{"status": ..., "message": ...}]}]}`, two-space indented with
+  `std.json.stringify`.
+- The text output is unchanged byte for byte (checked against the same
+  config); `[x]` still fails the run (exit 1), `[ ]` does not.
+- `--json` writes nothing to stderr (checked), so stdout is the document.
+- `--log-level debug|info|warn|error` (any case; `warning` and `err` too)
+  replaces the old debug-only switch: `util.min_level` is compared in
+  `levelEnabled`, `-v` means `debug`, the default is `info`, and an unknown
+  level exits 2. `init` under `warn` or `error` prints only the "Next:" line.
+
+### A headless daemon
+
+A registered dialer only existed while `shell` or the panel was open, so a
+machine could not take a call by itself and a systemd unit had nothing to run.
+`voipdialer daemon`:
+
+- registers (exit 1 when that fails, so the unit retries), and logs the
+  account and whether calls are answered;
+- with `dial.auto_answer` answers at once, and refuses a second caller `486`
+  instead of silently parking the call in progress;
+- without it rings for `dial.ring_timeout_secs` and then declines `480`,
+  logging why;
+- stores incoming texts like `shell`, logs them and DTMF, ends a call on
+  `BYE`/`CANCEL` through `remoteHangup` (which the shell's handler already
+  did, so the first daemon run logged no call end until it was added), and logs
+  the call going up and over;
+- SIGTERM/SIGINT store to an atomic in a `callconv(.c)` handler, the loop
+  stops at the next turn, hangs up and unregisters, exit 0.
+
+`packaging/voipdialer.service` runs it under the user manager
+(`WantedBy=default.target`, `Restart=on-failure`, `RestartSec=10`,
+`KillSignal=SIGTERM`).
+
+### Packaging
+
+- `packaging/make-dist.sh` cross-builds ReleaseSafe for `x86_64-linux-gnu`,
+  `aarch64-linux-gnu`, `x86_64-windows-gnu` and `aarch64-macos` and packs one
+  tarball each: the binary at the top (`.exe` on Windows, no `.pdb`), `gui/`
+  with `@BIN@` filled in, `dialer.toml.example`, the docs, both desktop
+  entries and the icon; the Linux tarballs add the unit. `SHA256SUMS` sits
+  beside them.
+- `.github/workflows/release.yml` on a `v*` tag: checks the tag against
+  `const version` in `src/cli.zig`, runs `zig fmt --check` and `zig build
+  test`, runs the script, and publishes the tarballs and `SHA256SUMS` with
+  generated release notes.
+- `packaging/PKGBUILD` (AUR `voipdialer-bin`) installs the released Linux
+  tarball for `x86_64`/`aarch64`. It is a `-bin` package because the project
+  needs Zig 0.14.1 specifically and Arch's `zig` moves ahead.
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig fmt --check build.zig src/`, `zig build check-windows`
+  clean.
+- `zig test src/main.zig -lc`: 107 tests. New: level parsing and filtering
+  (including that `warning`/`err` work and an unknown level is rejected), the
+  report's sections and verdicts through `std.json.parseFromSlice`, and that a
+  `[ ]` check does not fail the run.
+- `tests/integration_test.sh`: 61 checks, 0 failed. New: `doctor --json` exits
+  0 against the fake PBX, the JSON parses and carries config and network
+  sections with the right port, and stderr is empty; the daemon answers, logs
+  the call and its shutdown and exits 0 on SIGTERM; without `dial.auto_answer`
+  the server sees `480` after the ring timeout.
+- `tests/tcp_test.sh` 49/0, `tests/panel_test.sh` 35/0. `tests/gui_smoke.sh`
+  gave 7/1 on the first run after the rebuild and 8/0 twice after it: the
+  usual coordinate flake on a fresh QML cache, not a failure of this change.
+- All four cross-builds produced what they should (`file`: ELF x86-64, ELF
+  aarch64, PE32+, Mach-O arm64); `packaging/make-dist.sh` packed four
+  tarballs; the x86-64 Linux one was extracted and its binary ran
+  `doctor --json` with `ok: true`.
+- The release workflow ran on the tag: run `47635766446` is `success`, and the
+  release (`v0.1.0`) carries four tarballs and `SHA256SUMS`. The published
+  x86_64 tarball was downloaded, its checksum passed `sha256sum -c`, and its
+  binary ran `version`, `doctor --json` (`ok`, 9 sections) and `panel` (the
+  page URL was printed).
+- The CI run on `b7ea5dc` failed in the panel suite: the check-run annotation
+  only says "Process completed with exit code 1" and the step log needs admin
+  rights. The next run on the same `src/` and `tests/` (`8cfd0fb`, docs after
+  it) is green, and the suite passed three times in a row locally, so it is
+  treated as a timing flake; which check failed is unknown.
+- The daemon ran under the real user manager as one transient unit
+  (`systemd-run --user`): registered, answered, logged to the journal, and
+  `systemctl --user stop` ended it with `daemon: stopped`. The unit file
+  passes `systemd-analyze --user verify` with the binary path filled in.
+- `packaging/PKGBUILD` was built with `makepkg -f` on this machine, and the
+  package's binary ran from the package root: `version`, `doctor --json` (ok),
+  and `panel` found `usr/share/voipdialer/gui` (its URL line was printed).
+
+### Known gaps
+
+- The JSON has no schema version (`version` is the dialer's), so a consumer
+  cannot tell a changed layout from a changed build.
+- `--log-level` is a global option (accepted before the command only), and
+  there is no per-module filter.
+- The daemon answers one call with one global policy; a caller behind an
+  active call is always refused, and that `486` path was read, not observed
+  (the fake PBX's second INVITE drives call waiting, not a busy line).
+- The daemon has no control channel: no DTMF, no transfer, no hang-up except
+  SIGTERM, and recording starts and stops with the call.
+- The aarch64 Linux, x86_64 Windows and aarch64 macOS binaries were
+  cross-compiled, never run.
+- The workflow's step logs need admin rights on the repository, so only the
+  run-level `success` was read, not what each step printed.
+- `packaging/PKGBUILD` landed after the tag, so the `v0.1.0` source tarball
+  does not contain it; an AUR upload carries the file itself.
+- Nothing is signed: `SHA256SUMS` arrives over TLS from GitHub, and no
+  signature file exists.
+
+## Previous increment: the panel is locked down, CI runs the suites, docs (complete)
 
 ### The panel is no longer an open port
 
@@ -93,7 +417,11 @@ dialer sent no RTP and the four packets-from-us checks failed (including
 checks for a capture source once and reports those four as `SKIP` with the
 reason, and CI starts PulseAudio with a null sink, whose monitor is a real
 source, so they run there instead. Verified locally both ways: 49/0/0 with
-audio, 45/0/4 without.
+audio, 45/0/4 without. The second push (`12b0643`) is green: all twelve
+steps, including "Give the dialer a silent capture source". Whether the
+four checks ran or skipped there cannot be read without admin rights on
+the repository, but the step prints `pactl list short sources`, so the
+run page says which.
 
 ### Docs
 
@@ -118,8 +446,12 @@ style, the PR checklist).
 - The page's JavaScript passes `node --check`; the token URL was not opened
   in a real browser here, so what a browser does with a relative `fetch` and
   the `Sec-Fetch-Site` header is covered by unit tests only.
-- The workflow itself cannot run here: the YAML parses, and the first push
-  is its first execution.
+- The workflow ran on GitHub: the first push (`8f401fe`) failed in the
+  transport suite (no microphone on the runner), and the second
+  (`12b0643`) is green on every step.
+- The run's step logs are not readable without admin rights, so what the
+  runner printed (and whether the four capture checks skipped) is inferred
+  from counts and from reproducing the failure locally, not read.
 
 ### Known gaps
 
@@ -127,8 +459,11 @@ style, the PR checklist).
   URL can drive the dialer, and it lives as long as the process. A
   screenshot or a shared terminal leaks it, and that is outside the dialer's
   control.
-- CI has never run. If the toolchain action, a port or a missing package
-  differs there, the badge will say so.
+- CI covers Linux only: the Windows job is a compile check, and audio,
+  `gui_smoke.sh` and the QML panel never run there.
+- The transport suite can report 4 `SKIP`s in CI if the sound server does
+  not come up on the runner; the badge stays green either way, so a green
+  run means 45 checks at worst, not 49.
 - The QML panel and the page's JavaScript are still not covered by an
   automated check.
 
@@ -1335,15 +1670,16 @@ happens, `upower -d`, `journalctl -b -1 | tail` and
 7. A quit control on the panel (a button that stops the dialer, not only the
    process), and a way for a closed tab to stop it. The per-session token on
    the loopback port is done (the latest increment).
-8. A first tag with release artifacts: ReleaseSafe binaries for Linux
-   x86_64/aarch64 and Windows, plus checksums, so `install.sh` can download
-   instead of requiring Zig. The first push also proves the CI workflow.
-9. Packaging beyond the `.desktop` files: a PKGBUILD (AUR), a `.deb`, and a
-   systemd user unit for autostart.
-10. `doctor --json` and `--log-level`, so a support ticket and a long-running
-    install get machine-readable output and quiet logs.
+8. A `.deb`, and signatures for the release tarballs (the checksums are
+   published, nothing is signed).
+9. Publishing the AUR package: `packaging/PKGBUILD` is in the tree, the AUR
+   repository is not created.
+10. A daemon answer policy per caller (one global `dial.auto_answer` today),
+   and a control channel for a headless call (DTMF, transfer, hang up).
+11. Running the aarch64 Linux, Windows and macOS binaries somewhere real;
+    both the cross-build and the `-bin` package are otherwise unproven.
 
 ## Small pre-existing oddities noticed, deliberately untouched
 
-- `config.zig` test setup assigns `cfg.contacts` twice in a row.
-- `cli.zig` `cmdDoctor()` contains a no-op `defer _ = 0;`.
+- `config.zig` test setup assigns `cfg.contacts` twice in a row. (`cli.zig`
+  `cmdDoctor()` had a no-op `defer _ = 0;`; the rewrite above removed it.)

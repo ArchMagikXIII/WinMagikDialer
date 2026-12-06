@@ -1,0 +1,24 @@
+[Unit]
+Description=voipdialer (SIP registration and incoming calls)
+Documentation=https://github.com/ArchMagikXIII/MagikDialer#readme
+# Registering needs a route to the SIP server. On a LAN the PBX is reachable
+# before "online", so this only orders the start; a failed registration exits
+# 1 and the restart below tries again.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The config comes from $VOIPDIALER_CONFIG, ./dialer.toml or
+# ~/.config/voipdialer/dialer.toml, in that order. Uncomment to pin one:
+#Environment=VOIPDIALER_CONFIG=%h/.config/voipdialer/dialer.toml
+ExecStart=/usr/bin/voipdialer daemon
+# SIGTERM (also what `systemctl --user stop` sends) hangs up a call in
+# progress, unregisters and exits 0. A failed registration exits 1 and is
+# retried; a crash loop therefore cannot spin without a pause.
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

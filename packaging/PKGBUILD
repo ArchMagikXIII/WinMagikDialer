@@ -1,0 +1,52 @@
+# Maintainer: keep this file in sync with a release; bump pkgver and the
+# checksums from the release's SHA256SUMS.
+#
+# This packages the released binary rather than building from source: the
+# project needs Zig 0.14.1 specifically (later Zig releases removed std APIs
+# it uses), and Arch's `zig` moves ahead, so a source build would break for
+# reasons that have nothing to do with this package.
+pkgname=voipdialer-bin
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="SIP softphone in Zig: calls, texts, recording and AI call summaries"
+arch=(x86_64 aarch64)
+url="https://github.com/ArchMagikXIII/MagikDialer"
+license=(GPL-3.0-or-later)
+provides=(voipdialer)
+conflicts=(voipdialer)
+optdepends=(
+    'ffmpeg: video calls, and H.264 encode/decode'
+    'libopus: Opus audio'
+    'libspandsp: G.722 audio'
+    'quickshell: the Wayland panel (voipdialer gui)'
+)
+source_x86_64=("voipdialer-$pkgver-x86_64-linux-gnu.tar.gz::$url/releases/download/v$pkgver/voipdialer-$pkgver-x86_64-linux-gnu.tar.gz")
+source_aarch64=("voipdialer-$pkgver-aarch64-linux-gnu.tar.gz::$url/releases/download/v$pkgver/voipdialer-$pkgver-aarch64-linux-gnu.tar.gz")
+sha256sums_x86_64=('49bd4456188ce160950cdf8ff2073130118379394b011cee360eb8ed8f85a235')
+sha256sums_aarch64=('81ee8757b9adf7951b00d27fab0cd9a192791f84cceaed2f3216f6fe0258b563')
+
+package() {
+    case "$CARCH" in
+        x86_64) local target=x86_64-linux-gnu ;;
+        aarch64) local target=aarch64-linux-gnu ;;
+        *) error "voipdialer-bin: no released tarball for $CARCH" ;;
+    esac
+    local dir="voipdialer-$pkgver-$target"
+
+    install -Dm0755 "$dir/voipdialer" "$pkgdir/usr/bin/voipdialer"
+
+    # `voipdialer gui` looks in <prefix>/share/voipdialer/gui, which is this
+    # directory for a binary in /usr/bin.
+    install -Dm0644 "$dir/gui/shell.qml" "$pkgdir/usr/share/voipdialer/gui/shell.qml"
+    install -Dm0644 "$dir/gui/panel.html" "$pkgdir/usr/share/voipdialer/gui/panel.html"
+
+    install -Dm0644 "$dir/voipdialer.service" "$pkgdir/usr/lib/systemd/user/voipdialer.service"
+    install -Dm0644 "$dir/voipdialer.desktop" "$pkgdir/usr/share/applications/voipdialer.desktop"
+    install -Dm0644 "$dir/voipdialer-terminal.desktop" "$pkgdir/usr/share/applications/voipdialer-terminal.desktop"
+    install -Dm0644 "$dir/voipdialer.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/voipdialer.svg"
+
+    install -Dm0644 "$dir/dialer.toml.example" "$pkgdir/usr/share/doc/$pkgname/dialer.toml.example"
+    install -Dm0644 "$dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm0644 "$dir/CHANGELOG.md" "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+    install -Dm0644 "$dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

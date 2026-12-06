@@ -74,3 +74,9 @@ jobs:
 
       - name: Panel suite (loopback HTTP API, token and origin checks)
         run: bash tests/panel_test.sh
+
+      # Every thread in a dialer allocates through one allocator, so sharing it
+      # wrongly only shows under concurrent load; four processes place 45 calls
+      # each, which is about 32 s.
+      - name: Stress suite (concurrent calls, shared allocator)
+        run: bash tests/stress_test.sh

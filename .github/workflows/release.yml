@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  ZIG_VERSION: 0.14.1
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # `voipdialer version` reports this string, so a tag that disagrees
+      # with the source would ship a binary that lies about itself.
+      - name: Check the tag against the source
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^const version = "\([^"]*\)";$/\1/p' src/cli.zig)
+          echo "src/cli.zig reports '$version', the tag is '$GITHUB_REF_NAME'"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but src/cli.zig reports $version"
+            exit 1
+          fi
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      # Nothing is published from a tree that does not pass its own checks.
+      # The end-to-end suites are not run again here (CI runs them on main);
+      # this is the formatter and the unit tests.
+      - name: Format
+        run: zig fmt --check build.zig src/
+
+      - name: Unit tests
+        run: zig build test
+
+      - name: Build the tarballs
+        run: bash packaging/make-dist.sh dist
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true

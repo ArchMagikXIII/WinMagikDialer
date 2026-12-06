@@ -105,6 +105,29 @@ else
     check "the refused requests placed no call" 0
 fi
 
+echo "== a second panel on a pinned port =="
+# The panel above already holds 25091; on a machine with the systemd unit it
+# is the daemon that holds it. The fallback used to print its URL and open a
+# browser tab for a panel whose dialer died of AddressInUse straight away.
+VOIPDIALER_NO_BROWSER=1 "$bin" --config "$tmp/dialer.toml" panel > "$tmp/busy.log" 2>&1
+busy_code=$?
+[ "$busy_code" -eq 1 ]; check "a second panel on a taken port exits 1 (got $busy_code)" "$?"
+grep -q "SIP port 25091 is already in use" "$tmp/busy.log"; check "it names the busy port" "$?"
+if grep -q "panel: http://127.0.0.1" "$tmp/busy.log"; then
+    check "it promises no panel address" 1
+else
+    check "it promises no panel address" 0
+fi
+
+# `gui` starts the same dialer - its `ipc` child, through quickshell - so it has
+# to refuse the taken port too, and before it spawns anything. Checking the port
+# first keeps this honest on a box with `qs` installed (this one) and on CI,
+# where it is missing and the browser panel is the fallback.
+VOIPDIALER_NO_BROWSER=1 timeout 20 "$bin" --config "$tmp/dialer.toml" gui > "$tmp/busy-gui.log" 2>&1
+gui_code=$?
+[ "$gui_code" -eq 1 ]; check "gui on a taken port exits 1 (got $gui_code)" "$?"
+grep -q "SIP port 25091 is already in use" "$tmp/busy-gui.log"; check "gui names the busy port" "$?"
+
 poll() { curl -fsS --max-time 3 "${base}api/poll?since=0" 2>/dev/null; }
 post() { curl -fsS --max-time 5 -X POST --data-binary "$1" "${base}api/command" 2>/dev/null; }
 await() {
@@ -175,14 +198,25 @@ post "settings" > /dev/null
 await '"account.display_name":"Panel Two"' 32; check "the saved value is read back" "$?"
 
 echo "== gui without quickshell =="
-env PATH=/nonexistent VOIPDIALER_NO_BROWSER=1 "$bin" --config "$tmp/dialer.toml" gui > "$tmp/gui.log" 2>&1 &
+# The fallback starts a second dialer, so it needs its own SIP port and storage:
+# sharing them with the panel above made its child die of AddressInUse, and the
+# URL was printed only just before the child took the panel down with it.
+sed -e 's|^local_port = 25091|local_port = 25092|' \
+    -e "s|/tmp/voipdialer-panel/data|$tmp/gui-data|" \
+    "$tmp/dialer.toml" > "$tmp/gui.toml"
+env PATH=/nonexistent VOIPDIALER_NO_BROWSER=1 "$bin" --config "$tmp/gui.toml" gui > "$tmp/gui.log" 2>&1 &
 gui_pid=$!
 for _ in $(seq 1 40); do
-    grep -q "http://127.0.0.1" "$tmp/gui.log" 2>/dev/null && break
+    grep -q "panel: http://127.0.0.1" "$tmp/gui.log" 2>/dev/null && break
     sleep 0.25
 done
 grep -q "quickshell (qs) is not installed" "$tmp/gui.log"; check "gui falls back to the browser panel without qs" "$?"
 grep -q "panel: http://127.0.0.1" "$tmp/gui.log"; check "the fallback serves the panel" "$?"
+if grep -q "AddressInUse\|fatal:" "$tmp/gui.log"; then
+    check "the fallback's dialer keeps running" 1
+else
+    check "the fallback's dialer keeps running" 0
+fi
 kill -TERM "$gui_pid" 2>/dev/null
 sleep 0.6
 

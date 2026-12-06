@@ -4,10 +4,42 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-`voipdialer version` reports `0.1.0`. Nothing is tagged yet, so everything below
-is unreleased: the section will be renamed to `0.1.0` when the first tag is cut.
-
 ## [Unreleased]
+
+### Fixed
+
+- `voipdialer gui` started quickshell on a pinned `server.local_port` that
+  another instance already held, so the panel appeared with a dialer that had
+  died of `AddressInUse`. It now names the busy port and exits 1 before
+  spawning anything, the same way `voipdialer panel` does.
+
+### Changed
+
+- The shared-allocator fix no longer rests on the stress suite alone: a unit
+  test holds the heap's lock and checks that an allocation from another thread
+  waits for it, which a heap wired to the bare arena fails every time.
+
+## [0.1.1] - 2026-12-06
+
+`0.1.0` shipped the abort below; this tag ships the fix, so use it instead
+of `v0.1.0`.
+
+### Fixed
+
+- The dialer could abort with `@memcpy arguments alias` or `incorrect alignment`
+  because every thread allocated through one `ArenaAllocator`, which keeps its
+  bump pointer without a lock, so two threads could be handed the same bytes.
+  The arena is now shared behind a mutex. This is what made the panel suite
+  fail intermittently.
+- `voipdialer panel`, and therefore the `gui` fallback, on a pinned
+  `server.local_port` that another instance already holds printed its URL and
+  opened a browser tab before the dialer died of `AddressInUse`. It now names
+  the busy port, points at `server.local_port = 0`, and exits 1 without
+  starting anything.
+
+## [0.1.0] - 2026-12-06
+
+The first tag; `voipdialer version` reports `0.1.0`. Everything below is in it.
 
 ### Added
 
@@ -47,6 +79,25 @@ is unreleased: the section will be renamed to `0.1.0` when the first tag is cut.
   default.
 - Windows: WASAPI audio backend, the `%APPDATA%` config fallback, and a
   compile-only cross-build (`zig build check-windows`).
+- `voipdialer daemon` — headless: stays registered, answers incoming calls
+  (`dial.auto_answer`, one call at a time, `486` for a second caller) or
+  declines them after `dial.ring_timeout_secs` (`480`), stores texts, and
+  hangs up and unregisters on `SIGTERM`/`SIGINT`; with
+  `packaging/voipdialer.service` as a systemd user unit for autostart.
+- AUR packaging: `packaging/PKGBUILD` installs the released Linux tarball as
+  `voipdialer-bin` (x86_64 and aarch64) — binary, GUI, desktop entries, icon,
+  docs, license and the systemd user unit — with no build toolchain.
+- Release tarballs: `packaging/make-dist.sh` builds ReleaseSafe binaries for
+  `x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-windows-gnu` and
+  `aarch64-macos` and packs one tarball each (binary, GUI, config template,
+  docs, launcher entries, and the systemd user unit on Linux) plus
+  `SHA256SUMS`; `.github/workflows/release.yml` publishes them for a `v*` tag
+  after checking the tag against `src/cli.zig` and running the formatter and
+  unit tests.
+- `doctor --json` — the same checks as one JSON object on stdout (sections,
+  `ok`/`missing`/`failed` verdicts, and exit status 1 when one failed) for
+  scripts and bug reports — and `--log-level debug|info|warn|error` (default
+  `info`; `-v` means `debug`) for quiet long-running installs.
 
 ### Security
 

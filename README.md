@@ -65,6 +65,10 @@ $ voipdialer calls
   channel. `voipdialer panel` shows the same panel in a browser on any
   platform (Windows included) with nothing installed but the browser, and
   `gui` falls back to it when Quickshell is missing.
+- **Headless mode** — `voipdialer daemon` stays registered and takes calls
+  with nobody at the keyboard (one call at a time, per `dial.auto_answer`, or
+  a decline after `dial.ring_timeout_secs`), under the systemd user unit in
+  `packaging/voipdialer.service`.
 - **Video calls (experimental)** — H.264 baseline offered/answered in SDP,
   encoded with ffmpeg, packetised per RFC 6184 (single NAL + FU-A), received
   into an ffplay window. Off by default.
@@ -105,6 +109,15 @@ voipdialer shell           # interactive mode
 `$VOIPDIALER_CONFIG`, `./dialer.toml`, or `~/.config/voipdialer/dialer.toml`
 (in that order); `--config PATH` overrides everything.
 
+`--log-level debug|info|warn|error` sets how much goes to stderr (default
+`info`, and `-v` is the same as `--log-level debug`). `doctor --json` prints
+the same checks as one JSON object on stdout, for a bug report or a script:
+
+```
+$ voipdialer doctor --json | jq -r '.sections[] | select(.name == "network")'
+$ voipdialer doctor --json > doctor.json; echo $?   # 1 when a check failed
+```
+
 ### Installing
 
 `./install.sh` builds and installs everything in one step: the binary into
@@ -119,6 +132,56 @@ to refresh the installed copy.
 ./install.sh --debug         # faster to compile, slower binary
 ./install.sh --prefix DIR    # install the binary somewhere else
 ./install.sh --force-config  # overwrite ~/.config/voipdialer/dialer.toml
+```
+
+A package installs the same layout under `/usr`, plus
+`/usr/lib/systemd/user/voipdialer.service`; `packaging/PKGBUILD` (AUR name
+`voipdialer-bin`) does exactly that from the released `x86_64`/`aarch64` Linux
+tarball, so no Zig is needed to install it.
+
+Every tagged release also carries one tarball per target — `x86_64-linux-gnu`,
+`aarch64-linux-gnu`, `x86_64-windows-gnu` (`voipdialer.exe`) and
+`aarch64-macos` — with `SHA256SUMS` beside them. Each holds the binary, `gui/`
+(the Quickshell panel and the browser page), `dialer.toml.example`, the
+desktop entries, the icon and the docs; the Linux tarballs add the systemd
+unit. So a machine without Zig can still install it:
+
+```bash
+tar -xzf voipdialer-0.1.1-x86_64-linux-gnu.tar.gz
+install -m 0755 voipdialer-0.1.1-x86_64-linux-gnu/voipdialer ~/.local/bin/
+install -d ~/.local/share/voipdialer/gui
+cp voipdialer-0.1.1-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
+voipdialer doctor
+```
+
+`packaging/make-dist.sh` builds the same tarballs from a checkout.
+
+### Running headless (systemd user unit)
+
+`voipdialer daemon` registers and stays up, so the machine takes calls with
+no shell and no panel open, and logs what happens to stderr (the journal under
+systemd). There is nobody there to ask, so the policy comes from the config:
+with `dial.auto_answer = true` a call is answered at once, and a second caller
+while a call is up is refused `486`; without it the call rings for
+`dial.ring_timeout_secs` and is then declined `480`. Texts are stored and
+logged, and `SIGTERM`/`SIGINT` hangs up a call in progress and unregisters
+before exiting 0.
+
+`packaging/voipdialer.service` is that unit:
+
+```bash
+systemctl --user enable --now voipdialer
+journalctl --user -u voipdialer -f
+```
+
+With `./install.sh` the binary lives in `~/.local/bin`, so copy the unit with
+that path first:
+
+```bash
+mkdir -p ~/.config/systemd/user
+sed "s|/usr/bin/voipdialer|$HOME/.local/bin/voipdialer|" \
+    packaging/voipdialer.service > ~/.config/systemd/user/voipdialer.service
+systemctl --user daemon-reload && systemctl --user enable --now voipdialer
 ```
 
 ### GUI panel (Quickshell)
@@ -278,9 +341,10 @@ signalling.
 | Command | What it does |
 | --- | --- |
 | `init` | Write a starter `dialer.toml` (`--host --port --user --password --domain --number --force`) |
-| `doctor` | Config problems, DNS, server ping, registration, tools, codecs, SRTP, AI settings |
+| `doctor [--json]` | Config problems, DNS, server ping, registration, tools, codecs, SRTP, AI settings; `--json` prints them on stdout |
 | `audio-test [--seconds N]` | Record from the microphone, report level/clipping, play a tone |
 | `register` | Register and exit (credential check) |
+| `daemon` | Stay registered and take incoming calls with nobody at the keyboard |
 | `call <target> [--video]` | Place a call; interactive keys while connected |
 | `video <target>` | Call with H.264 video (requires `video.enabled`) |
 | `sms <target> [text]` | Send a SIP text message |
@@ -417,10 +481,11 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 104 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 51 end-to-end checks against a fake UDP SIP server
+zig build test                 # 108 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 61 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 35 checks driving the browser panel's HTTP API, token and origin checks included
+bash tests/panel_test.sh       # 41 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
 ```
@@ -473,8 +538,21 @@ The panel suite (`tests/panel_test.sh`) needs no desktop: it starts the fake PBX
 and `voipdialer panel`, then drives the loopback HTTP API the page uses — the
 served HTML, the poll stream, and the commands behind the buttons (call, mute,
 hangup, transfer, sms, settings save) — checks that `gui` falls back to the
-panel when `qs` is missing, and that SIGTERM takes the dialer child with it.
-The page's JavaScript itself needs a browser and is not covered there.
+panel when `qs` is missing, that a second panel, and a `gui`, on a pinned port
+each say which port is busy instead of opening an empty tab or a panel whose
+dialer died, and that SIGTERM takes the dialer child with it. The page's JavaScript itself needs a browser and is not
+covered there.
+
+The stress suite (`tests/stress_test.sh`) is about the allocator every thread
+allocates through: four processes, each with its own fake PBX and SIP port,
+place 45 calls at once. A call is hung up 0.4 s in so the next one starts
+while the previous one's threads are still winding down. It is a stress check,
+not a deterministic one: with the allocator shared without a lock it failed
+both runs here (1 and 2 aborts in 180 calls), and it is how the abort the
+panel suite hit once is kept from coming back. The deterministic half is the
+unit test in `src/main.zig`: it takes the heap's lock and checks that an
+allocation from another thread waits for it, which a heap wired to the bare
+arena fails on every run.
 
 ## Windows and other targets
 

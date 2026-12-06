@@ -1,6 +1,9 @@
 .zig-cache/
 zig-out/
 dist/
+packaging/pkg/
+packaging/src/
+packaging/*.pkg.tar.*
 .toolchain/
 dialer.toml
 # The tracked Windows starter config (placeholder only, no credentials).

@@ -3,11 +3,28 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Level = enum { debug, info, warn, err };
+pub const Level = enum(u8) { debug = 0, info = 1, warn = 2, err = 3 };
 
 var log_mutex: std.Thread.Mutex = .{};
-pub var verbose: bool = false;
+
+/// Lowest level that is printed: `--log-level` sets it, `-v` sets `.debug`,
+/// and a long-running install can leave it at `.warn` to keep the journal
+/// readable.
+pub var min_level: Level = .info;
 pub var use_color: bool = true;
+
+pub fn levelEnabled(level: Level) bool {
+    return @intFromEnum(level) >= @intFromEnum(min_level);
+}
+
+/// `debug`, `info`, `warn`/`warning` and `error`/`err`, any case.
+pub fn parseLevel(name: []const u8) ?Level {
+    if (std.ascii.eqlIgnoreCase(name, "debug")) return .debug;
+    if (std.ascii.eqlIgnoreCase(name, "info")) return .info;
+    if (std.ascii.eqlIgnoreCase(name, "warn") or std.ascii.eqlIgnoreCase(name, "warning")) return .warn;
+    if (std.ascii.eqlIgnoreCase(name, "error") or std.ascii.eqlIgnoreCase(name, "err")) return .err;
+    return null;
+}
 
 fn levelTag(level: Level) []const u8 {
     return switch (level) {
@@ -29,7 +46,7 @@ fn levelColor(level: Level) []const u8 {
 
 /// Thread-safe timestamped log line on stderr.
 pub fn log(level: Level, comptime fmt: []const u8, args: anytype) void {
-    if (level == .debug and !verbose) return;
+    if (!levelEnabled(level)) return;
     log_mutex.lock();
     defer log_mutex.unlock();
 
@@ -236,6 +253,32 @@ test "iso time" {
 
 test "normalize number" {
     try std.testing.expectEqualStrings("+15551234567", normalizeNumber(" tel:+15551234567 "));
+}
+
+test "log level parsing and filtering" {
+    try std.testing.expectEqual(Level.debug, parseLevel("debug").?);
+    try std.testing.expectEqual(Level.info, parseLevel("INFO").?);
+    try std.testing.expectEqual(Level.warn, parseLevel("warning").?);
+    try std.testing.expectEqual(Level.warn, parseLevel("warn").?);
+    try std.testing.expectEqual(Level.err, parseLevel("error").?);
+    try std.testing.expectEqual(Level.err, parseLevel("err").?);
+    try std.testing.expect(parseLevel("loud") == null);
+
+    // The level is process-wide, so the test puts it back.
+    const saved = min_level;
+    defer min_level = saved;
+
+    min_level = .warn;
+    try std.testing.expect(!levelEnabled(.debug));
+    try std.testing.expect(!levelEnabled(.info));
+    try std.testing.expect(levelEnabled(.warn));
+    try std.testing.expect(levelEnabled(.err));
+
+    min_level = .debug;
+    try std.testing.expect(levelEnabled(.debug));
+
+    min_level = .err;
+    try std.testing.expect(!levelEnabled(.warn));
 }
 
 test "environment lookup finds a variable the process has" {
