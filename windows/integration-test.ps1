@@ -1,0 +1,655 @@
+# End-to-end test for Windows: runs zig-out\bin\voipdialer.exe against
+# tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
+#
+# It covers registration and digest auth, SMS, an outgoing call with RTP, the
+# recording, inbox and history, SRTP, an incoming call, video, CANCEL,
+# outbound-proxy routing, IPC save-settings, transfer, call waiting, the daemon
+# and `doctor --json`. Each scenario gets its own temp directory and port.
+#
+# Two daemon checks are skipped: Windows cannot deliver SIGTERM to a native
+# process, so the graceful-shutdown path cannot be exercised here.
+#
+# Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core]
+
+[CmdletBinding()]
+param(
+    [switch]$SkipBuild,
+    [string]$Only = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$bin = Join-Path $root 'zig-out\bin\voipdialer.exe'
+$serverScript = Join-Path $root 'tests\fake_sip_server.py'
+$tmp = Join-Path $env:TEMP 'voipdialer-integration'
+$rmsScript = Join-Path $tmp 'wav_rms.py'
+
+$script:passed = 0
+$script:failed = 0
+$script:skipped = 0
+$script:servers = @()
+
+function Pass([string]$message) {
+    Write-Host "  PASS  $message" -ForegroundColor Green
+    $script:passed++
+}
+
+function Fail([string]$message) {
+    Write-Host "  FAIL  $message" -ForegroundColor Red
+    $script:failed++
+}
+
+function Skip([string]$message) {
+    Write-Host "  SKIP  $message" -ForegroundColor Yellow
+    $script:skipped++
+}
+
+function Check([bool]$condition, [string]$message) {
+    if ($condition) { Pass $message } else { Fail $message }
+}
+
+function Test-Log([string]$path, [string]$text) {
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    return [bool](Select-String -LiteralPath $path -SimpleMatch -Pattern $text -Quiet -ErrorAction SilentlyContinue)
+}
+
+function Test-LogRegex([string]$path, [string]$pattern) {
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    return [bool](Select-String -LiteralPath $path -Pattern $pattern -Quiet -ErrorAction SilentlyContinue)
+}
+
+function Get-LogCount([string]$path, [string]$text) {
+    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    return @(Select-String -LiteralPath $path -SimpleMatch -Pattern $text -ErrorAction SilentlyContinue).Count
+}
+
+function Get-Zig {
+    $command = Get-Command zig -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    return Join-Path $env:LOCALAPPDATA 'Programs\zig-x86_64-windows-0.14.1\zig.exe'
+}
+
+function Get-Python {
+    $command = Get-Command python -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    throw 'python is required to run tests\fake_sip_server.py'
+}
+
+function New-DialerConfig {
+    param(
+        [string]$Path,
+        [int]$Port,
+        [int]$LocalPort,
+        [string]$DataDir,
+        [bool]$Record = $false,
+        [bool]$Srtp = $false,
+        [bool]$AutoAnswer = $false,
+        [int]$RingTimeout = 8,
+        [bool]$Video = $false,
+        [string]$ServerHost = '127.0.0.1',
+        [string]$Proxy = '',
+        [bool]$Register = $true
+    )
+
+    $data = $DataDir -replace '\\', '/'
+    $registerText = if ($Register) { 'true' } else { 'false' }
+    $autoText = if ($AutoAnswer) { 'true' } else { 'false' }
+    $recordText = if ($Record) { 'true' } else { 'false' }
+
+    $lines = @(
+        '[server]'
+        "host = `"$ServerHost`""
+        "port = $Port"
+        "local_port = $LocalPort"
+        "register = $registerText"
+        'expiry = 60'
+        'keepalive_secs = 30'
+        'ring_timeout_secs = 10'
+    )
+    if ($Proxy) { $lines += "outbound_proxy = `"$Proxy`"" }
+    $lines += @(
+        ''
+        '[account]'
+        'username = "1001"'
+        'password = "secret"'
+        'display_name = "Test Phone"'
+        'number = "1001"'
+        ''
+        '[audio]'
+        'enabled = true'
+        'capture = false'
+        'playback = false'
+        "record = $recordText"
+    )
+    if ($Srtp) { $lines += 'srtp = true' }
+    $lines += @(
+        ''
+        '[ai]'
+        'enabled = false'
+        ''
+        '[dial]'
+        "ring_timeout_secs = $RingTimeout"
+        "auto_answer = $autoText"
+    )
+    if ($Video) {
+        $lines += @(
+            ''
+            '[video]'
+            'enabled = true'
+            'source = "testsrc"'
+            'display = false'
+            'width = 320'
+            'height = 240'
+            'fps = 10'
+        )
+    }
+    $lines += @('', '[storage]', "dir = `"$data`"")
+    Set-Content -LiteralPath $Path -Value $lines -Encoding ascii
+}
+
+function Start-FakeServer {
+    param(
+        [int]$Port,
+        [string]$LogPath,
+        [hashtable]$Environment = @{}
+    )
+
+    $saved = @{}
+    foreach ($key in $Environment.Keys) {
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key])
+    }
+    try {
+        $process = Start-Process -FilePath (Get-Python) `
+            -ArgumentList @($serverScript, $Port) `
+            -NoNewWindow -PassThru `
+            -RedirectStandardOutput $LogPath `
+            -RedirectStandardError "$LogPath.err"
+    } finally {
+        foreach ($key in $Environment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $saved[$key])
+        }
+    }
+    $script:servers += $process
+    Start-Sleep -Milliseconds 800
+    return $process
+}
+
+function Stop-FakeServer([System.Diagnostics.Process]$Process) {
+    if ($Process -and -not $Process.HasExited) {
+        try { $Process.Kill() } catch {}
+    }
+}
+
+# Runs a command without stdin and returns its exit code; stdout and stderr
+# both land in $LogPath.
+function Invoke-Cli {
+    param([string]$LogPath, [string[]]$Arguments = @())
+
+    if (Test-Path -LiteralPath $LogPath) { Remove-Item -LiteralPath $LogPath -Force }
+    $process = Start-Process -FilePath $bin -ArgumentList $Arguments -NoNewWindow -PassThru -Wait `
+        -RedirectStandardOutput $LogPath -RedirectStandardError "$LogPath.err"
+    if (Test-Path -LiteralPath "$LogPath.err") {
+        $errorText = Get-Content -LiteralPath "$LogPath.err" -Raw -ErrorAction SilentlyContinue
+        if ($errorText) { Add-Content -LiteralPath $LogPath -Value $errorText }
+    }
+    return $process.ExitCode
+}
+
+# Feeds keystrokes with delays, like `( sleep 3; echo s ) | voipdialer call`.
+# The script is a list of hashtables: @{ DelayMs = 3000; Line = 's' }.
+function Invoke-Interactive {
+    param(
+        [string]$LogPath,
+        [string[]]$Arguments,
+        [object[]]$Script,
+        [int]$TimeoutSeconds = 45
+    )
+
+    $quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $bin
+    $info.Arguments = $quoted -join ' '
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+
+    $process = [System.Diagnostics.Process]::Start($info)
+    $out = $process.StandardOutput.ReadToEndAsync()
+    $err = $process.StandardError.ReadToEndAsync()
+
+    foreach ($step in $Script) {
+        if ($step.DelayMs) { Start-Sleep -Milliseconds $step.DelayMs }
+        if ($null -ne $step.Line) {
+            $process.StandardInput.WriteLine([string]$step.Line)
+            $process.StandardInput.Flush()
+        }
+    }
+
+    $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+    if ($timedOut) {
+        try { $process.Kill() } catch {}
+        try { $process.WaitForExit(5000) | Out-Null } catch {}
+    }
+    $text = $out.Result + $err.Result
+    Set-Content -LiteralPath $LogPath -Value $text -Encoding UTF8
+    return @{ ExitCode = $process.ExitCode; TimedOut = $timedOut }
+}
+
+function New-ScenarioDir([string]$Name) {
+    $dir = Join-Path $tmp $Name
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    return $dir
+}
+
+# The dialer logs to stderr, so a process started with both streams redirected
+# keeps its text in the `.err` file; fold it into the log under test.
+function Merge-ErrorLog([string]$LogPath) {
+    $errorPath = "$LogPath.err"
+    if (Test-Path -LiteralPath $errorPath) {
+        $text = Get-Content -LiteralPath $errorPath -Raw -ErrorAction SilentlyContinue
+        if ($text) { Add-Content -LiteralPath $LogPath -Value $text }
+    }
+}
+
+function Get-FirstRecording([string]$DataDir) {
+    $recordings = Join-Path $DataDir 'recordings'
+    if (-not (Test-Path -LiteralPath $recordings)) { return $null }
+    $file = Get-ChildItem -LiteralPath $recordings -Filter '*.wav' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $file) { return $null }
+    return $file.FullName
+}
+
+function Test-RecordingTone([string]$WavPath, [string]$Label) {
+    if (-not $WavPath -or -not (Test-Path -LiteralPath $WavPath)) {
+        Check $false "$Label - no recording file"
+        return
+    }
+    $size = (Get-Item -LiteralPath $WavPath).Length
+    Check ($size -gt 2000) "$Label written ($([System.IO.Path]::GetFileName($WavPath)), $size bytes)"
+    $code = 1
+    try {
+        $python = Get-Python
+        & $python $rmsScript $WavPath
+        $code = $LASTEXITCODE
+    } catch {}
+    Check ($code -eq 0) "$Label contains the received tone"
+}
+
+function Test-Scenario([string]$Name) {
+    if ($Only -and $Name -notlike $Only) { return $false }
+    Write-Host "`n== $Name =="
+    return $true
+}
+
+# --- setup -----------------------------------------------------------------
+
+if (-not $SkipBuild) {
+    Write-Host '== building =='
+    $zigPath = Get-Zig
+    if (-not (Test-Path -LiteralPath $zigPath) -and -not (Get-Command zig -ErrorAction SilentlyContinue)) {
+        throw "zig not found (looked for $zigPath)"
+    }
+    Push-Location $root
+    try {
+        & $zigPath build
+        if ($LASTEXITCODE -ne 0) { throw 'zig build failed' }
+    } finally {
+        Pop-Location
+    }
+}
+
+if (-not (Test-Path -LiteralPath $bin)) { throw "missing $bin - run build-windows.ps1 or drop -SkipBuild" }
+if (-not (Test-Path -LiteralPath $serverScript)) { throw "missing $serverScript" }
+
+Get-Process -Name 'voipdialer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+
+$rms = @'
+import struct, sys, wave
+
+w = wave.open(sys.argv[1])
+frames = w.readframes(w.getnframes())
+samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+rms = (sum(s * s for s in samples) / max(len(samples), 1)) ** 0.5
+print("  recording rms=%.0f frames=%d" % (rms, len(samples)))
+sys.exit(0 if rms > 300 else 1)
+'@
+Set-Content -LiteralPath $rmsScript -Value $rms -Encoding ascii
+
+try {
+    # --- registration, sms, call, recording, inbox, history -----------------
+    if (Test-Scenario 'core') {
+        $dir = New-ScenarioDir 'core'
+        $cfg = Join-Path $dir 'dialer.toml'
+        $data = Join-Path $dir 'data'
+        New-DialerConfig -Path $cfg -Port 25060 -LocalPort 25070 -DataDir $data -Record $true
+        $server = Start-FakeServer -Port 25060 -LogPath (Join-Path $dir 'server.log')
+
+        Write-Host '-- register'
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'register.log') -Arguments @('--config', $cfg, 'register')
+        Check ($code -eq 0) 'registration succeeds'
+        Check (Test-Log (Join-Path $dir 'server.log') 'digest check: ok') 'digest auth verified by server'
+
+        Write-Host '-- outbound sms'
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'sms.log') -Arguments @('--config', $cfg, 'sms', '1002', 'hello from the dialer')
+        Check ($code -eq 0) 'sms command succeeds'
+        $null = Invoke-Cli -LogPath (Join-Path $dir 'sms2.log') -Arguments @('--config', $cfg, 'sms', '1002', 'second line')
+        Start-Sleep -Milliseconds 400
+        Check (Test-Log (Join-Path $dir 'server.log') 'MESSAGE received: hello from the dialer') 'server received the sms'
+
+        Write-Host '-- outbound call with RTP'
+        $callLog = Join-Path $dir 'call.log'
+        $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
+            @{ DelayMs = 3000; Line = 's' },
+            @{ DelayMs = 1000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'call command exits cleanly'
+        Check (Test-Log (Join-Path $dir 'server.log') 'INVITE answered') 'server answered the invite'
+        Check (Test-Log $callLog 'call connected') 'dialer reports a connected call'
+        Check (Test-Log (Join-Path $dir 'server.log') 'BYE') 'dialer sent BYE on hangup'
+        Check (Test-Log (Join-Path $dir 'server.log') 'RTCP RR from client') 'dialer sends RTCP receiver reports'
+        Check (Test-LogRegex $callLog 'media: +in [1-9][0-9]* out 0 lost 1 jitter [0-9]+ ms rtt unknown') 'status shows the RTCP media statistics'
+
+        Start-Sleep -Milliseconds 800
+        Test-RecordingTone (Get-FirstRecording $data) 'call recording'
+
+        Write-Host '-- inbox'
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'inbox.log') -Arguments @('--config', $cfg, 'inbox', '1002')
+        Check ($code -eq 0) 'inbox lists messages'
+        Check (Test-Log (Join-Path $dir 'inbox.log') 'hello from server') 'inbound message stored'
+        Check (Test-Log (Join-Path $dir 'inbox.log') 'hello from the dialer') 'outbound message stored'
+
+        Write-Host '-- call history'
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'calls.log') -Arguments @('--config', $cfg, 'calls')
+        Check ($code -eq 0) 'calls lists history'
+        Check (Test-Log (Join-Path $dir 'calls.log') '1002') 'call record has the peer'
+
+        Write-Host '-- encrypted call with SRTCP'
+        $srtpCfg = Join-Path $dir 'dialer-srtp.toml'
+        New-DialerConfig -Path $srtpCfg -Port 25060 -LocalPort 25071 -DataDir (Join-Path $dir 'srtp-data') -Record $true -Srtp $true
+        $srtpLog = Join-Path $dir 'call-srtp.log'
+        $run = Invoke-Interactive -LogPath $srtpLog -Arguments @('--config', $srtpCfg, 'call', '1002') -Script @(
+            @{ DelayMs = 3000; Line = 's' },
+            @{ DelayMs = 1000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'encrypted call exits cleanly'
+        Check (Test-Log $srtpLog 'SRTP enabled') 'dialer enabled SRTP on the encrypted call'
+        Check (Test-Log (Join-Path $dir 'server.log') 'SRTCP report from client (index 0') 'encrypted call sends SRTCP reports'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- incoming call answered with SDP ------------------------------------
+    if (Test-Scenario 'incoming') {
+        $dir = New-ScenarioDir 'incoming'
+        $cfg = Join-Path $dir 'dialer.toml'
+        $data = Join-Path $dir 'data'
+        New-DialerConfig -Path $cfg -Port 25160 -LocalPort 25170 -DataDir $data -Record $true -AutoAnswer $true
+        $server = Start-FakeServer -Port 25160 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1' }
+
+        $shellLog = Join-Path $dir 'shell.log'
+        $run = Invoke-Interactive -LogPath $shellLog -Arguments @('--config', $cfg, 'shell') -Script @(
+            @{ DelayMs = 7000; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'shell exits cleanly'
+        Check (Test-Log (Join-Path $dir 'server.log') 'client answered incoming call') 'dialer answered the incoming INVITE with SDP'
+        Check (Test-Log $shellLog 'call answered') 'shell reports the answered call'
+        Check (Test-Log $shellLog 'remote party hung up') 'shell handles remote BYE'
+        Start-Sleep -Milliseconds 800
+        Test-RecordingTone (Get-FirstRecording $data) 'incoming call audio'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- video send ---------------------------------------------------------
+    if (Test-Scenario 'video') {
+        $dir = New-ScenarioDir 'video'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25260 -LocalPort 25270 -DataDir (Join-Path $dir 'data') -Video $true
+        $server = Start-FakeServer -Port 25260 -LogPath (Join-Path $dir 'server.log') -Environment @{ VIDEO = '1' }
+
+        $videoLog = Join-Path $dir 'call.log'
+        $run = Invoke-Interactive -LogPath $videoLog -Arguments @('--config', $cfg, 'video', '1002') -Script @(
+            @{ DelayMs = 4000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'video call exits cleanly'
+        Start-Sleep -Milliseconds 1000
+        $packets = 0
+        $match = Select-String -LiteralPath (Join-Path $dir 'server.log') -Pattern 'video packets: (\d+)' -ErrorAction SilentlyContinue |
+            Select-Object -Last 1
+        if ($match) { $packets = [int]$match.Matches[0].Groups[1].Value }
+        # The H.264 sender shells out to ffmpeg; without it the call still runs
+        # but no video leaves the dialer, so the media check is skipped.
+        $disabled = Select-String -LiteralPath $videoLog -SimpleMatch -Pattern 'video send disabled' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($disabled) {
+            Skip "dialer sent H.264 RTP packets ($($disabled.Line.Trim()))"
+        } else {
+            Check ($packets -gt 10) "dialer sent H.264 RTP packets ($packets packets)"
+        }
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- invite retransmission + CANCEL -------------------------------------
+    if (Test-Scenario 'cancel') {
+        $dir = New-ScenarioDir 'cancel'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25360 -LocalPort 25370 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25360 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1'; RETRANSMIT = '1' }
+
+        $shellLog = Join-Path $dir 'shell.log'
+        $run = Invoke-Interactive -LogPath $shellLog -Arguments @('--config', $cfg, 'shell') -Script @(
+            @{ DelayMs = 4000; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'shell exits after cancelled invite'
+        Check (Test-Log $shellLog 'incoming call cancelled by caller') 'client handled CANCEL'
+        Check (Test-Log (Join-Path $dir 'server.log') 'response 487') 'client answered pending INVITE with 487'
+        Check (-not (Test-Log (Join-Path $dir 'server.log') 'client answered incoming call')) 'cancelled call was not answered'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- outbound proxy routing ---------------------------------------------
+    if (Test-Scenario 'proxy') {
+        $dir = New-ScenarioDir 'proxy'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25960 -LocalPort 25970 -DataDir (Join-Path $dir 'data') `
+            -ServerHost 'sip.invalid' -Proxy '127.0.0.1:25960'
+        $server = Start-FakeServer -Port 25960 -LogPath (Join-Path $dir 'server.log')
+
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'register.log') -Arguments @('--config', $cfg, 'register')
+        Check ($code -eq 0) 'registration through the outbound proxy'
+        Check (Test-Log (Join-Path $dir 'server.log') 'digest check: ok') 'proxy verified the digest'
+
+        $directCfg = Join-Path $dir 'direct.toml'
+        New-DialerConfig -Path $directCfg -Port 25960 -LocalPort 25971 -DataDir (Join-Path $dir 'data-direct') `
+            -ServerHost 'sip.invalid'
+        $code = Invoke-Cli -LogPath (Join-Path $dir 'direct.log') -Arguments @('--config', $directCfg, 'register')
+        Check ($code -ne 0) 'registration fails without the proxy (host is unresolvable)'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- ipc save-settings applies without a restart ------------------------
+    if (Test-Scenario 'ipc') {
+        $dir = New-ScenarioDir 'ipc'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25460 -LocalPort 25470 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25460 -LogPath (Join-Path $dir 'server.log')
+
+        $ipcLog = Join-Path $dir 'ipc.log'
+        $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 1500; Line = 'settings' },
+            @{ DelayMs = 500; Line = 'save-settings {"audio.codec":"alaw","dial.dial_prefix":"9","video.fps":"12","account.display_name":"Renamed Phone"}' },
+            @{ DelayMs = 1500; Line = 'settings' },
+            @{ DelayMs = 500; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'ipc exits cleanly after saving'
+        Check (Test-Log $ipcLog '"event":"settings_applied"') 'save produced settings_applied'
+        $replies = Get-LogCount $ipcLog '"type":"settings"'
+        Check ($replies -ge 2) "the dialer kept answering after the save ($replies replies)"
+        $saved = Get-Content -LiteralPath $cfg -Raw
+        Check ($saved -match 'codec = "alaw"' -and $saved -match 'dial_prefix = "9"' -and $saved -match 'fps = 12') 'the config file carries the new values'
+        Check ($saved -match 'display_name = "Renamed Phone"') 'text values are written too'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- blind transfer (REFER) ---------------------------------------------
+    if (Test-Scenario 'transfer') {
+        $dir = New-ScenarioDir 'transfer'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25560 -LocalPort 25570 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25560 -LogPath (Join-Path $dir 'server.log')
+
+        $callLog = Join-Path $dir 'call.log'
+        $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
+            @{ DelayMs = 3000; Line = 't 1099' },
+            @{ DelayMs = 1000; Line = $null }
+        )
+        Check ($run.ExitCode -eq 0) 'transfer command exits cleanly'
+        Check (Test-Log (Join-Path $dir 'server.log') 'REFER to <sip:1099@') 'server received the REFER'
+        Check (Test-Log (Join-Path $dir 'server.log') 'refer-sub: false') 'REFER asks for no implicit subscription'
+        Check (Test-Log (Join-Path $dir 'server.log') 'referred-by: <sip:1001@') 'REFER carries Referred-By'
+        Check (Test-Log $callLog 'call transferred to 1099') 'dialer reports the transfer'
+        Check (Test-Log (Join-Path $dir 'server.log') 'BYE') 'dialer ends the call after the transfer'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- call waiting -------------------------------------------------------
+    if (Test-Scenario 'waiting') {
+        $dir = New-ScenarioDir 'waiting'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25561 -LocalPort 25571 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25561 -LogPath (Join-Path $dir 'server.log') -Environment @{ SECOND_INCOMING = '1' }
+
+        $callLog = Join-Path $dir 'call.log'
+        $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
+            @{ DelayMs = 3000; Line = 'a' },
+            @{ DelayMs = 2000; Line = 'h' },
+            @{ DelayMs = 1000; Line = 'x' },
+            @{ DelayMs = 1000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'call waiting exits cleanly'
+        Check (Test-Log $callLog 'call waiting from 1004') 'the second INVITE rings as call waiting'
+        Check (Test-Log (Join-Path $dir 'server.log') 're-INVITE in dialog, direction sendonly') 'answering puts the first call on hold'
+        Check (Test-Log (Join-Path $dir 'server.log') 're-INVITE in dialog, direction sendrecv') 'hanging up resumes the first call'
+        Check (Test-Log $callLog 'call resumed (1002)') 'the dialer reports the resumed call'
+        Check (Test-Log $callLog 'cannot swap: no call waiting') 'swap refuses when nothing waits'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- daemon (answer, then stopped) -------------------------------------
+    if (Test-Scenario 'daemon') {
+        $dir = New-ScenarioDir 'daemon'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25563 -LocalPort 25573 -DataDir (Join-Path $dir 'data') -AutoAnswer $true -RingTimeout 5
+        $server = Start-FakeServer -Port 25563 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1' }
+
+        $daemonLog = Join-Path $dir 'daemon.log'
+        $daemon = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'daemon') -NoNewWindow -PassThru `
+            -RedirectStandardOutput $daemonLog -RedirectStandardError "$daemonLog.err"
+        Start-Sleep -Seconds 8
+        if (-not $daemon.HasExited) { try { $daemon.Kill() } catch {} }
+        $daemon.WaitForExit()
+        Merge-ErrorLog $daemonLog
+
+        Check (Test-Log (Join-Path $dir 'server.log') 'client answered incoming call') 'the daemon answers a call'
+        Check (Test-Log $daemonLog 'daemon: call with 1003 is up') 'the daemon logs the call'
+        Skip 'the daemon exits 0 on SIGTERM (Windows cannot deliver SIGTERM)'
+        Skip 'the daemon logs its shutdown (needs a graceful stop)'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- daemon (no auto_answer: decline 480) ------------------------------
+    if (Test-Scenario 'decline') {
+        $dir = New-ScenarioDir 'decline'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25564 -LocalPort 25574 -DataDir (Join-Path $dir 'data') -AutoAnswer $false -RingTimeout 2
+        $server = Start-FakeServer -Port 25564 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1' }
+
+        $daemonLog = Join-Path $dir 'daemon.log'
+        $daemon = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'daemon') -NoNewWindow -PassThru `
+            -RedirectStandardOutput $daemonLog -RedirectStandardError "$daemonLog.err"
+        Start-Sleep -Seconds 6
+        if (-not $daemon.HasExited) { try { $daemon.Kill() } catch {} }
+        $daemon.WaitForExit()
+        Merge-ErrorLog $daemonLog
+
+        Check (Test-Log (Join-Path $dir 'server.log') 'response 480') 'the ring timeout declines with 480'
+        Check (Test-Log $daemonLog 'daemon: nothing here to answer') 'the daemon says why it declined'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- doctor --json ------------------------------------------------------
+    if (Test-Scenario 'doctor') {
+        $dir = New-ScenarioDir 'doctor'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25562 -LocalPort 25572 -DataDir (Join-Path $dir 'data') -Register $false
+        $server = Start-FakeServer -Port 25562 -LogPath (Join-Path $dir 'server.log')
+
+        $jsonPath = Join-Path $dir 'doctor.json'
+        $errorPath = Join-Path $dir 'doctor.err'
+        $process = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'doctor', '--json') -NoNewWindow -PassThru -Wait `
+            -RedirectStandardOutput $jsonPath -RedirectStandardError $errorPath
+        Check ($process.ExitCode -eq 0) 'doctor --json exits 0'
+
+        $ok = $false
+        try {
+            $doc = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+            $ok = ($doc.ok -eq $true) -and
+                ($doc.version -eq '0.1.1') -and
+                ($doc.sections[0].name -eq 'config') -and
+                ($doc.sections[1].name -eq 'network') -and
+                ($doc.sections[1].checks[0].status -eq 'ok') -and
+                ($doc.sections[1].checks[0].message -match '25562')
+            foreach ($section in $doc.sections) {
+                foreach ($check in $section.checks) {
+                    if ($check.status -notin @('ok', 'missing', 'failed')) { $ok = $false }
+                    if (-not $check.message) { $ok = $false }
+                }
+            }
+        } catch {
+            $ok = $false
+        }
+        Check $ok 'the JSON report has the sections and verdicts'
+        $errSize = 0
+        if (Test-Path -LiteralPath $errorPath) { $errSize = (Get-Item -LiteralPath $errorPath).Length }
+        Check ($errSize -eq 0) 'doctor --json prints nothing on stderr'
+
+        Stop-FakeServer $server
+    }
+} finally {
+    foreach ($server in $script:servers) { Stop-FakeServer $server }
+    Get-Process -Name 'voipdialer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
+Write-Host "passed: $($script:passed)   failed: $($script:failed)   skipped: $($script:skipped)"
+Write-Host "logs: $tmp"
+if ($script:failed -ne 0) { exit 1 }
+Write-Host 'integration test passed' -ForegroundColor Green
+exit 0

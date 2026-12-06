@@ -54,6 +54,10 @@ jobs:
           }
           $version | Format-List FileVersion, ProductName, ProductVersion
 
+      - name: Integration test
+        shell: pwsh
+        run: ./windows/integration-test.ps1 -SkipBuild
+
       - name: Upload app
         uses: actions/upload-artifact@v4
         with:
