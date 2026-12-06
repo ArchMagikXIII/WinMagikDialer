@@ -155,3 +155,4 @@ Smoke test after any panel or host change:
 | Date | Upstream commit | Notes |
 | --- | --- | --- |
 | 2026-12-06 | `28aae0d` | Fork created from MagikDialer `main`; added the standalone WebView2 host, black panel theme, Windows build script and this file. |
+| 2026-12-06 | `373e612` | Merged call transfer, call waiting and RFC 4028 session timers. Core (`src/`), tests and QML came in unchanged; the panel gained the Swap button, transfer row and `waiting`/`parked` state without changing the black theme. `zig build test` and `zig build check-windows` pass, and the Windows app was rebuilt and relaunched. |
