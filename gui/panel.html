@@ -3,7 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>voipdialer</title>
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>VoIP Dialer</title>
+<script>
+  if (new URLSearchParams(location.search).get("app") === "1")
+    document.documentElement.classList.add("standalone");
+</script>
 <!--
   The cross-platform panel. `voipdialer panel` serves this file on 127.0.0.1 and
   drives `voipdialer ipc` behind it, so the same GUI runs on Linux, Windows and
@@ -15,93 +21,271 @@
 -->
 <style>
   :root {
-    --bg: #1e1e2e; --surface: #313244; --hover: #45475a; --inset: #11111b;
-    --text: #cdd6f4; --sub: #a6adc8; --accent: #89b4fa; --green: #a6e3a1;
-    --red: #f38ba8; --yellow: #f9e2af;
+    color-scheme: dark;
+    --bg: #000000;
+    --surface: #0a0a0b;
+    --surface-2: #101012;
+    --surface-3: #17171a;
+    --inset: #050506;
+    --border: #1b1b1f;
+    --border-strong: #2a2a30;
+    --text: #f4f4f5;
+    --sub: #8b8b93;
+    --dim: #5c5c64;
+    --accent: #14b8a6;
+    --accent-strong: #2dd4bf;
+    --accent-rgb: 20, 184, 166;
+    --accent-ink: #03110f;
+    --red: #f87171;
+    --green: #4ade80;
+    --yellow: #fbbf24;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    background: #11111b; color: var(--text);
-    font: 14px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+    background: #000; color: var(--text);
+    font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
     display: flex; align-items: center; justify-content: center;
   }
+  ::selection { background: var(--accent); color: #000; }
+  * { scrollbar-width: thin; scrollbar-color: #26262b transparent; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #232327; border-radius: 8px; border: 2px solid #000; }
+  ::-webkit-scrollbar-thumb:hover { background: #34343a; }
+
   #card {
     width: 400px; height: 660px; max-width: 100vw; max-height: 100vh;
-    background: var(--bg); border: 1px solid var(--surface); border-radius: 14px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 16px;
     display: flex; flex-direction: column; overflow: hidden;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, .45);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, .8);
   }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px 6px; }
+  html.standalone body { background: #000; }
+  html.standalone #card {
+    width: 100%; height: 100%; max-width: none; max-height: none;
+    border: 0; border-radius: 0; box-shadow: none;
+  }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 17px 16px 12px; }
   header .grow { min-width: 0; }
-  header .who { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  header .sub { color: var(--sub); font-size: 12px; }
-  nav { display: flex; gap: 4px; padding: 6px 10px; }
-  nav button {
-    flex: 1; padding: 6px 4px; font-size: 12px; border-radius: 8px; border: 1px solid transparent;
-    background: transparent; color: var(--sub); cursor: pointer;
+  header .who {
+    font-size: 15px; font-weight: 600; letter-spacing: -.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  nav button.on { background: var(--surface); color: var(--text); }
+  header .sub {
+    color: var(--sub); font-size: 11.5px; margin-top: 1px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  nav {
+    display: flex; gap: 2px; padding: 0 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  nav button {
+    position: relative; flex: 1; height: auto; padding: 11px 4px 10px;
+    font-size: 13.5px; font-weight: 600; letter-spacing: .01em;
+    border: 0; border-radius: 0; background: transparent;
+    color: var(--sub); cursor: pointer; transition: color .15s ease;
+  }
   nav button:hover { color: var(--text); }
-  nav .badge { color: var(--red); font-weight: 700; }
-  main { flex: 1; overflow-y: auto; padding: 4px 14px 10px; }
+  nav button.on { color: var(--text); background: transparent; border-color: transparent; }
+  nav button.on::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px;
+    height: 2px; border-radius: 2px 2px 0 0; background: var(--accent);
+  }
+  nav .badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 15px; height: 15px; margin-left: 5px; padding: 0 4px;
+    border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+    font-size: 9.5px; font-weight: 700; vertical-align: 1px;
+  }
+
+  main { flex: 1; overflow-y: auto; padding: 14px 16px 16px; }
   section { display: flex; flex-direction: column; gap: 10px; height: 100%; }
   .hidden { display: none !important; }
   .row { display: flex; align-items: center; gap: 8px; }
   .grow { flex: 1; min-width: 0; }
-  .muted { color: var(--sub); font-size: 12px; }
+  .muted { color: var(--sub); font-size: 11.5px; }
+
   button {
-    background: var(--surface); color: var(--text); border: 1px solid transparent;
-    border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer;
+    height: 38px; padding: 0 14px;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    font: inherit; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; user-select: none;
+    transition: background .15s ease, border-color .15s ease, color .15s ease, transform .08s ease;
   }
-  button:hover { background: var(--hover); }
-  button:disabled { opacity: .5; cursor: default; }
-  button.primary { background: var(--accent); color: #11111b; font-weight: 600; }
-  button.primary:hover { filter: brightness(1.08); }
-  button.danger { background: var(--red); color: #11111b; font-weight: 600; }
-  button.ghost { background: transparent; border-color: var(--surface); }
-  button.on { background: var(--accent); color: #11111b; }
+  button:hover { background: var(--surface-3); border-color: var(--border-strong); }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; transform: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  button.primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+  button.danger { background: #190b0b; border-color: #3a1717; color: #fca5a5; }
+  button.danger:hover { background: #260f0f; border-color: #6b2020; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--sub); }
+  button.ghost:hover { background: var(--surface-2); color: var(--text); }
+  button.on { background: rgba(var(--accent-rgb), .12); border-color: rgba(var(--accent-rgb), .42); color: var(--accent-strong); }
+
   input, select {
-    background: var(--inset); color: var(--text); border: 1px solid var(--surface);
-    border-radius: 8px; padding: 9px 10px; font: inherit; width: 100%;
+    height: 38px; width: 100%;
+    background: var(--inset); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 0 12px; font: inherit; font-size: 13px;
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
   }
-  input:focus, select:focus { outline: 1px solid var(--accent); }
-  #number { font-size: 20px; letter-spacing: .06em; text-align: center; }
-  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .pad button { font-size: 20px; padding: 12px 0; background: var(--surface); }
-  .pad.small button { font-size: 14px; padding: 7px 0; }
+  input::placeholder { color: var(--dim); }
+  input:hover, select:hover { border-color: var(--border-strong); }
+  input:focus, select:focus {
+    outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .14);
+    background: #070708;
+  }
+  select {
+    appearance: none; -webkit-appearance: none; padding-right: 30px;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--sub) 50%),
+      linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+    background-position: calc(100% - 16px) 16px, calc(100% - 11px) 16px;
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  }
+  select option { background: #0a0a0b; color: var(--text); }
+
+  #number {
+    height: 48px; font-size: 21px; font-weight: 500;
+    letter-spacing: .04em; text-align: center; background: var(--inset);
+  }
+  #number::placeholder { font-size: 12.5px; letter-spacing: .01em; }
+
+  .pad {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .pad button {
+    height: auto; min-height: 44px; padding: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 21px; font-weight: 500;
+    background: var(--surface); border-color: var(--border); border-radius: 12px;
+  }
+  .pad button:hover { background: var(--surface-3); border-color: var(--border-strong); }
+  .pad button:active { transform: scale(.985); }
+  .pad .digit { font-size: 22px; line-height: 1; }
+  .pad .letters {
+    font-size: 8.5px; line-height: 1; letter-spacing: .16em; padding-left: .16em;
+    color: var(--dim); font-weight: 700;
+  }
+  .pad button:hover .letters { color: var(--sub); }
+  .pad.small button { height: 34px; min-height: 0; font-size: 13px; }
+
+  #back { width: 46px; flex: none; font-size: 16px; }
+  #call, #hangup { height: 44px; font-size: 14px; }
+  #incall button { height: 34px; font-size: 11.5px; }
+
   .incoming {
-    background: #2b2438; border: 1px solid var(--accent); border-radius: 10px;
-    padding: 10px; display: flex; flex-direction: column; gap: 8px;
+    background: #070707; border: 1px solid rgba(var(--accent-rgb), .35);
+    border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .04);
   }
-  .incoming .name { font-weight: 700; }
-  .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .incoming .name { font-weight: 600; }
+
+  .list {
+    list-style: none; margin: 0; padding: 0;
+    display: flex; flex-direction: column;
+    border: 1px solid var(--border); border-radius: 12px;
+    overflow: hidden; background: #050506;
+  }
+  .list:empty { display: none; }
   .list li {
-    display: flex; gap: 8px; align-items: baseline; padding: 8px 10px;
-    border-radius: 8px; background: var(--surface); cursor: pointer; overflow: hidden;
+    display: flex; gap: 8px; align-items: center;
+    padding: 11px 12px; border-bottom: 1px solid #131316;
+    background: transparent; cursor: pointer; overflow: hidden;
+    transition: background .12s ease;
   }
-  .list li:hover { background: var(--hover); }
-  .list li .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .list li .tail { margin-left: auto; color: var(--sub); font-size: 12px; white-space: nowrap; }
-  .list li .unread { color: #11111b; background: var(--red); border-radius: 9px; padding: 0 6px; font-size: 11px; font-weight: 700; }
-  .bubbles { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
-  .bubble { max-width: 80%; padding: 7px 10px; border-radius: 10px; background: var(--surface); white-space: pre-wrap; word-break: break-word; }
-  .bubble.out { align-self: flex-end; background: #2f4f74; }
-  .bubble.pending { opacity: .55; }
-  .bubble .at { display: block; color: var(--sub); font-size: 11px; margin-top: 2px; }
-  .summary { background: var(--inset); border-left: 3px solid var(--yellow); padding: 8px 10px; border-radius: 6px; font-size: 13px; white-space: pre-wrap; }
-  .form { display: flex; flex-direction: column; gap: 6px; }
-  .form h3 { margin: 12px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--sub); }
-  .fieldrow { display: flex; align-items: center; gap: 8px; }
-  .fieldrow span { width: 132px; flex: none; color: var(--sub); font-size: 12px; }
-  .fieldrow input[type=checkbox] { width: auto; }
-  footer { padding: 8px 14px 12px; border-top: 1px solid var(--surface); min-height: 34px; }
-  #notice { color: var(--sub); font-size: 12px; }
+  .list li:last-child { border-bottom: 0; }
+  .list li:hover { background: #0c0c0e; }
+  .list li .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list li .tail {
+    margin-left: auto; color: var(--sub); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%;
+  }
+  .list li .unread {
+    color: var(--accent-ink); background: var(--accent);
+    border-radius: 999px; min-width: 16px; height: 16px; padding: 0 5px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 9.5px; font-weight: 700; flex: none;
+  }
+
+  .bubbles { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
+  .bubble {
+    max-width: 82%; padding: 8px 11px;
+    border-radius: 14px; background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 13px; line-height: 1.4;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .bubble.in { border-bottom-left-radius: 4px; }
+  .bubble.out {
+    align-self: flex-end;
+    background: #f4f4f5; border-color: #f4f4f5; color: #09090b;
+    border-bottom-right-radius: 4px;
+  }
+  .bubble.pending { opacity: .5; }
+  .bubble .at { display: block; color: var(--dim); font-size: 10px; margin-top: 3px; }
+  .bubble.out .at { color: #52525b; }
+
+  .summary {
+    background: #070707; border: 1px solid var(--border);
+    border-left: 2px solid var(--yellow);
+    padding: 9px 11px; border-radius: 10px;
+    font-size: 12px; line-height: 1.5; color: #d4d4d8;
+    white-space: pre-wrap;
+  }
+
+  .form { display: flex; flex-direction: column; gap: 3px; }
+  .form h3 {
+    margin: 18px 0 5px; font-size: 10px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .13em; color: var(--dim);
+  }
+  .form h3:first-child { margin-top: 0; }
+  .fieldrow { display: flex; align-items: center; gap: 10px; min-height: 34px; }
+  .fieldrow span { width: 116px; flex: none; color: var(--sub); font-size: 11.5px; }
+  .fieldrow input, .fieldrow select {
+    flex: 1; width: auto; min-width: 0; height: 32px;
+    padding: 0 9px; font-size: 12px; border-radius: 8px;
+  }
+  .fieldrow select { padding-right: 26px; background-position: calc(100% - 13px) 13px, calc(100% - 8px) 13px; }
+  .fieldrow input[type=checkbox] {
+    flex: none; width: 16px; height: 16px; padding: 0;
+    accent-color: var(--accent); border-radius: 4px;
+  }
+  #configpath { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  #tab-msgs, #msgs-index, #msgs-thread { height: 100%; }
+  #msgs-index, #msgs-thread { display: flex; flex-direction: column; gap: 10px; }
+  #msgs-index .list { flex: 1; min-height: 0; overflow-y: auto; }
+  #msgs-thread .bubbles { flex: 1; min-height: 0; overflow-y: auto; }
+
+  footer { padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: #000; }
+  #notice { color: var(--sub); font-size: 11px; }
   #notice.warn { color: var(--yellow); }
-  #callinfo { margin-top: auto; color: var(--sub); font-size: 12px; }
-  .tag { border: 1px solid var(--surface); border-radius: 6px; padding: 1px 6px; font-size: 11px; color: var(--sub); }
-  .tag.ok { color: var(--green); border-color: var(--green); }
-  .tag.bad { color: var(--red); border-color: var(--red); }
+  #callinfo { margin-top: 0; padding-top: 0; color: var(--sub); font-size: 11.5px; text-align: center; }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    padding: 0; border: 0; background: transparent;
+    font-size: 9.5px; font-weight: 700; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--sub);
+  }
+  .tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .tag.ok { color: var(--green); }
+  .tag.bad { color: var(--yellow); }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -133,10 +317,18 @@
       </div>
       <input id="number" type="tel" autocomplete="off" placeholder="number, name or sip:user@domain">
       <div class="pad" id="pad">
-        <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
-        <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
-        <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
-        <button data-key="*">*</button><button data-key="0">0</button><button data-key="#">#</button>
+        <button data-key="1"><span class="digit">1</span></button>
+        <button data-key="2"><span class="digit">2</span><span class="letters">ABC</span></button>
+        <button data-key="3"><span class="digit">3</span><span class="letters">DEF</span></button>
+        <button data-key="4"><span class="digit">4</span><span class="letters">GHI</span></button>
+        <button data-key="5"><span class="digit">5</span><span class="letters">JKL</span></button>
+        <button data-key="6"><span class="digit">6</span><span class="letters">MNO</span></button>
+        <button data-key="7"><span class="digit">7</span><span class="letters">PQRS</span></button>
+        <button data-key="8"><span class="digit">8</span><span class="letters">TUV</span></button>
+        <button data-key="9"><span class="digit">9</span><span class="letters">WXYZ</span></button>
+        <button data-key="*"><span class="digit">*</span></button>
+        <button data-key="0"><span class="digit">0</span></button>
+        <button data-key="#"><span class="digit">#</span></button>
       </div>
       <div class="row">
         <button id="back" class="ghost" title="backspace">⌫</button>
@@ -345,8 +537,8 @@ function fmtDuration(seconds) {
 // --- rendering ------------------------------------------------------------
 
 function renderHeader() {
-  $("#account").textContent = (S.account || "voipdialer") + (S.domain ? " · " + S.domain : "");
-  $("#domain").textContent = S.domain;
+  $("#account").textContent = S.account || "voipdialer";
+  $("#domain").textContent = S.domain ? "SIP · " + S.domain : "no SIP server";
   const reg = $("#reg");
   reg.textContent = S.registered ? "registered" : "not registered";
   reg.className = "tag " + (S.registered ? "ok" : "bad");
