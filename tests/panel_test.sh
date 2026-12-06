@@ -120,7 +120,9 @@ await() {
 echo "== page and protocol =="
 curl -fsS --max-time 3 "$base" > "$tmp/page.html" 2>/dev/null
 check "the page is served" "$?"
-grep -q '<title>voipdialer</title>' "$tmp/page.html"; check "the page is the panel" "$?"
+# The Windows fork brands the tab "VoIP Dialer"; accept the upstream name too
+# so this stays true for both variants.
+grep -Eq '<title>(voipdialer|VoIP Dialer)</title>' "$tmp/page.html"; check "the page is the panel" "$?"
 tabs_ok=0
 for tab in dial contacts msgs calls setup; do
     grep -q "id=\"tab-$tab\"" "$tmp/page.html" || tabs_ok=1
