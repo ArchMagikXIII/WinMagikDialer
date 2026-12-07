@@ -457,6 +457,13 @@ const DoctorReport = struct {
     }
 };
 
+/// PulseAudio and PipeWire call a source that records what is played
+/// `<sink>.monitor`. Used as `audio.capture_device` it puts the far end on the
+/// microphone channel too, which makes everyone's transcript say `Me`.
+fn isMonitorSource(device: []const u8) bool {
+    return std.mem.endsWith(u8, device, ".monitor");
+}
+
 fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
     var json = false;
     for (args) |arg| {
@@ -519,6 +526,14 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
         } else {
             report.missing("{s} missing - video unavailable", .{tool});
         }
+    }
+
+    report.heading("audio");
+    report.ok("capture: {s}", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
+    report.ok("playback: {s}", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
+    if (isMonitorSource(cfg.audio.capture_device)) {
+        report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
+            "so a call recording cannot tell the two sides apart", .{});
     }
 
     report.heading("codecs");
@@ -639,6 +654,12 @@ test "the doctor report groups its checks and fails when one failed" {
     try std.testing.expectEqualStrings("ok", checks.items[0].object.get("status").?.string);
     try std.testing.expectEqualStrings("failed", checks.items[1].object.get("status").?.string);
     try std.testing.expectEqualStrings("cannot resolve nope.example.com", checks.items[1].object.get("message").?.string);
+}
+
+test "a monitor source is recognised by its device name" {
+    try std.testing.expect(isMonitorSource("alsa_output.usb-Plantronics_Blackwire-00.analog-stereo.monitor"));
+    try std.testing.expect(!isMonitorSource("alsa_input.usb-Plantronics_Blackwire-00.mono-fallback"));
+    try std.testing.expect(!isMonitorSource(""));
 }
 
 test "a missing check does not fail the run" {

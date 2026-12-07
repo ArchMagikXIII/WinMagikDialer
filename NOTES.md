@@ -13,8 +13,8 @@ Last updated: 2026-12-07.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 121 tests passed"
-bash tests/integration_test.sh  # 67 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 128 tests passed"
+bash tests/integration_test.sh  # 68 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 47 checks, the browser panel's HTTP API
@@ -168,17 +168,45 @@ a quiet lie. It is a heuristic - a long stretch of double talk over a speaker
 is the case it misfires on - which is why it is a log line and not a doctor
 failure.
 
+### Talk time, and which side spoke first
+
+The pass that measures peaks now measures voices too. `copyChannels` sums the
+squared samples of each 20 ms block (`rate/50` frames) and counts a block as
+speech when its RMS passes 200, which sits between an idle telephone line and a
+voice; `SpeechStats` keeps the total and the offset of the first voiced block,
+so one decode answers both "how long did this side talk" and "who started".
+
+`transcribeStereo` uses the second answer to choose the leading paragraph: when
+the peer's first block is at least 300 ms before the local side's, `Peer:` comes
+first, because that is what an answered call sounds like. Anything closer keeps
+the local side first, so room noise cannot reorder a transcript. With both sides
+speaking, the transcript also closes with `Talk time: Me 12s, Peer 9s`, rounded
+to the second (20 ms blocks do not deserve more digits) and written `2m 05s`
+past a minute. The stored transcript and the summary prompt therefore carry the
+durations without a new field in `calls.jsonl`, and a one-sided call keeps the
+short unlabelled text it had.
+
+`doctor` gained an `audio` section while this was open. It prints the capture
+and playback devices and flags a capture device whose name ends in `.monitor`:
+that is exact for PulseAudio and PipeWire monitor sources, which record what the
+machine plays, and it is the same mistake the transcription warning catches
+after the call, named before it instead.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
-- `zig build test --summary all`: 124/124. Eight more alongside the four
+- `zig build test --summary all`: 128/128. Twelve more alongside the four
   below: a stereo WAV splits back into its two sides with the right peaks, a
   mono one is not split at all, a stereo call with both sides audible comes
-  back as `Me:`/`Peer:`, a silent side is skipped and leaves no labels, and a
-  recording with nothing above the floor runs no command; identical channels
-  are flagged as a mirror while two tones and silence are not; and a
-  transcriber's `<input>.json` (`-oj`) is deleted with the copy it belongs to.
-  Four from the first cut: the
+  back as `Me:`/`Peer:` plus `Talk time`, a silent side is skipped and leaves
+  no labels, and a recording with nothing above the floor runs no command;
+  identical channels are flagged as a mirror while two tones and silence are
+  not; a transcriber's `<input>.json` (`-oj`) is deleted with the copy it
+  belongs to; speech time and first word are measured per side and silence
+  measures zero; a side that starts 1.5 s late is printed second with
+  `Talk time: Me 1s, Peer 2s`; durations read as `0s`, `59s`, `1m 00s` and
+  `2m 05s`; and a `.monitor` device name is recognised. Four from the first
+  cut: the
   command is split
   and quoted and `{wav}`/`{lang}` are substituted; a command without `{wav}`
   gets the path appended; a real `sh` command's stdout becomes the transcript
@@ -189,7 +217,7 @@ failure.
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
 - `tests/panel_test.sh` 47/47, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 67/0. Two of those checks are new: the suite's
+  `tests/integration_test.sh` 68/0. Two of those checks are new: the suite's
   config now sets `transcribe_cmd` to a `printf`, so the recorded call is
   transcribed at hangup and `calls.jsonl` holds the text, with the "summary
   skipped" line instead of a key error.
@@ -200,7 +228,8 @@ failure.
   and anything else another, and the suite then asserts `channels=2` with a
   peak above the silence floor in both halves (`9000`/`11900` here), the
   stored transcript `Me: I will call you back` / `Peer: can you hear me now`,
-  and that `recordings/` holds only the WAV afterwards.
+  the closing `Talk time: Me …s, Peer …s` line, and that `recordings/` holds
+  only the WAV afterwards.
 - Observed by hand against a hand-written `calls.jsonl`: `summarize last` with
   `transcribe_cmd = "sh -c \"printf ' hello from the call ' \""` and no
   `api_key` printed `Transcript: hello from the call` and exited 0, the stored
@@ -239,6 +268,17 @@ failure.
   and use headphones if the speaker is open - 'Me' and 'Peer' may be the same
   voice` and still stored both blocks. Recordings with a different voice on
   each side logged no such line, so the warning is not noise on ordinary calls.
+- Observed by hand with the same model after the change: the 11 s clip whose far
+  end opens the call printed `Peer: And so, my fellow Americans!` and then
+  `Me: Not what your country can do for you, ask what you can do for your
+  country.`, closed by `Talk time: Me 7s, Peer 4s` - the 7.4 s and 3.6 s the
+  clip was built from, rounded. The clip where the local side speaks first kept
+  `Me` first, so the 300 ms margin did not reorder it.
+- `doctor` against a config whose `capture_device` was the monitor of a sink
+  printed `[ok] capture: …`, `[ok] playback: system default` and `[ ] capture
+  is a monitor source: it records what is played, not the microphone, so a call
+  recording cannot tell the two sides apart`, and exited 0 - a `[ ]` is a note,
+  not a failure.
 - Checked by hand before building anything on them: `whisper-cli -oj` timestamps
   on three stereo clips whose speech sits at known times. An 11 s clip with one
   side speaking from 0 s gave `0-11000` for both sides; a 60 s clip with speech

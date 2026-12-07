@@ -259,11 +259,22 @@ pub fn readWavInfoFile(file: std.fs.File) !WavInfo {
     return WavError.NotAWavFile;
 }
 
+/// What one side of a recording did, in the units a transcript cares about:
+/// how long it held speech, and when it started.
+pub const SpeechStats = struct {
+    /// Milliseconds spent above `speech_rms_floor`.
+    voiced_ms: u32 = 0,
+    /// Offset of the first of those milliseconds, from the start of the file.
+    first_ms: ?u32 = null,
+};
+
 /// Peak sample of each side of a stereo recording. A side that never rises
 /// above the floor held no speech, so there is nothing to transcribe there.
 pub const ChannelPeaks = struct {
     left: i32,
     right: i32,
+    left_speech: SpeechStats = .{},
+    right_speech: SpeechStats = .{},
     /// The two sides hold the same audio, sample for sample up to a gain: the
     /// capture device is recording what is played (a loopback or monitor
     /// source), or the speaker is open and the microphone hears the far end.
@@ -325,6 +336,23 @@ fn peakOf(peak: i32, sample: i16) i32 {
 /// scaled copy still scores 1.0, which is right: it is the same voice twice.
 const mirror_threshold: f64 = 0.99;
 
+/// One 20 ms block counts as speech when its RMS is above this, in 16-bit
+/// units: quieter than an idle telephone line, well under a voice.
+const speech_rms_floor: f64 = 200;
+
+/// Whether one block of samples held speech. `sum_sq` is the sum of the squared
+/// samples in it, `frames` how many there were.
+fn blockIsVoiced(sum_sq: f64, frames: usize) bool {
+    if (frames == 0) return false;
+    return @sqrt(sum_sq / @as(f64, @floatFromInt(frames))) > speech_rms_floor;
+}
+
+fn recordBlock(stats: *SpeechStats, sum_sq: f64, frames: usize, at_ms: u32, block_ms: u32) void {
+    if (!blockIsVoiced(sum_sq, frames)) return;
+    stats.voiced_ms +|= block_ms;
+    if (stats.first_ms == null) stats.first_ms = at_ms;
+}
+
 /// One decimated frame in every `correlation_stride` goes into the sums, so a
 /// long call is judged from a few hundred thousand samples instead of all of
 /// them. Eight milliseconds at 8 kHz is plenty to tell two voices apart.
@@ -377,6 +405,16 @@ fn copyChannels(
     var peaks = ChannelPeaks{ .left = 0, .right = 0 };
     var correlation = Correlation{};
     var frames_seen: usize = 0;
+
+    // Voices are measured in 20 ms blocks, so a click or a single loud sample
+    // does not count as a second of speech.
+    const block_frames = @max(1, info.rate / 50);
+    const block_ms: u32 = @intCast(@max(1, block_frames * 1000 / info.rate));
+    var run_frames: usize = 0;
+    var sum_left: f64 = 0;
+    var sum_right: f64 = 0;
+    var block_index: u64 = 0;
+
     var remaining = info.data_len;
     while (remaining >= 4) {
         const want: usize = @intCast(@min(remaining, @as(u64, scratch.len)));
@@ -397,6 +435,21 @@ fn copyChannels(
             peaks.right = peakOf(peaks.right, right);
             if (frames_seen % correlation_stride == 0) correlation.add(left, right);
             frames_seen += 1;
+
+            const left_f: f64 = @floatFromInt(left);
+            const right_f: f64 = @floatFromInt(right);
+            sum_left += left_f * left_f;
+            sum_right += right_f * right_f;
+            run_frames += 1;
+            if (run_frames == block_frames) {
+                const at_ms: u32 = @intCast(@min(block_index * block_ms, std.math.maxInt(u32)));
+                recordBlock(&peaks.left_speech, sum_left, run_frames, at_ms, block_ms);
+                recordBlock(&peaks.right_speech, sum_right, run_frames, at_ms, block_ms);
+                block_index += 1;
+                run_frames = 0;
+                sum_left = 0;
+                sum_right = 0;
+            }
         }
         try left_w.writePcm(left_pcm[0 .. frames * 2]);
         try right_w.writePcm(right_pcm[0 .. frames * 2]);
@@ -639,4 +692,40 @@ test "two voices are not a mirror, and silence is not either" {
     defer std.fs.cwd().deleteFile(silent_path) catch {};
     const quiet = (try splitStereo(std.testing.allocator, silent_path, left_path, right_path)).?;
     try std.testing.expect(!quiet.mirror);
+}
+
+test "speech time and the first word are measured per side" {
+    const path = "zig-cache-test-audio-voiced.wav";
+    var w = try WavWriter.createWithChannels(path, 8000, 2);
+    var frame: [4]u8 = undefined;
+    var i: usize = 0;
+    while (i < 8000) : (i += 1) {
+        // The peer talks from the start, the local side half a second later.
+        const left: i16 = if (i < 4000) 0 else 3000;
+        std.mem.writeInt(i16, frame[0..2], left, .little);
+        std.mem.writeInt(i16, frame[2..4], 4000, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+    defer std.fs.cwd().deleteFile(path) catch {};
+
+    const left_path = "zig-cache-test-audio-voiced-left.wav";
+    const right_path = "zig-cache-test-audio-voiced-right.wav";
+    defer std.fs.cwd().deleteFile(left_path) catch {};
+    defer std.fs.cwd().deleteFile(right_path) catch {};
+
+    const peaks = (try splitStereo(std.testing.allocator, path, left_path, right_path)).?;
+    try std.testing.expectEqual(@as(u32, 0), peaks.right_speech.first_ms.?);
+    try std.testing.expectEqual(@as(u32, 500), peaks.left_speech.first_ms.?);
+    // A block is 20 ms, so each measurement lands within one block of the truth.
+    try std.testing.expectApproxEqAbs(@as(f64, 500), @as(f64, @floatFromInt(peaks.left_speech.voiced_ms)), 20);
+    try std.testing.expectApproxEqAbs(@as(f64, 1000), @as(f64, @floatFromInt(peaks.right_speech.voiced_ms)), 20);
+
+    // Silence is not speech, so a side that never speaks keeps no first word.
+    const silent_path = "zig-cache-test-audio-voiced-silent.wav";
+    try writeStereoPair(silent_path, 0, 0, 800);
+    defer std.fs.cwd().deleteFile(silent_path) catch {};
+    const quiet = (try splitStereo(std.testing.allocator, silent_path, left_path, right_path)).?;
+    try std.testing.expectEqual(@as(?u32, null), quiet.left_speech.first_ms);
+    try std.testing.expectEqual(@as(u32, 0), quiet.left_speech.voiced_ms);
 }

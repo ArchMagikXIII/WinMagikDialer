@@ -557,6 +557,9 @@ fi
 # `Me: ...` and then `Peer: ...`, with the JSON newlines as written.
 grep -qF 'Me: I will call you back\n\nPeer: can you hear me now' "$tmp12/data/calls.jsonl" 2>/dev/null
 check "the stored transcript names both sides in order" "$?"
+# Both sides spoke, so the transcript closes with how long each one did.
+grep -qE 'Talk time: Me [0-9]+(m [0-9]{2})?s, Peer [0-9]+(m [0-9]{2})?s' "$tmp12/data/calls.jsonl" 2>/dev/null
+check "the transcript says how long each side spoke" "$?"
 leftovers=$(ls "$tmp12"/data/recordings | wc -l)
 [ "${leftovers:-0}" -eq 1 ]; check "the channel copies are cleaned up after transcription" "$?"
 

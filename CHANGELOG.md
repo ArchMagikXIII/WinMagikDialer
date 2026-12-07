@@ -48,6 +48,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `voipdialer redial`, and `redial` / `r` in the interactive shell: call the
   peer of the most recent call record, incoming or missed included, the way a
   desk phone's redial key works. With no history it says so and exits 1.
+- Call transcripts close with `Talk time: Me 12s, Peer 9s`, measured from the
+  20 ms blocks above the speech floor on each channel, so a summary can weigh
+  who dominated the call; the side that clearly spoke first is printed first
+  (the far end on an answered call). A one-sided call keeps its short
+  unlabelled text.
+- `doctor` prints the capture and playback devices in an `audio` section and
+  flags a `capture_device` that is a `.monitor` source, since those record what
+  the machine plays rather than the microphone and make every transcript say
+  `Me`.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
@@ -55,6 +64,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ai.transcribe_cmd` and keep recordings stereo (microphone left, peer right)
   like the Linux build. `windows\integration-test.ps1` checks the stored
   transcript, the channel split and that the scratch copies are removed.
+- `install-windows.ps1` installs the app for the current user: it builds, then
+  mirrors `dist\VoIPDialer` into `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps the
+  installed `dialer.toml` across upgrades, adds a Start Menu entry (and a
+  desktop one with `-DesktopShortcut`) plus an entry in Settings > Apps, and
+  removes all of it again with `-Uninstall`.
 
 ### Changed
 

@@ -105,8 +105,16 @@ pub const Client = struct {
         const labelled = heard_me and heard_peer;
         var out = std.ArrayList(u8).init(allocator);
         errdefer out.deinit();
-        if (heard_me) try self.appendSide(&out, if (labelled) "Me" else null, me_path);
-        if (heard_peer) try self.appendSide(&out, if (labelled) "Peer" else null, peer_path);
+        // A call that opens with the far end ("hello?") should read that way;
+        // a margin keeps room noise from deciding who started it.
+        if (labelled and peerSpokeFirst(peaks)) {
+            try self.appendSide(&out, "Peer", peer_path);
+            try self.appendSide(&out, "Me", me_path);
+        } else {
+            if (heard_me) try self.appendSide(&out, if (labelled) "Me" else null, me_path);
+            if (heard_peer) try self.appendSide(&out, if (labelled) "Peer" else null, peer_path);
+        }
+        if (labelled) try appendTalkTime(&out, peaks);
         return try out.toOwnedSlice();
     }
 
@@ -271,6 +279,39 @@ pub const Client = struct {
 
 fn randHex(allocator: std.mem.Allocator, bytes: usize) ![]u8 {
     return util.randomHex(allocator, bytes);
+}
+
+/// How much earlier the far end has to start speaking before it reads as the
+/// side that opened the call. Speech is measured in 20 ms blocks, so this is a
+/// couple of them plus room for noise.
+const first_speaker_margin_ms: u32 = 300;
+
+/// True when the peer clearly spoke first, which is what an answered call
+/// sounds like. A side that never spoke answers false.
+fn peerSpokeFirst(peaks: audio.ChannelPeaks) bool {
+    const me = peaks.left_speech.first_ms orelse return false;
+    const peer = peaks.right_speech.first_ms orelse return false;
+    if (peer >= me) return false;
+    return me - peer >= first_speaker_margin_ms;
+}
+
+/// Close a labelled transcript with how long each side spoke, so a summary can
+/// weigh who dominated the call without counting words.
+fn appendTalkTime(out: *std.ArrayList(u8), peaks: audio.ChannelPeaks) !void {
+    var me_buf: [16]u8 = undefined;
+    var peer_buf: [16]u8 = undefined;
+    try out.writer().print("\n\nTalk time: Me {s}, Peer {s}", .{
+        formatDuration(&me_buf, peaks.left_speech.voiced_ms),
+        formatDuration(&peer_buf, peaks.right_speech.voiced_ms),
+    });
+}
+
+/// `12s`, or `2m 05s` once a call is long: rounded to the nearest second, which
+/// is as honest as 20 ms blocks allow.
+fn formatDuration(buf: []u8, ms: u32) []const u8 {
+    const total_s = (ms + 500) / 1000;
+    if (total_s < 60) return std.fmt.bufPrint(buf, "{d}s", .{total_s}) catch "?";
+    return std.fmt.bufPrint(buf, "{d}m {d:0>2}s", .{ total_s / 60, total_s % 60 }) catch "?";
 }
 
 /// Split a transcriber command line into arguments. Whitespace separates
@@ -603,7 +644,7 @@ test "a stereo call is transcribed side by side and labelled" {
     defer allocator.free(dir_path);
     const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
     defer allocator.free(wav_path);
-    try writeTestStereo(wav_path, 3000, 4000, 160);
+    try writeTestStereo(wav_path, 3000, 4000, 8000);
 
     // The path is appended to the command, so it arrives as the script's first
     // argument; the script answers according to which side it was handed.
@@ -634,7 +675,10 @@ test "a stereo call is transcribed side by side and labelled" {
     var client = Client.init(allocator, &cfg);
     const text = try client.transcribeWav(wav_path);
     defer allocator.free(text);
-    try std.testing.expectEqualStrings("Me: hello from me\n\nPeer: hello from peer", text);
+    try std.testing.expectEqualStrings(
+        "Me: hello from me\n\nPeer: hello from peer\n\nTalk time: Me 1s, Peer 1s",
+        text,
+    );
 
     // The channel copies are scratch files, not a second recording.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav", .{}));
@@ -777,7 +821,7 @@ test "a sidecar JSON a transcriber writes is scratch like the copy" {
     defer allocator.free(dir_path);
     const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
     defer allocator.free(wav_path);
-    try writeTestStereo(wav_path, 3000, 4000, 160);
+    try writeTestStereo(wav_path, 3000, 4000, 8000);
 
     // `whisper-cli -oj` writes `<input>.json` next to the file it transcribed.
     var cfg = config.Config{
@@ -805,9 +849,64 @@ test "a sidecar JSON a transcriber writes is scratch like the copy" {
     var client = Client.init(allocator, &cfg);
     const text = try client.transcribeWav(wav_path);
     defer allocator.free(text);
-    try std.testing.expectEqualStrings("Me: a thing was said\n\nPeer: a thing was said", text);
+    try std.testing.expectEqualStrings(
+        "Me: a thing was said\n\nPeer: a thing was said\n\nTalk time: Me 1s, Peer 1s",
+        text,
+    );
 
     // Neither the copy nor the JSON it came with outlives the run.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav.json", .{}));
+}
+
+/// A stereo recording where each side starts talking after its own delay, for
+/// the "who opened the call" case.
+fn writeDelayedStereo(path: []const u8, me_delay: usize, peer_delay: usize, amp: i16, frames: usize) !void {
+    var w = try audio.WavWriter.createWithChannels(path, 8000, 2);
+    var frame: [4]u8 = undefined;
+    var i: usize = 0;
+    while (i < frames) : (i += 1) {
+        std.mem.writeInt(i16, frame[0..2], if (i < me_delay) 0 else amp, .little);
+        std.mem.writeInt(i16, frame[2..4], if (i < peer_delay) 0 else amp, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+}
+
+test "the side that spoke first is printed first, with how long each spoke" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+    // An answered call: the far end says hello, the local side answers 1.5 s in.
+    try writeDelayedStereo(wav_path, 12000, 0, 4000, 16000);
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    cfg.ai.transcribe_cmd = "sh -c \"printf 'both sides say'\"";
+    var client = Client.init(allocator, &cfg);
+
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(
+        "Peer: both sides say\n\nMe: both sides say\n\nTalk time: Me 1s, Peer 2s",
+        text,
+    );
+}
+
+test "durations read as seconds and as minutes plus seconds" {
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("0s", formatDuration(&buf, 120));
+    try std.testing.expectEqualStrings("59s", formatDuration(&buf, 59_400));
+    try std.testing.expectEqualStrings("1m 00s", formatDuration(&buf, 59_700));
+    try std.testing.expectEqualStrings("2m 05s", formatDuration(&buf, 125_000));
 }
