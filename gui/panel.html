@@ -400,7 +400,7 @@
 
     <section id="tab-calls" class="hidden">
       <div class="row">
-        <span class="muted grow">recent calls</span>
+        <input id="callfind" class="grow" placeholder="find in calls - number, summary or what was said">
         <button id="refreshcalls">refresh</button>
       </div>
       <ul class="list" id="calllist"></ul>
@@ -494,6 +494,7 @@ const S = {
   muted: false, held: false, recording: false, unread: 0,
   incoming: false, caller: "", notice: "", account: "", domain: "",
   tab: "dial", search: "", contacts: [], threads: [], history: [],
+  historyQuery: "",
   callId: "", callText: "",
   openPeer: "", threadItems: [], composing: false, pending: [],
   settingsValues: {}, settingsLoaded: false, configPath: "",
@@ -542,10 +543,17 @@ function notice(text, warn) {
   $("#notice").classList.toggle("warn", !!warn);
 }
 
+// The dialer filters the list itself: only it holds the stored transcripts, so
+// a word that was said can be searched for and not just a peer or a summary.
+function historyCommand() {
+  const words = S.historyQuery.trim();
+  return words.length > 0 ? "history 20 " + words : "history";
+}
+
 function refresh() {
   send("contacts");
   send("threads");
-  send("history");
+  send(historyCommand());
 }
 
 function clock(seconds) {
@@ -667,6 +675,11 @@ function renderThread() {
 }
 
 function renderCalls() {
+  if (S.history.length === 0 && S.historyQuery.trim().length > 0) {
+    setHTML("#calllist", '<li class="muted">no calls match</li>');
+    renderCallText();
+    return;
+  }
   setHTML("#calllist", S.history.map((c) =>
     '<li data-peer="' + esc(c.peer) + '">' +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
@@ -1124,7 +1137,21 @@ function wire() {
     if (event.key === "Enter") sendSms();
   });
 
-  $("#refreshcalls").addEventListener("click", () => send("history"));
+  $("#refreshcalls").addEventListener("click", () => send(historyCommand()));
+  // One command per pause in typing rather than one per keystroke; the dialer
+  // reads the store for each of them.
+  let findTimer = 0;
+  $("#callfind").addEventListener("input", (event) => {
+    S.historyQuery = event.target.value;
+    closeCallText();
+    clearTimeout(findTimer);
+    findTimer = setTimeout(() => send(historyCommand()), 180);
+  });
+  $("#callfind").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    clearTimeout(findTimer);
+    send(historyCommand());
+  });
   $("#calllist").addEventListener("click", (event) => {
     // The transcript button reads the stored text; the rest of the row still
     // puts the number in the dialer, which is what it did before.

@@ -14,10 +14,10 @@ Last updated: 2026-12-07.
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
-bash tests/integration_test.sh  # 82 checks, fake UDP SIP server
+bash tests/integration_test.sh  # 88 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 57 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 63 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -316,6 +316,26 @@ unregistered. Every other path (`call`, `shell`, `daemon`, and `ipc` once the
 queue is empty) still registers first, and no frontend can reach a dial that
 fast - the panel's first sends are read-only.
 
+### Finding a call by what was said
+
+The call listing could only be read top-down: twenty rows and no way to ask for
+the one where a word was mentioned. `voipdialer calls <words>` now keeps the
+calls that hold every word - in the peer, the status, the summary or the stored
+transcript - and prints `N of M calls match 'words'` before the table, so a
+search that found nothing says so instead of printing an empty table. The
+filter reads the store, not the `--limit` window, and a word that matched only
+through the transcript is still a match: the words of a call live nowhere else,
+which is why this had to run in the dialer and not in the page.
+
+`ipc` takes the same words after the limit (`history 20 invoice`), and both
+panels send the query with the refresh they already made: the browser panel has
+a find box above the list (one command per 180 ms pause in typing, and Enter
+sends at once) and the Quickshell panel the same, between the tab and the
+list, with its 200 ms timer outside the layout. Filtering is the dialer's job
+in both, so a query costs one round trip and no page ever holds a transcript it
+was not asked to show. The rows are unchanged otherwise - the stored text still
+only leaves the store when a row is clicked.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
@@ -343,12 +363,20 @@ fast - the panel's first sends are read-only.
   `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
-- `tests/panel_test.sh` 57/57, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 82/0. Three of the new checks hold the
+- `tests/panel_test.sh` 63/63, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 88/0. Three of the new checks hold the
   registration change: a silent accept-only TCP server on 25860, `printf
   'status\nquit\n' | timeout 4 voipdialer ipc` exiting 0 (it used to be killed
   at the 4 s mark with no output at all), then that log carrying a `ready`
-  event and a `state` line. Three of the panel's new checks are the mic
+  event and a `state` line. Six more cover the search: `calls recorded` prints
+  `1 of 1 calls match 'recorded'` with the call under it, `calls nosuchword`
+  says `No calls match 'nosuchword' (1 recorded).` and still exits 0,
+  `history 20 recorded` comes back with one item and `history 20 nosuchword`
+  with `"items":[]` from one piped `ipc`. In the panel suite, the served page
+  carries the `#callfind` box and `historyCommand`, a posted `history 20 1002`
+  answers with the call and `history 20 nosuchword` with an empty list; that
+  suite's poll body is one JSON line, so the wait counts occurrences of
+  `"type":"history"` rather than matching lines. Three of the panel's new checks are the mic
   button in the served page, a `probe` posted through the API answering with a
   `probe` line, and that line carrying one of the four states plus a message.
   Four more cover the transcript pane: the `#calltext` element and its handler
@@ -1928,8 +1956,10 @@ render without polling:
   newest peer first.
 - `thread <peer>` -> `{"type":"thread","peer","items":[{"dir","text","at"}]}`,
   oldest first.
-- `history [n]` -> `{"type":"history","items":[{"peer","dir","at","duration","status","summary"}]}`,
-  newest first, default 20.
+- `history [n] [words]` -> `{"type":"history","items":[{"id","peer","dir","at","duration","status","summary","talk"}]}`,
+  newest first, default 20. `words` filters the same way `voipdialer calls
+  <words>` does (peer, status, summary or the stored transcript), and both
+  panels send the query their find box holds with every refresh.
 
 Plus `sms <peer> <text>`: resolves contacts, sends through the existing
 `Endpoint.sendMessage`, stores the outgoing message and answers with the

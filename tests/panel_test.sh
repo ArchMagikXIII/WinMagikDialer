@@ -268,6 +268,34 @@ fi
 post "transcript nosuchcall" > /dev/null
 await '"event":"error".*no such call' 32; check "an unknown call id is reported" "$?"
 
+echo "== finding a call by what was said =="
+# The filter runs in the dialer, which is the only side holding the stored
+# transcripts; the page sends the words with the command it already used.
+grep -q 'id="callfind"' "$tmp/page.html"; check "the calls tab has a find box" "$?"
+grep -q 'function historyCommand' "$tmp/page.html"
+check "the page sends the words with the history command" "$?"
+# The poll body is one JSON line, so count occurrences, not matching lines.
+histories() { poll | grep -o '"type":"history"' | wc -l; }
+wait_history() {
+    local before="$1" i=0
+    while [ "$i" -lt 24 ]; do
+        [ "$(histories)" -gt "$before" ] && return 0
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+before=$(histories)
+post "history 20 1002" > /dev/null
+wait_history "$before"; check "the dialer answers a search" "$?"
+poll | grep '"type":"history"' | tail -1 | grep -q '"peer":"1002"'
+check "a word the call holds keeps it in the list" "$?"
+before=$(histories)
+post "history 20 nosuchword" > /dev/null
+wait_history "$before"; check "a search that matches nothing is answered" "$?"
+poll | grep '"type":"history"' | tail -1 | grep -q '"items":\[\]'
+check "and it comes back as an empty list" "$?"
+
 echo "== gui without quickshell =="
 # The fallback starts a second dialer, so it needs its own SIP port and storage:
 # sharing them with the panel above made its child die of AddressInUse, and the

@@ -66,7 +66,8 @@ $ voipdialer calls
 - **Panel GUI** — `voipdialer gui` (or the "VoIP Dialer" launcher) opens a
   Quickshell panel with a dial pad, contacts search and one-click sync,
   text-message threads with queued sending and an AI thread summary, call
-  history that opens each call's stored transcript, plus
+  history that opens each call's stored transcript and can be searched by
+  number, summary or a word that was said, plus
   mute/hold/recording/DTMF, a transfer field, `swap` while a
   call waits, keyboard dialling and automatic restart of the dialer, driven by
   `voipdialer ipc`, a JSON-lines control
@@ -277,7 +278,7 @@ config its dialer uses; otherwise the normal lookup applies. The panel keeps one
 On that channel, stdin takes one command per line — `call <target>`, `answer`,
 `decline`, `hangup`, `mute`, `hold`, `swap`, `transfer <target>`, `record`,
 `dtmf <digits>`, `register`, `contacts [query]`, `threads`, `thread <peer>`,
-`sms <peer> <text>`, `history [n]`, `transcript <id|last>`, `probe`, `sync`,
+`sms <peer> <text>`, `history [n] [words]`, `transcript <id|last>`, `probe`, `sync`,
 `summary <peer>`, `settings`, `save-settings <json>`, `status`, `quit` — and
 stdout carries
 `state` snapshots (written on change only, with `muted`, `held`,
@@ -387,7 +388,7 @@ signalling.
 | `contacts sync` | Download the phone book from `contacts.url` and cache it |
 | `contacts find <name>` | Search names and numbers |
 | `inbox [peer] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; AI summary optional |
-| `calls [--limit N]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript |
+| `calls [--limit N] [words]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript; the words keep only the calls they appear in (number, status, summary or transcript) |
 | `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
@@ -468,7 +469,9 @@ Peer 9s`), read back from the stored transcript rather than kept a second time
 in the call record. `voipdialer transcript <id|last>` prints the whole stored
 text, and the Calls tab of both panels does the same: the id in the listing is
 what it asks for. Neither runs a model, so a transcript can be read on a
-machine with no transcriber installed.
+machine with no transcriber installed. `voipdialer calls <words>` searches that
+stored text along with the number and the summary, and the Calls tab's find box
+asks the dialer the same question.
 
 The blocks are per side, not per turn: each side is transcribed in one piece,
 so turns within a side are not separated. The side that clearly spoke first is
@@ -597,9 +600,9 @@ confirm the signalling and RTP path.
 
 ```bash
 zig build test                 # 129 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 79 end-to-end checks against a fake UDP SIP server
+bash tests/integration_test.sh # 88 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 57 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 63 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows

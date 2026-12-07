@@ -198,6 +198,24 @@ echo "== call history =="
 check "calls lists history" "$?"
 grep -q "1002" "$tmp/calls.log"; check "call record has the peer" "$?"
 
+# The search reaches the stored transcript, which is the only place the words
+# of a call are kept - the listing itself prints just the summary's first line.
+echo "== searching the call list =="
+"$bin" --config "$tmp/dialer.toml" calls recorded > "$tmp/calls_find.log" 2>&1
+check "calls <word> exits 0" "$?"
+grep -q "calls match 'recorded'" "$tmp/calls_find.log"
+check "it says how many calls match" "$?"
+grep -q "1002" "$tmp/calls_find.log"; check "a word said in the call finds it" "$?"
+"$bin" --config "$tmp/dialer.toml" calls nosuchword > "$tmp/calls_none.log" 2>&1
+[ "$?" -eq 0 ] && grep -q "No calls match 'nosuchword'" "$tmp/calls_none.log"
+check "a word no call holds says so and still exits 0" "$?"
+(printf 'history 20 recorded\nhistory 20 nosuchword\nquit\n') |
+    "$bin" --config "$tmp/dialer.toml" ipc > "$tmp/calls_ipc.log" 2>/dev/null
+grep -q '"items":\[{"id"' "$tmp/calls_ipc.log"
+check "ipc history <words> filters the same way" "$?"
+grep -q '"items":\[\]' "$tmp/calls_ipc.log"
+check "and an unmatched word comes back empty" "$?"
+
 echo "== encrypted call with SRTCP =="
 sed -e 's/local_port = 25070/local_port = 25071/' \
     -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e/srtp-data#' \

@@ -74,6 +74,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leaves a call with no microphone, and `doctor --capture` records one second
   from the configured source and reports its level (rms/peak, no audio, a
   silent second, or clipping). Plain `doctor` still never opens the microphone.
+- `voipdialer calls <words>` searches the history: every word has to appear in
+  the peer, the status, the summary or the stored transcript, and the listing
+  says `N of M calls match '<words>'` before the table. Both panels put a find
+  box above the call list and send `history <n> <words>`, so a word that was
+  said at last finds its call; the transcript is filtered in the dialer and
+  still only leaves it when a row is opened.
 - `voipdialer calls` prints `talk time: Me 12s, Peer 9s` under a call once it
   has a transcript, read back from the stored text rather than kept a second
   time in the call record.

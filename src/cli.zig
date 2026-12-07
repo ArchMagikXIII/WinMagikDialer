@@ -172,7 +172,8 @@ fn printUsage() !void {
         \\  contacts find <name>  search the phone book
         \\  inbox [--peer P] [--summarize]
         \\                        list text messages, optionally summarized by AI
-        \\  calls [--limit N]     show call history with summaries
+        \\  calls [--limit N] [words]
+        \\                        call history with summaries; the words filter it
         \\  transcript <id|last>  print the stored transcript of a call
         \\  summarize <id|last>   transcribe + summarize a recorded call
         \\  doctor [--json]         check config, tools, codecs, server and AI settings
@@ -1482,26 +1483,65 @@ fn cmdInbox(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
     return 0;
 }
 
+/// Every word has to appear somewhere in the call - who it was with, how it
+/// ended, the summary or the stored transcript - so `calls invoice` finds the
+/// call where the word was said, not only the one with a matching number.
+fn callMatches(rec: store_mod.CallRecord, words: []const []const u8) bool {
+    for (words) |word| {
+        if (std.ascii.indexOfIgnoreCase(rec.peer, word) != null) continue;
+        if (std.ascii.indexOfIgnoreCase(rec.status, word) != null) continue;
+        if (std.ascii.indexOfIgnoreCase(rec.summary, word) != null) continue;
+        if (std.ascii.indexOfIgnoreCase(rec.transcript, word) != null) continue;
+        return false;
+    }
+    return true;
+}
+
 fn cmdCalls(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
     _ = cfg;
     var limit: usize = 20;
-    for (args, 0..) |a, i| {
+    var query = std.ArrayList([]const u8).init(allocator);
+    defer query.deinit();
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
         if (std.mem.eql(u8, a, "--limit") and i + 1 < args.len) {
             limit = std.fmt.parseInt(usize, args[i + 1], 10) catch 20;
+            i += 1;
+        } else {
+            try query.append(a);
         }
     }
 
-    if (store.calls.items.len == 0) {
+    if (store.calls.items.len == 0 and query.items.len == 0) {
         std.debug.print("No calls recorded yet.\n", .{});
         return 0;
     }
 
+    // The search looks at the whole store, not just the `--limit` window, and
+    // says how many calls it found before listing them.
+    const total = store.calls.items.len;
+    if (query.items.len > 0) {
+        var matched: usize = 0;
+        for (store.calls.items) |rec| {
+            if (callMatches(rec, query.items)) matched += 1;
+        }
+        const joined = try std.mem.join(allocator, " ", query.items);
+        defer allocator.free(joined);
+        if (matched == 0) {
+            std.debug.print("No calls match '{s}' ({d} recorded).\n", .{ joined, total });
+            return 0;
+        }
+        std.debug.print("\n{d} of {d} calls match '{s}'\n", .{ matched, total, joined });
+    }
+
     var shown: usize = 0;
-    var i = store.calls.items.len;
+    var cursor = store.calls.items.len;
     std.debug.print("\n{s:<6} {s:<17} {s:<12} {s:<10} {s}\n", .{ "id", "when", "peer", "duration", "status" });
-    while (i > 0 and shown < limit) {
-        i -= 1;
-        const rec = store.calls.items[i];
+    while (cursor > 0 and shown < limit) {
+        cursor -= 1;
+        const rec = store.calls.items[cursor];
+        if (!callMatches(rec, query.items)) continue;
         shown += 1;
         const when = try util.isoTime(allocator, rec.started_ms);
         defer allocator.free(when);
@@ -1532,6 +1572,7 @@ fn cmdCalls(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
         }
     }
     std.debug.print("\nFull summary: voipdialer summarize <id|last>\nTranscript:   voipdialer transcript <id|last>\n", .{});
+    std.debug.print("Search:       voipdialer calls <words> - number, summary or what was said\n", .{});
     return 0;
 }
 
@@ -2385,8 +2426,20 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             // of being replaced by `settings applied`.
             if (!re_registered) try ipcEventField(out, "register_failed", "message", ep.registerFailure());
         } else if (std.mem.eql(u8, cmd, "history")) {
-            const limit = std.fmt.parseInt(usize, ipcRest(line, cmd), 10) catch 20;
-            try ipcHistory(store, out, limit);
+            // `history [n] [words]`: a leading number is the limit, everything
+            // after it searches the way `voipdialer calls <words>` does.
+            var limit: usize = 20;
+            var query = std.ArrayList([]const u8).init(allocator);
+            defer query.deinit();
+            if (words.next()) |first| {
+                if (std.fmt.parseInt(usize, first, 10)) |n| {
+                    limit = n;
+                } else |_| {
+                    try query.append(first);
+                }
+            }
+            while (words.next()) |word| try query.append(word);
+            try ipcHistory(store, out, limit, query.items);
         } else if (std.mem.eql(u8, cmd, "transcript")) {
             const which = words.next() orelse {
                 try ipcEventField(out, "error", "message", "usage: transcript <id|last>");
@@ -2572,13 +2625,14 @@ fn ipcThread(allocator: std.mem.Allocator, store: *Store, out: anytype, peer: []
 }
 
 /// Recent calls, newest first, with the AI summary when one exists.
-fn ipcHistory(store: *Store, out: anytype, limit: usize) !void {
+fn ipcHistory(store: *Store, out: anytype, limit: usize, query: []const []const u8) !void {
     try out.writeAll("{\"type\":\"history\",\"items\":[");
     var shown: usize = 0;
     var i = store.calls.items.len;
     while (i > 0 and shown < limit) {
         i -= 1;
         const rec = store.calls.items[i];
+        if (!callMatches(rec, query)) continue;
         if (shown > 0) try out.writeByte(',');
         shown += 1;
         // The id is what `transcript <id>` takes, so a row can be expanded
@@ -2902,10 +2956,13 @@ test "ipc conversation and history lines are valid json" {
 
     try ipcThreads(std.testing.allocator, &store, buf.writer());
     try ipcThread(std.testing.allocator, &store, buf.writer(), peer_ref);
-    try ipcHistory(&store, buf.writer(), 10);
+    try ipcHistory(&store, buf.writer(), 10, &.{});
+    // A word only the newest transcript holds: the older call drops out.
+    try ipcHistory(&store, buf.writer(), 10, &[_][]const u8{"HELLO"});
 
     var lines = std.mem.splitScalar(u8, std.mem.trimRight(u8, buf.items, "\n"), '\n');
     var seen: usize = 0;
+    var history_seen: usize = 0;
     while (lines.next()) |line| {
         var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
         defer parsed.deinit();
@@ -2917,6 +2974,13 @@ test "ipc conversation and history lines are valid json" {
             try std.testing.expectEqualStrings("hi \"there\"", items[0].object.get("text").?.string);
         }
         if (std.mem.eql(u8, kind, "history")) {
+            history_seen += 1;
+            if (history_seen > 1) {
+                try std.testing.expect(items.len == 1);
+                try std.testing.expectEqualStrings(newest.id, items[0].object.get("id").?.string);
+                seen += 1;
+                continue;
+            }
             try std.testing.expect(items.len == 2);
             try std.testing.expectEqual(@as(i64, 61), items[0].object.get("duration").?.integer);
             try std.testing.expectEqualStrings("Me 4s, Peer 2s", items[0].object.get("talk").?.string);
@@ -2927,7 +2991,7 @@ test "ipc conversation and history lines are valid json" {
         }
         seen += 1;
     }
-    try std.testing.expectEqual(@as(usize, 3), seen);
+    try std.testing.expectEqual(@as(usize, 4), seen);
 
     // The panel expands a row by sending the id back; a six-character prefix
     // is enough, as in the `calls` listing.
@@ -2967,7 +3031,7 @@ fn printShellHelp() void {
         \\  sms <number> <text> send a SIP text message
         \\  contacts [sync|find <name>]  show, refresh or search the phone book
         \\  inbox [peer]        read messages
-        \\  calls               call history with AI summaries
+        \\  calls [words]       call history with AI summaries (words filter it)
         \\  transcript <id|last> print a call's stored transcript
         \\  summarize <id|last> summarize a recorded call
         \\  answer / decline    handle an incoming call

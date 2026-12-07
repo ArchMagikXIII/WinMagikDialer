@@ -74,6 +74,10 @@ ShellRoot {
   property var contactsList: []
   property var threads: []
   property var history: []
+  // What the Calls tab is looking for. The dialer filters the list, because
+  // only it holds the stored transcripts: a word that was said can be found,
+  // not just a number or a summary.
+  property string callFind: ""
   property string openPeer: ""
   property var threadItems: []
   property string draft: ""
@@ -240,10 +244,19 @@ ShellRoot {
     quitTimer.restart()
   }
 
+  function historyCommand() {
+    const words = callFind.trim()
+    return words.length > 0 ? "history 20 " + words : "history"
+  }
+
+  function refreshCalls() {
+    send(historyCommand())
+  }
+
   function refresh() {
     send("contacts")
     send("threads")
-    send("history")
+    send(historyCommand())
   }
 
   function switchTab(next) {
@@ -1687,111 +1700,154 @@ ShellRoot {
             }
 
             // --- call history ----------------------------------------------
-            ListView {
+            ColumnLayout {
               anchors.fill: parent
+              spacing: 6
               visible: !root.incoming && root.tab === "calls"
-              clip: true
-              spacing: 4
-              model: root.history
 
-              delegate: Rectangle {
-                width: ListView.view.width
-                // The transcript folds out under the row, so the row grows by
-                // however tall the wrapped text is.
-                height: 46 + (modelData.summary.length > 0 ? 16 : 0)
-                  + ((modelData.talk || "").length > 0 ? 14 : 0)
-                  + (callTranscript.visible ? callTranscript.implicitHeight + 6 : 0)
-                radius: 10
-                color: root.surface
+              Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 38
+                radius: 11
+                color: root.inset
+                border.width: 1
+                border.color: callFindInput.activeFocus ? root.accent : "#2a2a3e"
 
-                ColumnLayout {
-                  id: historyColumn
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.top: parent.top
+                TextInput {
+                  id: callFindInput
+                  anchors.fill: parent
                   anchors.leftMargin: 10
                   anchors.rightMargin: 10
-                  anchors.topMargin: 6
-                  spacing: 2
+                  verticalAlignment: TextInput.AlignVCenter
+                  color: root.text
+                  font.pixelSize: 12
+                  onTextChanged: {
+                    root.callFind = text
+                    findTimer.restart()
+                  }
+                  onAccepted: {
+                    findTimer.stop()
+                    root.refreshCalls()
+                  }
+                }
 
-                  RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: 10
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: root.callFind.length === 0
+                  text: "find in calls"
+                  color: root.subtext
+                  font.pixelSize: 12
+                }
+              }
 
-                    Text {
-                      text: modelData.dir === "in" ? "in " : "out"
-                      color: modelData.dir === "in" ? root.green : root.subtext
-                      font.pixelSize: 10
-                      font.family: "monospace"
+              ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 4
+                model: root.history
+
+                delegate: Rectangle {
+                  width: ListView.view.width
+                  // The transcript folds out under the row, so the row grows by
+                  // however tall the wrapped text is.
+                  height: 46 + (modelData.summary.length > 0 ? 16 : 0)
+                    + ((modelData.talk || "").length > 0 ? 14 : 0)
+                    + (callTranscript.visible ? callTranscript.implicitHeight + 6 : 0)
+                  radius: 10
+                  color: root.surface
+
+                  ColumnLayout {
+                    id: historyColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 6
+                    spacing: 2
+
+                    RowLayout {
+                      Layout.fillWidth: true
+                      spacing: 6
+
+                      Text {
+                        text: modelData.dir === "in" ? "in " : "out"
+                        color: modelData.dir === "in" ? root.green : root.subtext
+                        font.pixelSize: 10
+                        font.family: "monospace"
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: modelData.peer
+                        color: root.text
+                        font.pixelSize: 13
+                        font.family: "monospace"
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        text: modelData.status
+                        color: modelData.status === "answered" ? root.subtext : root.red
+                        font.pixelSize: 10
+                      }
+
+                      Text {
+                        text: root.fmtDay(modelData.at)
+                        color: root.subtext
+                        font.pixelSize: 10
+                        font.family: "monospace"
+                      }
                     }
 
                     Text {
                       Layout.fillWidth: true
-                      text: modelData.peer
-                      color: root.text
-                      font.pixelSize: 13
-                      font.family: "monospace"
+                      visible: modelData.summary.length > 0
+                      text: modelData.summary
+                      color: root.subtext
+                      font.pixelSize: 10
                       elide: Text.ElideRight
                     }
 
+                    // Who spoke for how long, read from the stored transcript.
                     Text {
-                      text: modelData.status
-                      color: modelData.status === "answered" ? root.subtext : root.red
-                      font.pixelSize: 10
-                    }
-
-                    Text {
-                      text: root.fmtDay(modelData.at)
+                      Layout.fillWidth: true
+                      visible: (modelData.talk || "").length > 0
+                      text: "talk " + (modelData.talk || "")
                       color: root.subtext
                       font.pixelSize: 10
                       font.family: "monospace"
+                      elide: Text.ElideRight
                     }
                   }
 
+                  // What was said, read back out of calls.jsonl by the dialer:
+                  // opening a row never runs a model or asks for a key.
                   Text {
-                    Layout.fillWidth: true
-                    visible: modelData.summary.length > 0
-                    text: modelData.summary
-                    color: root.subtext
-                    font.pixelSize: 10
-                    elide: Text.ElideRight
-                  }
-
-                  // Who spoke for how long, read from the stored transcript.
-                  Text {
-                    Layout.fillWidth: true
-                    visible: (modelData.talk || "").length > 0
-                    text: "talk " + (modelData.talk || "")
+                    id: callTranscript
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: historyColumn.bottom
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 4
+                    visible: root.openCall.length > 0
+                      && String(modelData.id || "") === root.openCall
+                    text: root.callText
                     color: root.subtext
                     font.pixelSize: 10
                     font.family: "monospace"
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                   }
-                }
 
-                // What was said, read back out of calls.jsonl by the dialer:
-                // opening a row never runs a model or asks for a key.
-                Text {
-                  id: callTranscript
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.top: historyColumn.bottom
-                  anchors.leftMargin: 10
-                  anchors.rightMargin: 10
-                  anchors.topMargin: 4
-                  visible: root.openCall.length > 0
-                    && String(modelData.id || "") === root.openCall
-                  text: root.callText
-                  color: root.subtext
-                  font.pixelSize: 10
-                  font.family: "monospace"
-                  wrapMode: Text.Wrap
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.toggleCall(modelData.id)
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleCall(modelData.id)
+                  }
                 }
               }
             }
@@ -1799,9 +1855,17 @@ ShellRoot {
             Text {
               anchors.centerIn: parent
               visible: !root.incoming && root.tab === "calls" && root.history.length === 0
-              text: "no calls yet"
+              text: root.callFind.trim().length > 0 ? "no calls match" : "no calls yet"
               color: root.subtext
               font.pixelSize: 11
+            }
+
+            // Typing asks the dialer once per pause, not once per key.
+            Timer {
+              id: findTimer
+              interval: 200
+              repeat: false
+              onTriggered: root.refreshCalls()
             }
 
             // --- setup ------------------------------------------------------
