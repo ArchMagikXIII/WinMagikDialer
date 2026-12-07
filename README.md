@@ -294,6 +294,14 @@ message,
 `sync`/`summary` progress, and `event` lines for incoming calls, messages,
 delivery (`message_sent`, `message_failed`), registration and errors.
 
+`ready` is written as soon as the channel opens, ahead of the first
+registration attempt: a server that accepts the connection and never answers
+holds that attempt for the whole 8 s transaction timeout, and the call list,
+the messages and the stored transcripts are all readable without it. The
+panel's opening commands are answered first and registration then runs on the
+first idle pass, so a server that does answer still shows `registered` within
+50 ms.
+
 `sms` only queues the message: the MESSAGE transaction runs inside the dialer's
 idle loop with its own retransmissions and digest retry, so the panel keeps
 rendering and accepting input for the ~8 s a silent server can take to answer.

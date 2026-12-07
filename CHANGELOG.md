@@ -136,11 +136,20 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A video call could lose its RTCP reports, and log `RTCP disabled, cannot
   bind port`, when the ephemeral RTP port chosen for video landed on the audio
   port + 1. RTCP is bound before the video socket now.
-- `voipdialer ipc` threw away queued commands when its stdin closed. It
-  registers before it reads, so a piped script is already at EOF by then, and
-  the loop stopped at the first check instead of running what the reader had
-  queued: `printf 'history\ntranscript last\n' | voipdialer ipc` printed only
-  the history. EOF now ends the loop once the queue is empty.
+- `voipdialer ipc` threw away queued commands when its stdin closed. Its
+  reader thread drains the pipe at once, so a piped script is already at EOF
+  by the time the first command runs, and the loop stopped at the first check
+  instead of running what the reader had queued: `printf 'history\ntranscript
+  last\n' | voipdialer ipc` printed only the history. EOF now ends the loop
+  once the queue is empty.
+- `voipdialer ipc` wrote nothing until it had registered, and a server that
+  never answers takes the 8 s transaction timeout, so the panel was a blank
+  window for that long with the calls, messages and transcripts already in the
+  store unreadable behind it. `ready` and the first state line now come out as
+  the channel opens, the panel's opening commands are answered first, and the
+  registration attempt runs on the first pass with nothing queued - 0.00 s to
+  the first line against a silent server, 0.05 s to `"registered":true`
+  against one that answers.
 - A local transcription ran inside `endCall`, so a model that took minutes
   froze the dialer for that long: the `daemon` declined callers and stopped
   reading its control channel. It now runs on its own thread (bounded by

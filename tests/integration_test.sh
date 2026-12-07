@@ -141,9 +141,9 @@ fi
 [ "$?" -eq 1 ] && grep -q "no such call" "$tmp/read_bad.log"
 check "an unknown call is named and exits 1" "$?"
 
-# `ipc` registers before it reads stdin, so a piped script is already at EOF
-# when the loop starts. It used to stop at that point and run only what it had
-# read so far; every queued command has to run first.
+# A piped script is already at EOF when the first command runs, because the
+# reader thread drains the pipe at once. The loop used to stop at that point and
+# run only what it had read so far; every queued command has to run first.
 echo "== a piped burst of ipc commands =="
 (printf 'transcript last\ntranscript last\nhistory 1\nquit\n') |
     "$bin" --config "$tmp/dialer.toml" ipc > "$tmp/burst.log" 2>/dev/null
@@ -151,6 +151,41 @@ burst=$(grep -c '"type":"transcript"' "$tmp/burst.log")
 [ "$burst" -eq 2 ]; check "both piped transcript commands answer ($burst of 2)" "$?"
 grep -q '"type":"history"' "$tmp/burst.log"
 check "the command after them runs too" "$?"
+
+# Registration waits on the server, and that wait used to sit in front of the
+# first line `ipc` wrote: a server that never answered left the panel blank for
+# the whole 8 s timeout. `ready`, the state line and the opening commands have
+# to come out while the connection is still silent.
+echo "== ipc answers before a silent server times out =="
+silent="/tmp/voipdialer-e2e-silent"
+rm -rf "$silent" && mkdir -p "$silent"
+cat > "$silent/silent.py" <<'PY'
+import socket, sys
+
+sock = socket.socket()
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", int(sys.argv[1])))
+sock.listen(4)
+held = []
+while True:
+    held.append(sock.accept()[0])  # connected, never answered
+PY
+python3 "$silent/silent.py" 25860 > "$silent/silent.log" 2>&1 &
+silent_pid=$!
+sleep 0.6
+sed -e 's/port = 25060/port = 25860/' \
+    -e 's/local_port = 25070/local_port = 25861/' \
+    -e 's/^register = true/transport = "tcp"\nregister = true/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-silent/data#' \
+    "$tmp/dialer.toml" > "$silent/dialer.toml"
+(printf 'status\nquit\n') |
+    timeout 4 "$bin" --config "$silent/dialer.toml" ipc > "$silent/ipc.log" 2>/dev/null
+check "ipc exits without waiting for the server" "$?"
+grep -q '"event":"ready"' "$silent/ipc.log"
+check "the panel hears ready while the server is silent" "$?"
+grep -q '"type":"state"' "$silent/ipc.log"
+check "and gets call state before the registration attempt" "$?"
+kill "$silent_pid" 2>/dev/null
 
 echo "== inbox (inbound message received mid-call) =="
 "$bin" --config "$tmp/dialer.toml" inbox 1002 > "$tmp/inbox.log" 2>&1

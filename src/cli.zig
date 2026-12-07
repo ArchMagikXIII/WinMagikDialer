@@ -2080,8 +2080,6 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     var ep_live = true;
     defer if (ep_live) ep.deinit();
 
-    const registered_at_start = if (cfg.server.register) (ep.register() catch false) else true;
-
     const reader = try LineReader.start(allocator);
     defer reader.stop();
 
@@ -2102,11 +2100,12 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         }
     }
 
-    // A registration that was already refused at startup is the more urgent
-    // one, so its sentence goes last and stays on the notice line.
-    if (!registered_at_start) {
-        try ipcEventField(out, "register_failed", "message", ep.registerFailure());
-    }
+    // Registering waits on the server, and the wait used to come before `ready`:
+    // a server that never answered kept the panel blank for the whole 8 s
+    // timeout, with the messages and calls already in the store unreadable
+    // behind it. The attempt now runs on the first pass that finds nothing
+    // queued, so the panel paints and its opening commands are answered first.
+    var register_pending = cfg.server.register;
 
     // Only state changes are written, so the GUI repaints instead of polling.
     var last_state: []u8 = try allocator.dupe(u8, "");
@@ -2200,15 +2199,23 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try out.writeByte('\n');
         }
 
-        // EOF ends the loop only once the queue is empty: `ipc` registers
-        // before it starts reading, so `printf 'history\ntranscript last\n' |
-        // voipdialer ipc` puts both commands in the pipe and closes it long
-        // before the first one runs - checking `isClosed` at the top of the
-        // loop threw the rest away.
-        const line = reader.next(50) orelse {
+        const queued = reader.next(50);
+        if (queued == null) {
+            // EOF ends the loop only once the queue is empty: a piped script
+            // is already at EOF when the first command runs, and checking
+            // `isClosed` at the top of the loop threw the rest away.
             if (reader.isClosed()) break;
+            if (register_pending) {
+                register_pending = false;
+                // A refused registration is the more urgent thing the page can
+                // say, so its sentence is written as soon as the attempt ends.
+                if (!(ep.register() catch false)) {
+                    try ipcEventField(out, "register_failed", "message", ep.registerFailure());
+                }
+            }
             continue;
-        };
+        }
+        const line = queued.?;
         defer allocator.free(line);
 
         var words = std.mem.tokenizeAny(u8, line, " \t");

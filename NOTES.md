@@ -14,7 +14,7 @@ Last updated: 2026-12-07.
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
-bash tests/integration_test.sh  # 79 checks, fake UDP SIP server
+bash tests/integration_test.sh  # 82 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 57 checks, the browser panel's HTTP API
@@ -278,8 +278,8 @@ opens - the same rule the mic probe keeps - so nothing is read until a row is
 clicked, and clicking it again closes it.
 
 Writing the test for the panel path turned up a bug that had nothing to do
-with transcripts: `ipc` registers before it reads stdin (about 8 s against a
-silent server), so a piped script has already reached EOF when the loop starts.
+with transcripts: the reader thread drains stdin at once, so a piped script has
+already reached EOF by the time the first command runs.
 The loop checked `reader.isClosed()` at the top of every iteration and broke on
 it, throwing away every line still queued in the `LineReader`, so
 `printf 'history\ntranscript last\nquit\n' | voipdialer ipc` ran only what it
@@ -289,6 +289,32 @@ does when closed), so a piped burst runs all of it. The panel posts one command
 per request, which is why nothing noticed before; `strace -f -e trace=read` on
 the piped case is what showed the reader had queued the lines while the main
 loop had already walked away.
+
+### The panel no longer waits for a silent server
+
+`ipc` registered before it wrote a single line, and registration is a
+synchronous transaction with an 8 s timeout. Against a server that accepts the
+connection and never answers, `ready` - and the call list, the messages and
+every stored transcript behind it - appeared at 8.00 s, with the process taking
+the same 8.21 s to exit after a `quit` typed in the first second. The panel was
+simply a blank window for that long while the dialer had nothing to ask the
+server for.
+
+The registration attempt now runs on the first pass of the control loop that
+finds nothing queued on stdin, instead of before the loop starts. `ready` and
+the first `state` line are written as the channel opens, the panel's opening
+commands (`settings`, `history`, `threads`, `contacts`) are answered from the
+store without any server involved, and only then does the dialer block on the
+registration it was going to make anyway. Measured against the same silent
+server: `ready` at 0.00 s, a piped `status`/`history 3` answered at 0.00 s, and
+exit at 0.20 s; against the fake PBX, `"registered":true` still arrives at
+0.05 s, so nothing waits longer when the server does answer.
+
+One thing this trades away: a command typed in the first 50 ms now runs before
+registration lands, so a `call` piped as the very first line is placed
+unregistered. Every other path (`call`, `shell`, `daemon`, and `ipc` once the
+queue is empty) still registers first, and no frontend can reach a dial that
+fast - the panel's first sends are read-only.
 
 ### Verification
 
@@ -318,7 +344,11 @@ loop had already walked away.
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
 - `tests/panel_test.sh` 57/57, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 79/0. Three of the panel's new checks are the mic
+  `tests/integration_test.sh` 82/0. Three of the new checks hold the
+  registration change: a silent accept-only TCP server on 25860, `printf
+  'status\nquit\n' | timeout 4 voipdialer ipc` exiting 0 (it used to be killed
+  at the 4 s mark with no output at all), then that log carrying a `ready`
+  event and a `state` line. Three of the panel's new checks are the mic
   button in the served page, a `probe` posted through the API answering with a
   `probe` line, and that line carrying one of the four states plus a message.
   Four more cover the transcript pane: the `#calltext` element and its handler

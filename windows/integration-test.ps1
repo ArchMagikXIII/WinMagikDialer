@@ -103,7 +103,8 @@ function New-DialerConfig {
         [string]$ServerHost = '127.0.0.1',
         [string]$Proxy = '',
         [bool]$Register = $true,
-        [string]$TranscribeCmd = ''
+        [string]$TranscribeCmd = '',
+        [string]$Transport = ''
     )
 
     $data = $DataDir -replace '\\', '/'
@@ -123,6 +124,7 @@ function New-DialerConfig {
         'ring_timeout_secs = 10'
     )
     if ($Proxy) { $lines += "outbound_proxy = `"$Proxy`"" }
+    if ($Transport) { $lines += "transport = `"$Transport`"" }
     $lines += @(
         ''
         '[account]'
@@ -763,6 +765,33 @@ try {
         Check (Test-Log $badLog '"event":"register_failed"') 'a refused registration reaches the page'
         Check (Test-Log $badLog '"event":"register_failed","message":"the server kept asking for authentication') 'the event names the reason'
         Check (Test-Log $badLog 'check account.username and account.password') 'the reason says what to fix'
+
+        # Registration waits on the server, and that wait used to sit in front
+        # of the first line `ipc` wrote: a server that accepts the connection
+        # and never answers left the panel blank for the whole 8 s timeout.
+        # `ready`, the call state and the opening commands have to come out
+        # while the connection is still silent.
+        $silentPort = 25479
+        $listener = New-Object System.Net.Sockets.TcpListener(
+            [System.Net.IPAddress]::Loopback, $silentPort)
+        $listener.Start()
+        try {
+            $silentCfg = Join-Path $dir 'dialer-silent.toml'
+            New-DialerConfig -Path $silentCfg -Port $silentPort -LocalPort 25480 `
+                -DataDir (Join-Path $dir 'silent-data') -Transport 'tcp'
+            $silentLog = Join-Path $dir 'ipc-silent.log'
+            $silentRun = Invoke-Interactive -LogPath $silentLog `
+                -Arguments @('--config', $silentCfg, 'ipc') -CloseStdin -TimeoutSeconds 4 -Script @(
+                    @{ DelayMs = 0; Line = 'status' },
+                    @{ DelayMs = 0; Line = 'quit' }
+                )
+            Check (-not $silentRun.TimedOut) 'ipc exits without waiting for the silent server'
+            Check ($silentRun.ExitCode -eq 0) 'ipc exits 0 against a silent server'
+            Check (Test-Log $silentLog '"event":"ready"') 'the panel hears ready while the server is silent'
+            Check (Test-Log $silentLog '"type":"state"') 'and gets call state before the registration attempt'
+        } finally {
+            $listener.Stop()
+        }
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
