@@ -226,6 +226,37 @@ post "sms 1002 hello from the panel" > /dev/null
 await '"event":"message_sent"' 32; check "the queued message is acknowledged" "$?"
 grep -q "MESSAGE received: hello from the panel" "$tmp/server.log"; check "the PBX received the message" "$?"
 
+echo "== finding a conversation by what was written =="
+# The inbox filter runs in the dialer for the same reason as the calls one: the
+# page holds no messages. A conversation comes back only when one of its
+# messages holds every word, and it shows that message rather than its latest.
+grep -q 'id="threadfind"' "$tmp/page.html"; check "the messages tab has a find box" "$?"
+grep -q 'function threadsCommand' "$tmp/page.html"
+check "the page sends the words with the threads command" "$?"
+# The poll body is one JSON line, so count occurrences, not matching lines.
+thread_snaps() { poll | grep -o '"type":"threads"' | wc -l; }
+wait_threads() {
+    local before="$1" i=0
+    while [ "$i" -lt 24 ]; do
+        [ "$(thread_snaps)" -gt "$before" ] && return 0
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+before=$(thread_snaps)
+post "threads panel" > /dev/null
+wait_threads "$before"; check "the dialer answers a conversation search" "$?"
+poll | grep '"type":"threads"' | tail -1 | grep -q '"peer":"1002"'
+check "a word the thread holds keeps it in the list" "$?"
+poll | grep '"type":"threads"' | tail -1 | grep -q '"last":"hello from the panel"'
+check "the row shows the message that matched" "$?"
+before=$(thread_snaps)
+post "threads nosuchword" > /dev/null
+wait_threads "$before"; check "a search that matches nothing is answered" "$?"
+poll | grep '"type":"threads"' | tail -1 | grep -q '"items":\[\]'
+check "and it comes back as an empty list" "$?"
+
 echo "== settings round trip =="
 post "settings" > /dev/null
 await '"type":"settings"' 32; check "the settings snapshot includes the config" "$?"
@@ -290,6 +321,11 @@ post "history 20 1002" > /dev/null
 wait_history "$before"; check "the dialer answers a search" "$?"
 poll | grep '"type":"history"' | tail -1 | grep -q '"peer":"1002"'
 check "a word the call holds keeps it in the list" "$?"
+# There is no transcript behind these calls, so the row has no line to show -
+# the field is still there, which is what the page checks before drawing one.
+poll | grep '"type":"history"' | tail -1 | grep -q '"match":'
+check "a row carries the matching line, null without a transcript" "$?"
+grep -q 'match: ' "$tmp/page.html"; check "the page draws the matching line under a row" "$?"
 before=$(histories)
 post "history 20 nosuchword" > /dev/null
 wait_history "$before"; check "a search that matches nothing is answered" "$?"

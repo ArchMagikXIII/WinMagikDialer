@@ -220,6 +220,12 @@
     font-size: 9.5px; font-weight: 700; flex: none;
   }
 
+  /* A filtered call row puts the line that matched on its own line below. */
+  .list li.wrap { flex-wrap: wrap; }
+  .list li .hit {
+    flex-basis: 100%; color: var(--sub); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .bubbles { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
   .bubble {
     max-width: 82%; padding: 8px 11px;
@@ -376,6 +382,9 @@
     <section id="tab-msgs" class="hidden">
       <div id="msgs-index">
         <div class="row">
+          <input id="threadfind" class="grow" placeholder="find conversations - words that were written">
+        </div>
+        <div class="row">
           <button id="newmsg" class="grow">+ new message</button>
           <input id="newpeer" class="hidden grow" placeholder="number or contact name">
           <button id="newopen" class="hidden">open</button>
@@ -497,7 +506,7 @@ const S = {
   muted: false, held: false, recording: false, unread: 0,
   incoming: false, caller: "", notice: "", account: "", domain: "",
   tab: "dial", search: "", contacts: [], threads: [], history: [],
-  historyQuery: "",
+  historyQuery: "", threadQuery: "",
   callId: "", callText: "",
   openPeer: "", threadItems: [], composing: false, pending: [],
   settingsValues: {}, settingsLoaded: false, configPath: "",
@@ -553,9 +562,16 @@ function historyCommand() {
   return words.length > 0 ? "history 20 " + words : "history";
 }
 
+// Same for the inbox: the page does not hold the messages, so the words go to
+// the dialer and only the conversations with a matching message come back.
+function threadsCommand() {
+  const words = S.threadQuery.trim();
+  return words.length > 0 ? "threads " + words : "threads";
+}
+
 function refresh() {
   send("contacts");
-  send("threads");
+  send(threadsCommand());
   send(historyCommand());
 }
 
@@ -639,6 +655,10 @@ function renderContacts() {
 }
 
 function renderThreads() {
+  if (S.threads.length === 0 && S.threadQuery.trim().length > 0) {
+    setHTML("#threadlist", '<li class="muted">no conversations match</li>');
+    return;
+  }
   setHTML("#threadlist", S.threads.map((t) =>
     '<li data-peer="' + esc(t.peer) + '">' +
       '<span class="name">' + esc(t.peer) + "</span>" +
@@ -683,8 +703,12 @@ function renderCalls() {
     renderCallText();
     return;
   }
-  setHTML("#calllist", S.history.map((c) =>
-    '<li data-peer="' + esc(c.peer) + '">' +
+  setHTML("#calllist", S.history.map((c) => {
+    // Why a filtered row is here: the line the dialer found the words on. It is
+    // under the row rather than in a tail, because it is the longest part.
+    const hit = c.match && String(c.match).length > 0
+      ? '<span class="hit">match: ' + esc(c.match) + "</span>" : "";
+    return '<li data-peer="' + esc(c.peer) + '"' + (hit ? ' class="wrap"' : "") + ">" +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
       (c.talk ? '<span class="tail" title="who spoke for how long">' + esc(c.talk) + "</span>" : "") +
       (c.summary ? '<span class="tail">' + esc(String(c.summary).slice(0, 40)) + "</span>" : "") +
@@ -693,7 +717,9 @@ function renderCalls() {
       '<span class="tail">' + esc(fmtTime(c.at)) + "</span>" +
       '<button class="ghost tail" data-read="' + esc(c.id || "") + '" ' +
         'title="show the transcript stored for this call">text</button>' +
-    "</li>").join(""));
+      hit +
+    "</li>";
+  }).join(""));
   renderCallText();
 }
 
@@ -1024,7 +1050,7 @@ function switchTab(tab) {
   }
   if (tab === "setup") send("settings");
   else if (tab !== "dial") refresh();
-  if (tab === "msgs" && S.openPeer.length === 0) send("threads");
+  if (tab === "msgs" && S.openPeer.length === 0) send(threadsCommand());
   render();
 }
 
@@ -1111,6 +1137,18 @@ function wire() {
     const row = event.target.closest("li[data-peer]");
     if (row) openThread(row.dataset.peer);
   });
+  // One command per pause in typing, as in the calls tab.
+  let threadTimer = 0;
+  $("#threadfind").addEventListener("input", (event) => {
+    S.threadQuery = event.target.value;
+    clearTimeout(threadTimer);
+    threadTimer = setTimeout(() => send(threadsCommand()), 180);
+  });
+  $("#threadfind").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    clearTimeout(threadTimer);
+    send(threadsCommand());
+  });
   $("#newmsg").addEventListener("click", () => {
     S.composing = !S.composing;
     $("#newpeer").classList.toggle("hidden", !S.composing);
@@ -1137,7 +1175,7 @@ function wire() {
     S.pending = [];
     S.summaryText = "";
     dropRendered("#bubbles");
-    send("threads");
+    send(threadsCommand());
     render();
   });
   $("#threadcall").addEventListener("click", () => {

@@ -78,6 +78,9 @@ ShellRoot {
   // only it holds the stored transcripts: a word that was said can be found,
   // not just a number or a summary.
   property string callFind: ""
+  // Same for the inbox: the messages live in the store, not in the panel, so
+  // the words go to the dialer with the `threads` command.
+  property string threadFind: ""
   property string openPeer: ""
   property var threadItems: []
   property string draft: ""
@@ -253,9 +256,18 @@ ShellRoot {
     send(historyCommand())
   }
 
+  function threadsCommand() {
+    const words = threadFind.trim()
+    return words.length > 0 ? "threads " + words : "threads"
+  }
+
+  function refreshThreads() {
+    send(threadsCommand())
+  }
+
   function refresh() {
     send("contacts")
-    send("threads")
+    send(threadsCommand())
     send(historyCommand())
   }
 
@@ -1307,12 +1319,65 @@ ShellRoot {
               anchors.fill: parent
               visible: !root.incoming && root.tab === "messages"
 
+              // Inbox search. Only the dialer has the messages, so the words
+              // are sent with the `threads` command and only conversations
+              // with a matching message come back, showing that message.
+              Rectangle {
+                id: threadFindBar
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 34
+                visible: root.openPeer.length === 0
+                radius: 11
+                color: root.inset
+                border.width: 1
+                border.color: threadFindInput.activeFocus ? root.accent : "#2a2a3e"
+
+                TextInput {
+                  id: threadFindInput
+                  anchors.fill: parent
+                  anchors.leftMargin: 10
+                  anchors.rightMargin: 10
+                  verticalAlignment: TextInput.AlignVCenter
+                  color: root.text
+                  font.pixelSize: 12
+                  onTextChanged: {
+                    root.threadFind = text
+                    threadFindTimer.restart()
+                  }
+                  onAccepted: {
+                    threadFindTimer.stop()
+                    root.refreshThreads()
+                  }
+                }
+
+                Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: 10
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: root.threadFind.length === 0
+                  text: "find conversations"
+                  color: root.subtext
+                  font.pixelSize: 12
+                }
+              }
+
+              // Typing asks the dialer once per pause, not once per key.
+              Timer {
+                id: threadFindTimer
+                interval: 200
+                repeat: false
+                onTriggered: root.refreshThreads()
+              }
+
               // New conversation. Collapsed it is one wide "+ new message"
               // button; open it asks for a number or contact name and opens
               // (or starts) that thread.
               RowLayout {
                 id: composeRow
-                anchors.top: parent.top
+                anchors.top: threadFindBar.bottom
+                anchors.topMargin: 6
                 anchors.left: parent.left
                 anchors.right: parent.right
                 height: 34
@@ -1450,7 +1515,7 @@ ShellRoot {
               Text {
                 anchors.centerIn: parent
                 visible: root.openPeer.length === 0 && root.threads.length === 0
-                text: "no conversations yet"
+                text: root.threadFind.trim().length > 0 ? "no conversations match" : "no conversations yet"
                 color: root.subtext
                 font.pixelSize: 11
               }
@@ -1755,6 +1820,7 @@ ShellRoot {
                   // however tall the wrapped text is.
                   height: 46 + (modelData.summary.length > 0 ? 16 : 0)
                     + ((modelData.talk || "").length > 0 ? 14 : 0)
+                    + (String(modelData.match || "").length > 0 ? 14 : 0)
                     + (callTranscript.visible ? callTranscript.implicitHeight + 6 : 0)
                   radius: 10
                   color: root.surface
@@ -1817,6 +1883,18 @@ ShellRoot {
                       Layout.fillWidth: true
                       visible: (modelData.talk || "").length > 0
                       text: "talk " + (modelData.talk || "")
+                      color: root.subtext
+                      font.pixelSize: 10
+                      font.family: "monospace"
+                      elide: Text.ElideRight
+                    }
+
+                    // Why the row is in a filtered list: the line of the
+                    // summary or the stored transcript that held the words.
+                    Text {
+                      Layout.fillWidth: true
+                      visible: String(modelData.match || "").length > 0
+                      text: "match: " + (modelData.match || "")
                       color: root.subtext
                       font.pixelSize: 10
                       font.family: "monospace"

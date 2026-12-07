@@ -57,15 +57,16 @@ $ voipdialer calls
   (`a=crypto`, AES_CM_128_HMAC_SHA1_80) with replay protection, in both
   directions, for outbound and inbound calls.
 - **Text messages** — SIP MESSAGE send/receive, stored locally, per-peer
-  threads labelled with contact names, unread counts, optional AI summary of a
-  conversation.
+  threads labelled with contact names, unread counts, a search over what was
+  written, and an optional AI summary of a conversation.
 - **AI call summaries** — each recorded call is transcribed
   (`/audio/transcriptions`, or a local command such as `whisper-cli` with
   `ai.transcribe_cmd`) and summarised (`/chat/completions`) as soon as it ends.
   Works with OpenAI or any compatible endpoint (self-hosted gateways included).
 - **Panel GUI** — `voipdialer gui` (or the "VoIP Dialer" launcher) opens a
   Quickshell panel with a dial pad, contacts search and one-click sync,
-  text-message threads with queued sending and an AI thread summary, call
+  text-message threads with queued sending, a search over what was written
+  and an AI thread summary, call
   history that opens each call's stored transcript and can be searched by
   number, summary or a word that was said, plus
   mute/hold/recording/DTMF, a transfer field, `swap` while a
@@ -215,13 +216,16 @@ wherever you like on the screen; the position is remembered for next time
 - **Msgs** — conversations with unread counts and the last line, one thread at
   a time with bubbles and a composer, plus a `call` shortcut and `ai` for a
   summary of the thread (produced off the UI thread). `+ new message` opens a
-  composer for a number or contact name that has no conversation yet. Sent
-  messages appear as a faded bubble until the server accepts them, and the
-  composer stays usable while that is in flight. Opening a thread marks only
-  that conversation read.
+  composer for a number or contact name that has no conversation yet. The
+  find box above the list searches the message text - the dialer filters it,
+  since the messages live in its store - and each row then shows the message
+  that matched. Sent messages appear as a faded bubble until the server
+  accepts them, and the composer stays usable while that is in flight.
+  Opening a thread marks only that conversation read.
 - **Calls** — recent calls with direction, duration, status, the AI summary
   when one exists and, under it, `talk Me 12s, Peer 9s` from the stored
-  transcript, refreshed when a call ends.
+  transcript, refreshed when a call ends. A filtered row also shows
+  `match: …`, the line the words were found on.
 - **Setup** — the whole working configuration: SIP server, account, audio
   (codec, devices, recording, SRTP), video, AI summaries, dialling rules,
   phone-book URL and data directory. The audio device rows list what the sound
@@ -277,7 +281,7 @@ config its dialer uses; otherwise the normal lookup applies. The panel keeps one
 
 On that channel, stdin takes one command per line — `call <target>`, `answer`,
 `decline`, `hangup`, `mute`, `hold`, `swap`, `transfer <target>`, `record`,
-`dtmf <digits>`, `register`, `contacts [query]`, `threads`, `thread <peer>`,
+`dtmf <digits>`, `register`, `contacts [query]`, `threads [words]`, `thread <peer>`,
 `sms <peer> <text>`, `history [n] [words]`, `transcript <id|last>`, `probe`, `sync`,
 `summary <peer>`, `settings`, `save-settings <json>`, `status`, `quit` — and
 stdout carries
@@ -285,9 +289,10 @@ stdout carries
 `recording`, `waiting` and the peer of the call on hold in `parked`), the
 `settings` reply (the editable configuration, its path and
 the detected audio devices), `settings_applied` with the new account/domain
-after a save, the `contacts`/`threads`/`thread`/`history` snapshots (a call
-carries its `id`, its `talk` line - or `null` before it has a transcript - and
-its summary), the `transcript` reply the Calls tab gets for one of those ids
+after a save, the `contacts`/`threads`/`thread`/`history` snapshots (a thread
+row is counted and labelled by the newest message holding the query words; a
+call carries its `id`, its `talk` line - or `null` before it has a transcript -
+and its summary), the `transcript` reply the Calls tab gets for one of those ids
 (`text` is the stored transcript, or `null` when the call has none), the
 `probe` reply from the Setup tab's mic test (`ok`, `silent`, `none` or
 `failed`, and the message the tab shows), one `sms` acknowledgement per queued
@@ -387,7 +392,7 @@ signalling.
 | `contacts [list]` | Show the cached phone book |
 | `contacts sync` | Download the phone book from `contacts.url` and cache it |
 | `contacts find <name>` | Search names and numbers |
-| `inbox [peer] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; AI summary optional |
+| `inbox [peer] [--find words] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; `--find` prints the messages holding every word; AI summary optional |
 | `calls [--limit N] [words]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript; the words keep only the calls they appear in (number, status, summary or transcript) |
 | `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
@@ -470,8 +475,9 @@ in the call record. `voipdialer transcript <id|last>` prints the whole stored
 text, and the Calls tab of both panels does the same: the id in the listing is
 what it asks for. Neither runs a model, so a transcript can be read on a
 machine with no transcriber installed. `voipdialer calls <words>` searches that
-stored text along with the number and the summary, and the Calls tab's find box
-asks the dialer the same question.
+stored text along with the number and the summary, and prints `match: <line>`
+under a row so the reason it is in the list is visible; the Calls tab's find box
+asks the dialer the same question and shows the same line.
 
 The blocks are per side, not per turn: each side is transcribed in one piece,
 so turns within a side are not separated. The side that clearly spoke first is
@@ -600,9 +606,9 @@ confirm the signalling and RTP path.
 
 ```bash
 zig build test                 # 129 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 88 end-to-end checks against a fake UDP SIP server
+bash tests/integration_test.sh # 97 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 63 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 72 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows

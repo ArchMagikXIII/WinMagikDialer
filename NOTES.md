@@ -14,10 +14,10 @@ Last updated: 2026-12-07.
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
-bash tests/integration_test.sh  # 88 checks, fake UDP SIP server
+bash tests/integration_test.sh  # 97 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 63 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 72 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -336,6 +336,39 @@ in both, so a query costs one round trip and no page ever holds a transcript it
 was not asked to show. The rows are unchanged otherwise - the stored text still
 only leaves the store when a row is clicked.
 
+A filtered list said which calls matched but not why, and a number with a
+summary line says nothing about a word that was said. Each matching row now
+carries `match:` - the line of the summary or the stored transcript holding
+the most of the query's words, first line wins a tie - so `calls recorded`
+shows `match: a recorded call` under the call. The line is a slice of the
+stored text: no copy, no new field in `calls.jsonl`. The terminal listing
+leaves it out when it is the summary line already printed above, and an
+unfiltered list carries no excerpt at all. `history` sends it as `match`
+(string, or `null` when no single line holds a word: a query can still match
+the peer or two separate lines), and both panels draw it under the row in
+the transcript's monospace, elided rather than wrapped.
+
+### Finding a conversation by what was said
+
+The inbox listing showed one line per conversation - the newest - so a word
+written three messages ago was not findable without opening every thread.
+`voipdialer inbox --find <words>` prints every message holding all of them,
+newest first, with the peer label and direction, above
+`N of M messages match 'words'`; no match says so and exits 0, like the call
+search. The words are not required to be adjacent, and the search reads the
+body only: the peer is already the row's name, and matching it too would list
+a thread with a count that no visible line explains. It does not mark anything
+read, so a search is not the same as opening the conversation.
+
+The panel needs the same search, and it holds no messages, so the words travel
+with the snapshot it already asks for: `threads <words>` filters the rows in
+`store.threadSummaries`, whose backward pass now skips non-matching messages.
+The counts and `last` come from the matches, so a row shows the message that
+was found rather than the thread's most recent words, and the order is by the
+newest match. Both panels put a find box above the conversation list (180 ms
+of quiet in the browser panel, a 200 ms `Timer` in Quickshell) and send the
+same words on Enter.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
@@ -363,8 +396,24 @@ only leaves the store when a row is clicked.
   `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
-- `tests/panel_test.sh` 63/63, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 88/0. Three of the new checks hold the
+- `tests/panel_test.sh` 72/72, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 97/0. Two more cover the matching line:
+  `calls recorded` prints `match: a recorded call` under the call, and the
+  filtered `history` row carries `"match":"a recorded call"`; the panel suite
+  checks that a search answer carries a `match` field (null here, since those
+  calls were not recorded) and that the page draws it. Seven of the new checks
+  hold the inbox
+  search: `inbox --find server` prints `1 of 3 messages match 'server'` with
+  only that message under it, `--find nosuchword` says
+  `No messages match 'nosuchword' (3 stored)` and exits 0, and one piped `ipc`
+  shows `threads server` keeping the conversation with `"count":1` and
+  `"last":"hello from server"` while `threads nosuchword` answers
+  `"items":[]`. In the panel suite, the served page carries `#threadfind` and
+  `threadsCommand`, and `threads panel` comes back with the conversation and
+  `"last":"hello from the panel"` while `threads nosuchword` comes back empty.
+  The store test now checks the filtered summary and `searchMessages` (one
+  peer, all words, not adjacent, unread left alone). Three of the new checks
+  hold the
   registration change: a silent accept-only TCP server on 25860, `printf
   'status\nquit\n' | timeout 4 voipdialer ipc` exiting 0 (it used to be killed
   at the 4 s mark with no output at all), then that log carrying a `ready`

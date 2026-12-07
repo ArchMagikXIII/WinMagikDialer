@@ -45,7 +45,9 @@ pub const MessageRecord = struct {
 /// One row per conversation, for listings that only need the counts and the
 /// last line. `peers()` followed by `messagesWith()` per peer walked the whole
 /// message list once per conversation and copied every body to show one; this
-/// counts in a single backward pass and copies only the last body.
+/// counts in a single backward pass and copies only the last body. A query
+/// matches against the body and narrows the counts and the line shown, so a
+/// filtered list says what was found rather than the thread's latest words.
 pub const ThreadSummary = struct {
     peer: []u8,
     count: usize,
@@ -256,8 +258,10 @@ pub const Store = struct {
 
     /// Conversations, newest first. The newest message of each peer decides the
     /// position, and the summary carries the counts and that message's text, so
-    /// a listing does not need to copy every body.
-    pub fn threadSummaries(self: *Store, allocator: std.mem.Allocator) ![]ThreadSummary {
+    /// a listing does not need to copy every body. With a query, only messages
+    /// holding every word count, and the newest match decides both the position
+    /// and the line a listing prints.
+    pub fn threadSummaries(self: *Store, allocator: std.mem.Allocator, query: []const []const u8) ![]ThreadSummary {
         self.mutex.lock();
         defer self.mutex.unlock();
 
@@ -273,6 +277,7 @@ pub const Store = struct {
         while (i > 0) {
             i -= 1;
             const rec = self.messages.items[i];
+            if (query.len > 0 and !messageMatches(rec, query)) continue;
             const unread = rec.direction.len > 0 and rec.direction[0] == 'i' and !rec.read;
             if (index.get(rec.peer)) |at| {
                 const summary = &list.items[at];
@@ -342,18 +347,46 @@ pub const Store = struct {
             out.deinit();
         }
         for (self.messages.items) |rec| {
-            if (peerMatches(rec.peer, peer)) {
-                try out.append(.{
-                    .id = try self.allocator.dupe(u8, rec.id),
-                    .direction = try self.allocator.dupe(u8, rec.direction),
-                    .peer = try self.allocator.dupe(u8, rec.peer),
-                    .body = try self.allocator.dupe(u8, rec.body),
-                    .ts_ms = rec.ts_ms,
-                    .read = rec.read,
-                });
-            }
+            if (peerMatches(rec.peer, peer)) try out.append(try copyMessage(self.allocator, rec));
         }
         return out.toOwnedSlice();
+    }
+
+    /// Every message whose text holds all the words, newest first; `peer`
+    /// narrows the search to one conversation. The search looks at what was
+    /// written, which is the part of an inbox a peer list cannot show, and it
+    /// reads only: a match does not mark the conversation read.
+    pub fn searchMessages(
+        self: *Store,
+        allocator: std.mem.Allocator,
+        peer: ?[]const u8,
+        words: []const []const u8,
+    ) ![]MessageRecord {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        var out = std.ArrayList(MessageRecord).init(allocator);
+        errdefer {
+            for (out.items) |*r| r.deinit(allocator);
+            out.deinit();
+        }
+        var i = self.messages.items.len;
+        while (i > 0) {
+            i -= 1;
+            const rec = self.messages.items[i];
+            if (peer) |p| {
+                if (!peerMatches(rec.peer, p)) continue;
+            }
+            if (!messageMatches(rec, words)) continue;
+            try out.append(try copyMessage(allocator, rec));
+        }
+        return out.toOwnedSlice();
+    }
+
+    pub fn messageCount(self: *Store) usize {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.messages.items.len;
     }
 
     fn writeCallsLocked(self: *Store) !void {
@@ -397,6 +430,34 @@ pub const Store = struct {
         try file.writeAll("\n");
     }
 };
+
+/// A copy the caller owns, as `messagesWith` and `searchMessages` hand out.
+fn copyMessage(allocator: std.mem.Allocator, rec: MessageRecord) !MessageRecord {
+    const id = try allocator.dupe(u8, rec.id);
+    errdefer allocator.free(id);
+    const direction = try allocator.dupe(u8, rec.direction);
+    errdefer allocator.free(direction);
+    const peer = try allocator.dupe(u8, rec.peer);
+    errdefer allocator.free(peer);
+    const body = try allocator.dupe(u8, rec.body);
+    return .{
+        .id = id,
+        .direction = direction,
+        .peer = peer,
+        .body = body,
+        .ts_ms = rec.ts_ms,
+        .read = rec.read,
+    };
+}
+
+/// Every word has to appear in the message text, case aside. Words are not
+/// required to be adjacent: `inbox --find invoice friday` reads naturally.
+fn messageMatches(rec: MessageRecord, words: []const []const u8) bool {
+    for (words) |word| {
+        if (std.ascii.indexOfIgnoreCase(rec.body, word) == null) return false;
+    }
+    return true;
+}
 
 fn peerMatches(stored: []const u8, wanted: []const u8) bool {
     if (std.mem.eql(u8, stored, wanted)) return true;
@@ -577,7 +638,7 @@ test "thread summaries are one row per peer, newest first" {
         });
     }
 
-    const threads = try store.threadSummaries(allocator);
+    const threads = try store.threadSummaries(allocator, &.{});
     defer {
         for (threads) |*t| t.deinit(allocator);
         allocator.free(threads);
@@ -596,6 +657,42 @@ test "thread summaries are one row per peer, newest first" {
     try std.testing.expectEqual(@as(usize, 1), threads[1].count);
     try std.testing.expectEqual(@as(usize, 1), threads[1].unread);
     try std.testing.expectEqualStrings("other", threads[1].last_body);
+
+    // A word only one message holds leaves one thread, counted by matches and
+    // showing the line that matched rather than the thread's latest.
+    const found = try store.threadSummaries(allocator, &[_][]const u8{"FIRST"});
+    defer {
+        for (found) |*t| t.deinit(allocator);
+        allocator.free(found);
+    }
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("1001", found[0].peer);
+    try std.testing.expectEqual(@as(usize, 1), found[0].count);
+    try std.testing.expectEqualStrings("first", found[0].last_body);
+
+    // The message search reads every conversation, newest first, and every word
+    // has to be there - not next to each other, just somewhere in the text.
+    const all = try store.searchMessages(allocator, null, &[_][]const u8{"LATE"});
+    defer {
+        for (all) |*m| m.deinit(allocator);
+        allocator.free(all);
+    }
+    try std.testing.expectEqual(@as(usize, 1), all.len);
+    try std.testing.expectEqualStrings("latest", all[0].body);
+
+    const none = try store.searchMessages(allocator, null, &[_][]const u8{ "latest", "first" });
+    defer allocator.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+
+    const one_peer = try store.searchMessages(allocator, "1002", &[_][]const u8{"other"});
+    defer {
+        for (one_peer) |*m| m.deinit(allocator);
+        allocator.free(one_peer);
+    }
+    try std.testing.expectEqual(@as(usize, 1), one_peer.len);
+    try std.testing.expectEqualStrings("1002", one_peer[0].peer);
+    // Searching is not reading: the unread message stays unread.
+    try std.testing.expectEqual(@as(usize, 1), store.unreadCount());
 }
 
 test "markRead clears only one conversation" {
