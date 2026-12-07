@@ -142,6 +142,29 @@ else
     check "the daemon adds no fatal line" 0
 fi
 
+# `register`, `call`, `sms`, `shell` and `ipc` bind the same socket through the
+# same helper; `register` is the one that finishes without a stdin or a called
+# number, so it stands in for the rest.
+timeout 30 "$bin" --config "$tmp/dialer.toml" register > "$tmp/busy-register.log" 2>&1
+register_code=$?
+[ "$register_code" -eq 1 ]; check "register on a taken port exits 1 (got $register_code)" "$?"
+if grep -q "fatal:" "$tmp/busy-register.log"; then
+    check "register adds no fatal line" 1
+else
+    check "register adds no fatal line" 0
+fi
+
+# One sentence, three printers: both frontends explain the port before they
+# spawn anything, and the daemon gets it from the bind that really failed. They
+# share `util.errPortInUse`, and this is what keeps them sharing it. Only the
+# message is compared - each line starts with its own `HH:MM:SS ERR` - and an
+# empty extraction stays unequal, so a renamed message fails this.
+panel_line=$(grep -m1 -o "SIP port 25091.*" "$tmp/busy.log")
+gui_line=$(grep -m1 -o "SIP port 25091.*" "$tmp/busy-gui.log")
+daemon_line=$(grep -m1 -o "SIP port 25091.*" "$tmp/busy-daemon.log")
+[ -n "$panel_line" ] && [ "$panel_line" = "$gui_line" ] && [ "$panel_line" = "$daemon_line" ]
+check "the frontends and the daemon print one identical sentence" "$?"
+
 poll() { curl -fsS --max-time 3 "${base}api/poll?since=0" 2>/dev/null; }
 post() { curl -fsS --max-time 5 -X POST --data-binary "$1" "${base}api/command" 2>/dev/null; }
 await() {

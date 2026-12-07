@@ -17,7 +17,7 @@ zig test src/main.zig -lc       # same tests, prints "All 108 tests passed"
 bash tests/integration_test.sh  # 61 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 44 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 47 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -41,7 +41,70 @@ when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: the bind names a busy port for the daemon, and the AUR gets its `.SRCINFO` (complete)
+## Latest increment: every command exits cleanly on a busy port (complete)
+
+The last record closed the busy-port gap for `daemon` and left one behind it:
+`register`, `call`, `sms`, `shell` and `ipc` bind the same socket, so they got
+the new sentence and then `main`'s `fatal: AddressInUse` printed underneath it.
+No version change - this sits under `Unreleased`, and `0.1.1` stays the
+released tag.
+
+### One helper, six commands
+
+`Endpoint.init` is the only thing that binds, and every command called it with
+`try`, which let `error.AddressInUse` reach `main`'s generic `fatal:` line.
+
+- `cli.initEndpoint(allocator, cfg, store) !?*Endpoint` wraps the call and
+  returns `null` for `error.AddressInUse` alone, forwarding every other error
+  unchanged. A command that gets `null` returns 1, so the bind's explanation is
+  the whole output. `cmdDaemon`'s one-off `switch` moved into the helper with
+  it, which is why the six commands now share one line instead of two shapes of
+  copy-paste.
+- `cmdRegister`, `cmdCall`, `cmdSms`, `cmdShell` and `cmdIpc` use it. Observed
+  with 25093 held, each of `register`, `shell` and `ipc` printed the sentence
+  once and exited 1, with no `fatal:` line.
+- Two paths deliberately keep their own reporting: `cmdDoctor` says
+  `cannot start endpoint: AddressInUse` inside its report format, and `ipc`'s
+  rebuild after saving settings reports the failure to the panel as an event,
+  because the panel is the only thing listening there.
+
+### The suite says the sentence is one sentence
+
+The busy-port checks tested each printer on its own, which would not notice two
+copies of the text drifting apart. `util.errPortInUse` is the single copy, and
+`tests/panel_test.sh` now proves the printers agree:
+
+- three new checks (47): `register` on the panel's port exits 1 and adds no
+  `fatal:` line, and the whole line printed by `panel`, `gui` and `daemon` is
+  compared for equality once all three have run against the same port and the
+  same config file. The comparison is guarded against three empty strings, so
+  grepping the wrong log fails it rather than passing it.
+- `register` stands in for `call`, `sms`, `shell` and `ipc`: it is the only one
+  of the five that finishes with no stdin and no number to call, and they all
+  bind through `initEndpoint`.
+
+### Verification (2026-12-06)
+
+- `zig build`, `zig build check-windows` and `zig fmt --check build.zig src/`
+  clean. The changed commands compile for Windows; they were not run there.
+- `zig build test`: 108/108. No unit test covers the message and `initEndpoint`
+  needs a real socket, so the panel suite is where this is checked.
+- `tests/panel_test.sh`: 47/47, run twice in full; the busy-port section is
+  green for `panel`, `gui`, `daemon` and `register`.
+- `tests/integration_test.sh`: 61/0 and `tests/tcp_test.sh`: 49/0, because
+  `cli.zig` changed how five commands start up.
+- CI run `47701174244` on `9d83ad3` is green on all thirteen steps - format,
+  ReleaseSafe build, unit tests, the Windows check, and the integration,
+  transport, panel and stress suites.
+
+### Known gaps
+
+- `packaging/PKGBUILD` and `packaging/.SRCINFO` are at `pkgver=0.1.1` and the
+  package is not in the AUR; publishing needs the maintainer's account and key.
+- `tests/gui_smoke.sh` needs a Wayland session and could not run on this
+  machine, so the QML panel's own busy-port path was not watched again here.
+
+## Previous increment: the bind names a busy port for the daemon, and the AUR gets its `.SRCINFO` (complete)
 
 The two gaps the last record left: only the two frontends explained a busy
 `server.local_port`, so `daemon`, `register` and the interactive commands still

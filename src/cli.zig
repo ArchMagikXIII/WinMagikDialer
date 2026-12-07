@@ -876,23 +876,20 @@ fn readFully(file: std.fs.File, buf: []u8) !void {
     }
 }
 
-// --- endpoint ---------------------------------------------------------------
+// --- register ---------------------------------------------------------------
 
-/// Start an endpoint for a command. `Endpoint.init` has already printed the
-/// sentence naming a taken `server.local_port` (`util.errPortInUse`), so every
-/// command turns that one error into exit 1; letting it reach `main` would end
-/// on `fatal: AddressInUse`, which says the same thing less usefully.
-fn openEndpoint(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !?*Endpoint {
+/// Bind the SIP socket, or return null once the bind itself has explained a
+/// taken `server.local_port`. Letting `error.AddressInUse` reach `main` adds a
+/// generic "fatal: AddressInUse" right under that explanation and buries it.
+fn initEndpoint(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !?*Endpoint {
     return Endpoint.init(allocator, cfg, store) catch |e| switch (e) {
         error.AddressInUse => null,
         else => return e,
     };
 }
 
-// --- register ---------------------------------------------------------------
-
 fn cmdRegister(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
-    const ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
     if (!cfg.server.register) {
         util.warn("server.register is false; sending one registration anyway", .{});
@@ -961,7 +958,7 @@ fn cmdDaemon(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         }
     }
 
-    const ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
 
     if (cfg.server.register) {
@@ -1057,7 +1054,7 @@ fn cmdDaemon(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 // --- calls ------------------------------------------------------------------
 
 fn cmdCall(allocator: std.mem.Allocator, cfg: *Config, store: *Store, target: []const u8, video: bool) !u8 {
-    const ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
 
     if (cfg.server.register) _ = ep.register() catch false;
@@ -1112,7 +1109,7 @@ fn cmdSms(allocator: std.mem.Allocator, cfg: *Config, store: *Store, target: []c
         return 2;
     }
 
-    const ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
     if (cfg.server.register) _ = ep.register() catch false;
 
@@ -1461,7 +1458,7 @@ fn looksLikeDialTarget(target: []const u8) bool {
 // --- shell ------------------------------------------------------------------
 
 fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
-    const ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
 
     if (cfg.server.register) _ = ep.register() catch false;
@@ -1786,7 +1783,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     var edit_arena = std.heap.ArenaAllocator.init(allocator);
     defer edit_arena.deinit();
 
-    var ep = (try openEndpoint(allocator, cfg, store)) orelse return 1;
+    var ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     // Saving settings rebuilds the endpoint in place, so the deferred cleanup
     // has to know whether `ep` currently points at a live one.
     var ep_live = true;

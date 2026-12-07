@@ -329,7 +329,11 @@ maps onto four fields:
 | Password / secret         | `account.password`                       |
 
 If the provider requires you to be reachable on a known port (common for
-inbound calls through NAT), set `server.local_port` and forward it.
+inbound calls through NAT), set `server.local_port` and forward it. If another
+program already holds that port, every command that binds it prints `SIP port
+<port> is already in use - another voipdialer is probably running; stop it, or
+set server.local_port = 0 in <config>` and exits 1; the default
+`server.local_port = 0` lets the OS pick a free port instead.
 
 If signalling goes through an SBC or outbound proxy, set
 `server.outbound_proxy = "proxy.example.com:5060"`. Every request — REGISTER,
@@ -486,7 +490,7 @@ confirm the signalling and RTP path.
 zig build test                 # 108 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 61 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 44 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 47 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
@@ -540,10 +544,11 @@ The panel suite (`tests/panel_test.sh`) needs no desktop: it starts the fake PBX
 and `voipdialer panel`, then drives the loopback HTTP API the page uses — the
 served HTML, the poll stream, and the commands behind the buttons (call, mute,
 hangup, transfer, sms, settings save) — checks that `gui` falls back to the
-panel when `qs` is missing, that a second panel, and a `gui`, on a pinned port
-each say which port is busy instead of opening an empty tab or a panel whose
-dialer died, and that SIGTERM takes the dialer child with it. The page's JavaScript itself needs a browser and is not
-covered there.
+panel when `qs` is missing, that a second panel, a `gui`, the `daemon` and
+`register` on a pinned port each say which port is busy and exit 1 instead of
+opening an empty tab or a panel whose dialer died, that the frontends and the
+daemon print the identical sentence, and that SIGTERM takes the dialer child
+with it. The page's JavaScript itself needs a browser and is not covered there.
 
 The stress suite (`tests/stress_test.sh`) is about the allocator every thread
 allocates through: four processes, each with its own fake PBX and SIP port,
