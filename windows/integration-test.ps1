@@ -833,17 +833,18 @@ try {
         New-DialerConfig -Path $cfg -Port 25568 -LocalPort 25578 -DataDir (Join-Path $dir 'data') -Register $false
         $server = Start-FakeServer -Port 25568 -LogPath (Join-Path $dir 'server.log')
 
-        # A PulseAudio device name has no effect on Windows, so the config
-        # carries one: `doctor` is where a user finds out why it does nothing.
+        # WASAPI devices are picked by the friendly name Windows shows, so the
+        # config carries one that cannot exist: `doctor` is where a user finds
+        # out that a name matches nothing, while the call still works.
         $raw = Get-Content -LiteralPath $cfg -Raw
         ($raw -replace '\[audio\]', "[audio]`ncapture_device = `"alsa_input.fake`"") |
             Set-Content -LiteralPath $cfg -NoNewline
 
         # The panel's `test mic` button sends `probe`, and `doctor --capture`
         # runs the same measurement. Windows has no parec, so both have to come
-        # back from WASAPI. Whether a microphone exists, and whether anyone is
-        # talking into it, decides the state - the checks are about the shape
-        # of the answer, and that it never asks for parec.
+        # back from WASAPI, and the Windows device list has to reject a name it
+        # does not know. Whether anyone is talking decides the state - the
+        # checks are about the shape of the answer, not its verdict.
         $probeLog = Join-Path $dir 'probe.log'
         $run = Invoke-Interactive -LogPath $probeLog -Arguments @('--config', $cfg, 'ipc') -Script @(
             @{ DelayMs = 1500; Line = 'probe' },
@@ -864,7 +865,68 @@ try {
         Check (Test-Log $doctorLog 'capture probe: ') 'doctor --capture records a second from the microphone'
         Check (-not (Test-Log $doctorLog 'needs `parec`')) 'doctor --capture does not ask for parec on Windows'
         Check (-not (Test-Log $doctorLog 'cannot start parec')) 'doctor --capture does not start parec on Windows'
-        Check (Test-Log $doctorLog 'audio.capture_device/playback_device are ignored on Windows') 'doctor says the configured device is not used on Windows'
+        Check (Test-Log $doctorLog "capture device 'alsa_input.fake' is not one of the Windows microphones") 'doctor rejects a device name Windows does not list'
+        Check (Test-Log $doctorLog 'Windows lists ') 'doctor lists the names that would work'
+
+        # The button itself goes through the page: `send("probe")` POSTs to
+        # api/command, and the answer arrives in the poll stream. Drive exactly
+        # that against a real panel, since the app window hides the log.
+        $savedNoBrowser = $env:VOIPDIALER_NO_BROWSER
+        $outLog = Join-Path $dir 'panel.out'
+        $errLog = Join-Path $dir 'panel.err'
+        $panel = $null
+        try {
+            $env:VOIPDIALER_NO_BROWSER = '1'
+            $panel = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'panel') `
+                -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        } finally {
+            $env:VOIPDIALER_NO_BROWSER = $savedNoBrowser
+        }
+
+        $url = ''
+        $panelText = ''
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $panelText = ''
+            if (Test-Path -LiteralPath $errLog) { $panelText += Get-Content -LiteralPath $errLog -Raw }
+            if (Test-Path -LiteralPath $outLog) { $panelText += Get-Content -LiteralPath $outLog -Raw }
+        } while ($panelText -notmatch 'panel: (http://127\.0\.0\.1:\d+/[0-9a-f]{32}/)' -and
+                 (Get-Date) -lt $deadline)
+        if ($panelText -match 'panel: (http://127\.0\.0\.1:\d+/[0-9a-f]{32}/)') { $url = $Matches[1] }
+        Check ($url -ne '') 'the panel prints its tokenised URL'
+
+        if ($url) {
+            $page = ''
+            try { $page = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 5).Content } catch {}
+            Check ($page -match 'id="probe"') 'the served page has the test-mic button'
+            Check ($page -match 'send\("probe"\)') 'the button sends the probe command'
+
+            try {
+                Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
+                    -Body 'probe' -TimeoutSec 10 | Out-Null
+            } catch {}
+            $poll = ''
+            $deadline = (Get-Date).AddSeconds(10)
+            do {
+                try {
+                    $poll = (Invoke-WebRequest -UseBasicParsing -Uri ($url + 'api/poll?since=0') -TimeoutSec 5).Content
+                } catch { $poll = '' }
+                if ($poll -match '"type":"probe"') { break }
+                Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+            Check ($poll -match '"type":"probe","state":"[a-z]+","message":"[^"]+') 'the panel hands the probe answer to the page'
+
+            try {
+                Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
+                    -Body 'quit' -TimeoutSec 5 | Out-Null
+            } catch {}
+        }
+
+        if ($panel) {
+            Check ($panel.WaitForExit(10000) -or $panel.HasExited) 'the panel exits after the probe'
+            if (-not $panel.HasExited) { try { $panel.Kill() } catch {} }
+        }
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 300

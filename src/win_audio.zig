@@ -21,7 +21,7 @@ pub const Capture = if (enabled) WinCapture else NoCapture;
 pub const Render = if (enabled) WinRender else NoRender;
 
 const NoCapture = struct {
-    pub fn open(_: u32) !NoCapture {
+    pub fn open(_: u32, _: []const u8) !NoCapture {
         return error.Unsupported;
     }
     pub fn read(_: *NoCapture, _: []u8) !void {
@@ -31,7 +31,7 @@ const NoCapture = struct {
 };
 
 const NoRender = struct {
-    pub fn open(_: u32) !NoRender {
+    pub fn open(_: u32, _: []const u8) !NoRender {
         return error.Unsupported;
     }
     pub fn write(_: *NoRender, _: []const u8) !void {
@@ -62,6 +62,26 @@ const WAVEFORMATEX = extern struct {
     extra_size: u16,
 };
 
+/// The friendly name arrives in a property variant. The union is 16 bytes - a
+/// DECIMAL fills it - so the whole thing is 24 bytes on x64, and Windows writes
+/// all of it.
+const PROPVARIANT = extern struct {
+    vt: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    data: extern union {
+        pointer: ?*anyopaque,
+        value: u64,
+        bytes: [16]u8,
+    },
+};
+
+const PROPERTYKEY = extern struct {
+    fmtid: GUID,
+    pid: u32,
+};
+
 const wformat_pcm: u16 = 1;
 const clsctx_all: u32 = 0x17;
 const coinit_multithreaded: u32 = 0x0;
@@ -87,6 +107,9 @@ extern "ole32" fn CoCreateInstance(
     iid: *const GUID,
     out: *?*anyopaque,
 ) callconv(.winapi) HRESULT;
+
+/// Frees the string a property bag handed back (CoTaskMemFree inside).
+extern "ole32" fn PropVariantClear(pvar: *PROPVARIANT) callconv(.winapi) HRESULT;
 
 const IUnknownVtbl = extern struct {
     query_interface: *const fn (*anyopaque, *const GUID, ?*?*anyopaque) callconv(.winapi) HRESULT,
@@ -142,6 +165,26 @@ const IAudioCaptureClientVtbl = extern struct {
     get_next_packet_size: *const fn (*anyopaque, *u32) callconv(.winapi) HRESULT,
 };
 
+const IMMDeviceCollectionVtbl = extern struct {
+    query_interface: *const fn (*anyopaque, *const GUID, ?*?*anyopaque) callconv(.winapi) HRESULT,
+    add_ref: *const fn (*anyopaque) callconv(.winapi) u32,
+    release: *const fn (*anyopaque) callconv(.winapi) u32,
+    get_count: *const fn (*anyopaque, *u32) callconv(.winapi) HRESULT,
+    item: *const fn (*anyopaque, u32, *?*anyopaque) callconv(.winapi) HRESULT,
+};
+
+/// The endpoint's property bag, where its friendly name lives.
+const IPropertyStoreVtbl = extern struct {
+    query_interface: *const fn (*anyopaque, *const GUID, ?*?*anyopaque) callconv(.winapi) HRESULT,
+    add_ref: *const fn (*anyopaque) callconv(.winapi) u32,
+    release: *const fn (*anyopaque) callconv(.winapi) u32,
+    get_count: *const fn (*anyopaque, *u32) callconv(.winapi) HRESULT,
+    get_at: *const fn (*anyopaque, u32, *PROPERTYKEY) callconv(.winapi) HRESULT,
+    get_value: *const fn (*anyopaque, *const PROPERTYKEY, *PROPVARIANT) callconv(.winapi) HRESULT,
+    set_value: *const fn (*anyopaque, *const PROPERTYKEY, *const PROPVARIANT) callconv(.winapi) HRESULT,
+    commit: *const fn (*anyopaque) callconv(.winapi) HRESULT,
+};
+
 const IAudioRenderClientVtbl = extern struct {
     query_interface: *const fn (*anyopaque, *const GUID, ?*?*anyopaque) callconv(.winapi) HRESULT,
     add_ref: *const fn (*anyopaque) callconv(.winapi) u32,
@@ -160,6 +203,14 @@ const iid_audio_client = parseGuid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
 const iid_audio_capture_client = parseGuid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
 /// IID_IAudioRenderClient
 const iid_audio_render_client = parseGuid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
+/// PKEY_Device_FriendlyName - the name Windows shows in its sound settings.
+const pkey_device_friendly_name = PROPERTYKEY{
+    .fmtid = parseGuid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+    .pid = 14,
+};
+const vt_lpwstr: u16 = 31;
+const stgm_read: u32 = 0;
+const device_state_active: u32 = 0x1;
 
 fn hexDigit(c: u8) u8 {
     return switch (c) {
@@ -251,6 +302,104 @@ fn activateClient(device: *anyopaque) !*anyopaque {
     return client orelse error.AudioFailed;
 }
 
+fn endpoints(enumerator: *anyopaque, data_flow: u32) !*anyopaque {
+    var collection: ?*anyopaque = null;
+    try check(vtable(IMMDeviceEnumeratorVtbl, enumerator)
+        .enum_audio_endpoints(enumerator, data_flow, device_state_active, &collection));
+    return collection orelse error.AudioFailed;
+}
+
+/// One endpoint's friendly name, as UTF-8.
+fn deviceName(allocator: std.mem.Allocator, device: *anyopaque) ![]u8 {
+    var store: ?*anyopaque = null;
+    try check(vtable(IMMDeviceVtbl, device).open_property_store(device, stgm_read, &store));
+    const props = store orelse return error.AudioFailed;
+    defer release(props);
+
+    var value = std.mem.zeroes(PROPVARIANT);
+    defer _ = PropVariantClear(&value);
+    try check(vtable(IPropertyStoreVtbl, props).get_value(props, &pkey_device_friendly_name, &value));
+    if (value.vt != vt_lpwstr) return error.AudioFailed;
+    const wide: [*:0]const u16 = @ptrCast(@alignCast(value.data.pointer orelse return error.AudioFailed));
+    return std.unicode.utf16LeToUtf8Alloc(allocator, std.mem.span(wide));
+}
+
+/// The active endpoint whose friendly name matches `wanted`, or null. Names
+/// are compared case-insensitively, the way Windows displays them.
+fn findDevice(enumerator: *anyopaque, data_flow: u32, wanted: []const u8) ?*anyopaque {
+    const collection = endpoints(enumerator, data_flow) catch return null;
+    defer release(collection);
+
+    var count: u32 = 0;
+    check(vtable(IMMDeviceCollectionVtbl, collection).get_count(collection, &count)) catch return null;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        var device: ?*anyopaque = null;
+        check(vtable(IMMDeviceCollectionVtbl, collection).item(collection, i, &device)) catch continue;
+        const d = device orelse continue;
+        var buf: [512]u8 = undefined;
+        var scratch = std.heap.FixedBufferAllocator.init(&buf);
+        const name = deviceName(scratch.allocator(), d) catch {
+            release(d);
+            continue;
+        };
+        if (std.ascii.eqlIgnoreCase(name, wanted)) return d;
+        release(d);
+    }
+    return null;
+}
+
+/// An empty name is the default endpoint. A configured one is matched against
+/// what Windows lists, and a typo falls back to the default with a warning
+/// rather than leaving a call without audio.
+fn pickDevice(enumerator: *anyopaque, data_flow: u32, wanted: []const u8) !*anyopaque {
+    if (wanted.len == 0) return defaultDevice(enumerator, data_flow);
+    if (findDevice(enumerator, data_flow, wanted)) |device| return device;
+    util.warn("no Windows {s} named '{s}' - using the default", .{
+        if (data_flow == data_flow_capture) "microphone" else "speaker",
+        wanted,
+    });
+    return defaultDevice(enumerator, data_flow);
+}
+
+/// The active endpoints of one direction, by friendly name.
+pub const DeviceList = struct {
+    arena: std.heap.ArenaAllocator,
+    names: [][]const u8 = &.{},
+
+    pub fn deinit(self: *DeviceList) void {
+        self.arena.deinit();
+    }
+};
+
+/// The friendly names Windows lists for `capture` or playback, in its order.
+/// Empty when COM cannot be reached, which `doctor` treats as "nothing to
+/// check against" rather than as a failure.
+pub fn devices(allocator: std.mem.Allocator, capture: bool) DeviceList {
+    var out = DeviceList{ .arena = std.heap.ArenaAllocator.init(allocator) };
+    const enumerator = createEnumerator() catch return out;
+    defer release(enumerator);
+    const collection = endpoints(enumerator, if (capture) data_flow_capture else data_flow_render) catch return out;
+    defer release(collection);
+
+    const a = out.arena.allocator();
+    var list = std.ArrayList([]const u8).init(a);
+    var count: u32 = 0;
+    check(vtable(IMMDeviceCollectionVtbl, collection).get_count(collection, &count)) catch return out;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        var device: ?*anyopaque = null;
+        check(vtable(IMMDeviceCollectionVtbl, collection).item(collection, i, &device)) catch continue;
+        const d = device orelse continue;
+        defer release(d);
+        const name = deviceName(a, d) catch continue;
+        if (name.len == 0) continue;
+        list.append(name) catch return out;
+    }
+    out.names = list.toOwnedSlice() catch return out;
+    return out;
+}
+
 // --- capture ----------------------------------------------------------------
 
 /// Scratch space for one WASAPI packet: 8192 bytes is ~250 ms at 16 kHz mono.
@@ -266,11 +415,12 @@ const WinCapture = struct {
     stash_len: usize = 0,
     stash_off: usize = 0,
 
-    /// Open the default microphone and stream `rate` Hz mono 16-bit PCM.
-    pub fn open(rate: u32) !WinCapture {
+    /// Open the microphone named `wanted` - a friendly name, empty for the
+    /// default - and stream `rate` Hz mono 16-bit PCM.
+    pub fn open(rate: u32, wanted: []const u8) !WinCapture {
         const enumerator = try createEnumerator();
         defer release(enumerator);
-        const device = try defaultDevice(enumerator, data_flow_capture);
+        const device = try pickDevice(enumerator, data_flow_capture, wanted);
         defer release(device);
         const client = try activateClient(device);
         errdefer release(client);
@@ -363,10 +513,10 @@ const WinRender = struct {
     com_ready: bool = false,
 
     /// Open the default speaker and accept `rate` Hz mono 16-bit PCM.
-    pub fn open(rate: u32) !WinRender {
+    pub fn open(rate: u32, wanted: []const u8) !WinRender {
         const enumerator = try createEnumerator();
         defer release(enumerator);
-        const device = try defaultDevice(enumerator, data_flow_render);
+        const device = try pickDevice(enumerator, data_flow_render, wanted);
         defer release(device);
         const client = try activateClient(device);
         errdefer release(client);

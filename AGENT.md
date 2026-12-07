@@ -237,16 +237,19 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   ephemeral video port can land on the audio port + 1 and disable the reports.
 - The one-second microphone probe is shared: `doctor --capture` and the
   panel's `test microphone` button both call `probeCapture`, which runs
-  `parec` upstream and `probeCaptureWasapi` on Windows (default device only,
-  so `audio.capture_device` is ignored there, as `audio-test` says). Keep the
+  `parec` upstream and `probeCaptureWasapi` on Windows. Keep the
   `{"type":"probe","state":"ok|silent|none|failed","message":...}` shape when
   porting the panel - `gui/panel.html` and `gui/shell.qml` both render it. The
-  suite's `probe` scenario drives it through `ipc` and `doctor --capture`, and
-  fails if the Windows build answers with the POSIX `parec` wording.
-- `doctor`'s audio section names the default microphone and speakers on
-  Windows and says the two device settings are ignored, rather than printing a
-  PulseAudio name as though it were in use; keep that notice when porting the
-  doctor, or a configured setting looks applied.
+  suite's `probe` scenario drives it through `ipc`, through the panel's own
+  `api/command` + `api/poll` pair (what the button does), and through
+  `doctor --capture`, and fails if the Windows build answers with the POSIX
+  `parec` wording.
+- Windows devices are picked by name: `win_audio.devices` enumerates the
+  active endpoints and reads `PKEY_Device_FriendlyName`, `pickDevice` matches
+  `audio.capture_device`/`audio.playback_device` case-insensitively and falls
+  back to the default with a warning, and `checkDeviceName` in `cli.zig` lists
+  the names when one does not match. The names are the ones Windows shows in
+  Settings, not PulseAudio source/sink names.
 - A taken `server.local_port` is explained once: `Endpoint.init` prints the
   busy-port sentence, and every command that starts a dialer (`daemon`,
   `register`, `call`, `sms`, `shell`, `ipc`) exits 1 on it without a generic

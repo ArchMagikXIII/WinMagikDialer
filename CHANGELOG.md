@@ -98,11 +98,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `doctor` on Windows no longer prints the configured `audio.capture_device`
-  and `audio.playback_device` as if the dialer used them. Its audio section now
-  names the default microphone and speakers, with a line saying the two
-  settings are ignored because WASAPI opens the system default; `audio-test`
-  says the same thing in the same words.
+- Windows picks audio devices by name: `audio.capture_device` and
+  `audio.playback_device` are matched case-insensitively against the device
+  friendly names Windows shows in Settings, so a microphone or speaker other
+  than the default can be used. An empty name keeps the system default, and a
+  name that matches nothing falls back to it with a warning instead of leaving
+  a call without audio. `doctor` checks the names against the endpoints
+  Windows lists and prints that list when one does not match, and `audio-test`
+  names the devices it opens.
 - Call recordings are now stereo: the microphone on the left, the far end on
   the right. Transcriptions are made per side and say who spoke (`Me: ...`,
   `Peer: ...`) when both sides had audio; a one-sided call keeps an unlabelled

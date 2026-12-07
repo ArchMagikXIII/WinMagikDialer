@@ -448,22 +448,16 @@ pub const Session = struct {
         }
 
         if (comptime win_audio.enabled) {
-            // WASAPI talks to the default endpoints; the config's device names
-            // are PulseAudio source/sink names and mean nothing here.
-            if (self.ep.cfg.audio.playback and self.ep.cfg.audio.playback_device.len > 0) {
-                util.warn("audio.playback_device is ignored on Windows (default output is used)", .{});
-            }
-            if (self.ep.cfg.audio.capture and self.ep.cfg.audio.capture_device.len > 0) {
-                util.warn("audio.capture_device is ignored on Windows (default microphone is used)", .{});
-            }
+            // WASAPI picks a device by its Windows friendly name, which is what
+            // the config carries there; an empty name is the system default.
             if (self.ep.cfg.audio.playback) {
-                self.playback_wasapi = win_audio.Render.open(self.kind.sampleRate()) catch |e| blk: {
+                self.playback_wasapi = win_audio.Render.open(self.kind.sampleRate(), self.ep.cfg.audio.playback_device) catch |e| blk: {
                     util.warn("no audio output ({s}); audio will still be recorded", .{@errorName(e)});
                     break :blk null;
                 };
             }
             if (self.ep.cfg.audio.capture) {
-                self.capture_wasapi = win_audio.Capture.open(self.kind.sampleRate()) catch |e| blk: {
+                self.capture_wasapi = win_audio.Capture.open(self.kind.sampleRate(), self.ep.cfg.audio.capture_device) catch |e| blk: {
                     util.warn("no microphone ({s}); sending silence", .{@errorName(e)});
                     break :blk null;
                 };

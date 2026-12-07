@@ -470,6 +470,31 @@ fn isMonitorSource(device: []const u8) bool {
 /// back empty, which is not a verdict either way.
 fn checkDeviceName(report: *DoctorReport, allocator: std.mem.Allocator, capture: bool, name: []const u8) void {
     if (name.len == 0) return;
+
+    // Windows names a device by its friendly name, which is what the config
+    // carries there; PulseAudio names are checked against `pactl` instead.
+    if (comptime win_audio.enabled) {
+        var listed = win_audio.devices(allocator, capture);
+        defer listed.deinit();
+        if (listed.names.len == 0) return;
+        for (listed.names) |listed_name| {
+            if (std.ascii.eqlIgnoreCase(listed_name, name)) return;
+        }
+        report.failed("{s} '{s}' is not one of the Windows {s} - fix the name, or leave it empty for the default", .{
+            if (capture) "capture device" else "playback device",
+            name,
+            if (capture) "microphones" else "speakers",
+        });
+        var seen = std.ArrayList(u8).init(allocator);
+        defer seen.deinit();
+        for (listed.names, 0..) |listed_name, i| {
+            if (i > 0) seen.appendSlice(", ") catch break;
+            seen.appendSlice(listed_name) catch break;
+        }
+        if (seen.items.len > 0) report.missing("Windows lists {s}", .{seen.items});
+        return;
+    }
+
     var list = devices.detect(allocator, capture);
     defer list.deinit();
     if (list.items.len == 0) return;
@@ -509,7 +534,7 @@ fn waitReadable(file: std.fs.File, timeout_ms: i32) bool {
 /// Opens the microphone, so only a caller the user asked for may run it.
 fn probeCapture(allocator: std.mem.Allocator, cfg: *Config) !CaptureProbe {
     // Windows has no `parec`: the same second comes straight from WASAPI.
-    if (comptime win_audio.enabled) return probeCaptureWasapi();
+    if (comptime win_audio.enabled) return probeCaptureWasapi(cfg.audio.capture_device);
 
     const rate: u32 = 16000;
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -550,9 +575,9 @@ fn probeCapture(allocator: std.mem.Allocator, cfg: *Config) !CaptureProbe {
 /// One second from the default WASAPI microphone. Windows has no `parec`, and
 /// the built-in capture opens the system default only, so a configured
 /// `audio.capture_device` is ignored here exactly as `audio-test` says.
-fn probeCaptureWasapi() CaptureProbe {
+fn probeCaptureWasapi(wanted: []const u8) CaptureProbe {
     const rate: u32 = 16000;
-    var cap = win_audio.Capture.open(rate) catch |e| return .{ .failed = e };
+    var cap = win_audio.Capture.open(rate, wanted) catch |e| return .{ .failed = e };
     defer cap.close();
 
     var buf: [640]u8 = undefined; // 20 ms at 16 kHz mono
@@ -570,14 +595,10 @@ fn probeCaptureWasapi() CaptureProbe {
 /// back. Only `doctor --capture` does this: it opens the microphone, which a
 /// doctor run should not do unless asked. `audio-test` checks both directions.
 fn captureProbe(allocator: std.mem.Allocator, cfg: *Config, report: *DoctorReport) !void {
-    const where = if (comptime win_audio.enabled)
-        "the default microphone"
-    else if (cfg.audio.capture_device.len == 0)
-        "the default source"
-    else
-        cfg.audio.capture_device;
-    // WASAPI opens the default device, so there is no name to get wrong - but
-    // Windows can mute the input in its own sound settings.
+    const default_where = if (comptime win_audio.enabled) "the default microphone" else "the default source";
+    const where = if (cfg.audio.capture_device.len == 0) default_where else cfg.audio.capture_device;
+    // Windows can mute the input in its own sound settings; a name that does
+    // not match a device falls back to the default with a warning.
     const no_audio_hint = if (comptime win_audio.enabled)
         "device busy, or muted in the sound settings"
     else
@@ -586,7 +607,7 @@ fn captureProbe(allocator: std.mem.Allocator, cfg: *Config, report: *DoctorRepor
         .unavailable => report.missing("capture probe: needs `parec`; audio is not checked on this platform", .{}),
         .failed => |e| {
             if (comptime win_audio.enabled) {
-                report.failed("capture probe: cannot open the default microphone ({s})", .{@errorName(e)});
+                report.failed("capture probe: cannot open {s} ({s})", .{ where, @errorName(e) });
             } else {
                 report.failed("capture probe: cannot start parec ({s})", .{@errorName(e)});
             }
@@ -655,7 +676,7 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
     report.heading("tools");
     const tools = [_][]const u8{ "parec", "pacat", "ffmpeg", "ffplay" };
     if (comptime win_audio.enabled) {
-        report.ok("audio: WASAPI shared mode (built in, default devices)", .{});
+        report.ok("audio: WASAPI shared mode (built in, devices by friendly name)", .{});
     }
     for (tools) |tool| {
         const present = util.commandExists(allocator, tool);
@@ -675,24 +696,14 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
     }
 
     report.heading("audio");
-    if (comptime win_audio.enabled) {
-        // WASAPI opens the system default, so a PulseAudio name cannot be
-        // honoured: say what is used, and that the names do nothing.
-        report.ok("capture: the default microphone (WASAPI shared mode)", .{});
-        report.ok("playback: the default speakers (WASAPI shared mode)", .{});
-        if (cfg.audio.capture_device.len > 0 or cfg.audio.playback_device.len > 0) {
-            report.missing("audio.capture_device/playback_device are ignored on Windows - the default devices are used", .{});
-        }
-    } else {
-        report.ok("capture: {s}", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
-        report.ok("playback: {s}", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
-        if (isMonitorSource(cfg.audio.capture_device)) {
-            report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
-                "so a call recording cannot tell the two sides apart", .{});
-        }
-        checkDeviceName(&report, allocator, true, cfg.audio.capture_device);
-        checkDeviceName(&report, allocator, false, cfg.audio.playback_device);
+    report.ok("capture: {s}", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
+    report.ok("playback: {s}", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
+    if (isMonitorSource(cfg.audio.capture_device)) {
+        report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
+            "so a call recording cannot tell the two sides apart", .{});
     }
+    checkDeviceName(&report, allocator, true, cfg.audio.capture_device);
+    checkDeviceName(&report, allocator, false, cfg.audio.playback_device);
     if (probe) try captureProbe(allocator, cfg, &report);
 
     report.heading("codecs");
@@ -985,15 +996,14 @@ fn reportMicrophone(level: Level, seconds: u32) bool {
 fn audioTestWasapi(cfg: *Config, seconds: u32) !u8 {
     const rate: u32 = 16000;
     std.debug.print("\nvoipdialer audio-test\n--------------------\n", .{});
-    std.debug.print("backend:    WASAPI shared mode, default devices\n", .{});
-    if (cfg.audio.capture_device.len > 0 or cfg.audio.playback_device.len > 0) {
-        std.debug.print("  [!] audio.capture_device/playback_device are ignored on Windows - the default devices are used\n", .{});
-    }
+    std.debug.print("backend:    WASAPI shared mode\n", .{});
+    std.debug.print("microphone: {s}\n", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
+    std.debug.print("speaker:    {s}\n", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
 
     var ok = true;
 
     // --- capture -----------------------------------------------------------
-    var capture: ?win_audio.Capture = win_audio.Capture.open(rate) catch |e| blk: {
+    var capture: ?win_audio.Capture = win_audio.Capture.open(rate, cfg.audio.capture_device) catch |e| blk: {
         ok = false;
         std.debug.print("  [x] microphone: cannot open the default device ({s})\n", .{@errorName(e)});
         break :blk null;
@@ -1013,7 +1023,7 @@ fn audioTestWasapi(cfg: *Config, seconds: u32) !u8 {
     }
 
     // --- playback ----------------------------------------------------------
-    var render: ?win_audio.Render = win_audio.Render.open(rate) catch |e| blk: {
+    var render: ?win_audio.Render = win_audio.Render.open(rate, cfg.audio.playback_device) catch |e| blk: {
         ok = false;
         std.debug.print("  [x] speaker: cannot open the default device ({s})\n", .{@errorName(e)});
         break :blk null;
@@ -2543,12 +2553,8 @@ fn ipcHistory(store: *Store, out: anytype, limit: usize) !void {
 /// configured device, in the same words the footer can show. The mic only
 /// opens because the user pressed it.
 fn ipcProbe(allocator: std.mem.Allocator, cfg: *Config, out: anytype) !void {
-    const where = if (comptime win_audio.enabled)
-        "the default microphone"
-    else if (cfg.audio.capture_device.len == 0)
-        "the default source"
-    else
-        cfg.audio.capture_device;
+    const default_where = if (comptime win_audio.enabled) "the default microphone" else "the default source";
+    const where = if (cfg.audio.capture_device.len == 0) default_where else cfg.audio.capture_device;
 
     var state: []const u8 = "failed";
     var message = std.ArrayList(u8).init(allocator);
@@ -2560,7 +2566,7 @@ fn ipcProbe(allocator: std.mem.Allocator, cfg: *Config, out: anytype) !void {
         },
         .failed => |e| {
             if (comptime win_audio.enabled) {
-                try message.writer().print("cannot open the default microphone ({s})", .{@errorName(e)});
+                try message.writer().print("cannot open {s} ({s})", .{ where, @errorName(e) });
             } else {
                 try message.writer().print("cannot start parec ({s})", .{@errorName(e)});
             }

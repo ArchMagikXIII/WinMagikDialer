@@ -668,12 +668,14 @@ as a console program:
 - **Audio** — capture and playback go through WASAPI in shared mode
   (`src/win_audio.zig`) instead of `parec`/`pacat`, and `audio-test`, the
   panel's `test microphone` button and `doctor --capture` use the same path
-  (one second from the default device). The audio engine converts and resamples to the
-  device mix format, so 8 kHz G.711 and 16 kHz Opus are handed to it as they
-  are. The default microphone and speakers are used: `audio.capture_device`
-  and `audio.playback_device` are PulseAudio names and are ignored, which
-  `audio-test` and the `audio` section of `doctor` both say. Recordings are stereo here too, the WASAPI microphone on the left
-  and the peer on the right, so a transcript can label the two sides.
+  (one second from the microphone). The audio engine converts and resamples to
+  the device mix format, so 8 kHz G.711 and 16 kHz Opus are handed to it as
+  they are. `audio.capture_device` and `audio.playback_device` are matched
+  against the device names Windows shows in Settings (case-insensitively); an
+  empty name is the system default, and a name that matches nothing falls back
+  to it with a warning while `doctor` lists the names that would work.
+  Recordings are stereo here too, the WASAPI microphone on the left and the
+  peer on the right, so a transcript can label the two sides.
 - **Transcription** — `ai.transcribe_cmd` runs as an ordinary child process, so
   a local model needs nothing Windows-specific. `ai.transcribe_timeout_secs`
   still bounds it: Windows has no `SIGTERM`, so the watchdog ends the process
