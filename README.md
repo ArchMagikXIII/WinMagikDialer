@@ -737,10 +737,15 @@ the desktop, and `-Dir "D:\Apps\VoIP Dialer"` installs somewhere other than
 Apps entry records, and a `-Dir` naming a different folder asks for an
 uninstall first rather than leaving the old copy behind. `windows\make-installer.ps1`
 rebuilds the file from `dist\VoIPDialer` (`-SkipBuild` reuses the folder you
-have). The ffmpeg tools are left out by default because they are about
-220 MB together, so video on the target machine needs ffmpeg on `PATH`;
-`-WithFfmpeg` embeds them. The target machine needs the WebView2 runtime
-and .NET Framework 4.x, the same as the app itself.
+have). Video needs `ffmpeg.exe` and `ffplay.exe`, about 213 MB together and too
+big for a file GitHub will take, so the installer offers to download them from
+the build the CI job already uses; answer no and the app installs as usual,
+without video, while `-WithFfmpeg` downloads them without asking and
+`-NoFfmpeg` never asks, for a scripted install. A fetched tool under 512 KB is
+treated as a broken download and removed. Running `windows\make-installer.ps1`
+with `-WithFfmpeg` still embeds the two tools for a machine with no network.
+The target machine needs the WebView2 runtime and .NET Framework 4.x, the same
+as the app itself.
 
 G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are

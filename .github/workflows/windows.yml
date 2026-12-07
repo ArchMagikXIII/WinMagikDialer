@@ -102,6 +102,34 @@ jobs:
             throw "MagikDialer.exe reports $($shipped.ProductVersion) but the app is $($app.ProductVersion) - rebuild it with ./windows/make-installer.ps1"
           }
 
+      # The installer cannot carry ffmpeg: the two tools are ~213 MB together and
+      # GitHub refuses a file over 100 MB, so it downloads them instead. Point it
+      # at a stand-in zip so the download and extract path runs here without the
+      # real 200 MB, and check both tools land in the chosen folder.
+      - name: Check the installer's ffmpeg download
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'ffmpeg-stand-in'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+            [System.IO.File]::WriteAllBytes((Join-Path $stage $name), (New-Object byte[] 1MB))
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-stand-in.zip'
+          Compress-Archive -Path (Join-Path $stage '*.exe') -DestinationPath $zip -Force
+          $env:VOIPDIALER_FFMPEG_URL = ([uri]$zip).AbsoluteUri
+
+          $installer = Join-Path $env:RUNNER_TEMP 'MagikDialer.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'installer-check'
+          $run = Start-Process -FilePath $installer -Wait -PassThru `
+            -ArgumentList @('-NoLaunch', '-WithFfmpeg', '-Dir', $dir)
+          if ($run.ExitCode -ne 0) { throw "the installer exited $($run.ExitCode)" }
+          foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+            $file = Join-Path $dir $name
+            if (-not (Test-Path $file)) { throw "the installer did not fetch $name" }
+            "fetched $name ($((Get-Item $file).Length) bytes)"
+          }
+          Start-Process -FilePath $installer -Wait -ArgumentList @('-Uninstall')
+
       - name: Integration test
         shell: pwsh
         run: ./windows/integration-test.ps1 -SkipBuild

@@ -79,8 +79,8 @@ update the Windows host and this document in the same change.
 | `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `install-windows.ps1` | Installs the built app for the current user: mirrors `dist\VoIPDialer` into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping its `dialer.toml`), adds a Start Menu shortcut and an Apps entry, and carries its own `-Uninstall` (which keeps the installed `dialer.toml`). |
-| `windows/make-installer.ps1` | Packs `dist\VoIPDialer` into a zip (without ffmpeg unless `-WithFfmpeg`), embeds it in `windows\MagikDialerInstaller.cs` with csc, and writes the tracked `MagikDialer.exe` at the repository root. |
-| `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch. |
+| `windows/make-installer.ps1` | Packs `dist\VoIPDialer` into a zip (without ffmpeg unless `-WithFfmpeg`), embeds it in `windows\MagikDialerInstaller.cs` with csc, and writes the tracked `MagikDialer.exe` at the repository root. Embedding ffmpeg is for offline machines only: the result is over GitHub's 100 MB file limit, so it cannot be committed. |
+| `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
 | `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
@@ -229,6 +229,14 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   still runs and the committed copy still reports the app's version. PowerShell
   does not wait for a GUI exe, so anything that runs it must use
   `Start-Process -Wait` rather than `$LASTEXITCODE`.
+- ffmpeg cannot ride along in that installer: `ffmpeg.exe` and `ffplay.exe` are
+  about 213 MB together and GitHub rejects any file over 100 MB, so the
+  installer downloads them (offered after an install, or `-WithFfmpeg`;
+  `-NoFfmpeg` for scripted installs) from the gyan.dev build the CI job installs,
+  and writes them beside the dialer where `util.toolBesideExe` looks first. A
+  fetched tool under 512 KB is treated as a broken download and removed.
+  `VOIPDIALER_FFMPEG_URL` overrides the source, which is how CI exercises the
+  extract path against a stand-in zip; do not commit a bundled copy instead.
 - Video runs ffmpeg, and a copy beside the dialer wins over `PATH`
   (`util.toolBesideExe`, which `doctor` asks too): `build-windows.ps1` copies
   `ffmpeg.exe`/`ffplay.exe` from `PATH` or `%FFMPEG_DIR%` into `dist\VoIPDialer\`

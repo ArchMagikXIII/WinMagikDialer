@@ -18,6 +18,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   entry records). `windows\make-installer.ps1`
   rebuilds it from `dist\VoIPDialer`, leaving the ~220 MB of ffmpeg tools out
   unless `-WithFfmpeg` asks for them.
+- Video works on a machine that never installed ffmpeg: the installer offers to
+  download `ffmpeg.exe` and `ffplay.exe` into the install folder, `-WithFfmpeg`
+  downloads them without asking, and `-NoFfmpeg` never does. The two tools are
+  about 213 MB together, over GitHub's 100 MB limit for one file, so they cannot
+  be embedded in the installer the repository ships; the download puts them
+  beside the dialer, where the dialer looks before `PATH`.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to

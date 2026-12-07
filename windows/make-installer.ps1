@@ -8,12 +8,16 @@
 # -Uninstall removes all of that and keeps the config; -NoLaunch, -Desktop and
 # -Dir <folder> are the installer's own options (see MagikDialerInstaller.cs).
 #
-# ffmpeg.exe and ffplay.exe are left out by default (they are ~220 MB together,
-# and video then says it cannot run); -WithFfmpeg embeds them too.
+# ffmpeg.exe and ffplay.exe are left out by default: they are ~213 MB together
+# and GitHub refuses any file over 100 MB, so the installer offers to download
+# them into the install folder instead (MagikDialer.exe -WithFfmpeg does that
+# without asking, -NoFfmpeg never does). -WithFfmpeg here embeds the copies in
+# dist\VoIPDialer for a machine with no network, at the price of a file too big
+# to commit.
 #
 #   .\windows\make-installer.ps1               build the app, then package it
 #   .\windows\make-installer.ps1 -SkipBuild    package the existing dist\ folder
-#   .\windows\make-installer.ps1 -WithFfmpeg   embed the ffmpeg tools as well
+#   .\windows\make-installer.ps1 -WithFfmpeg   also embed ffmpeg (offline only)
 #   .\windows\make-installer.ps1 -Out path.exe write it somewhere else
 
 [CmdletBinding()]
@@ -104,6 +108,9 @@ $sizeMb = [math]::Round((Get-Item -LiteralPath $Out).Length / 1MB, 1)
 Write-Host ''
 Write-Host "Wrote $Out ($sizeMb MB)"
 if (-not $WithFfmpeg) {
-    Write-Host '  No ffmpeg inside: video says it cannot run on the target machine.'
+    Write-Host '  No ffmpeg inside: the installer offers to download it for video.'
+}
+else {
+    Write-Host '  ffmpeg is inside: this file is too big to commit, keep it off the repo.'
 }
 Write-Host 'Copy it to the other machine and run it; uninstall from Settings > Apps.'
