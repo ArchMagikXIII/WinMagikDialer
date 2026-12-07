@@ -284,8 +284,8 @@
   #msgs-index .list { flex: 1; min-height: 0; overflow-y: auto; }
   #msgs-thread .bubbles { flex: 1; min-height: 0; overflow-y: auto; }
 
-  footer { padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: #000; }
-  #notice { color: var(--sub); font-size: 11px; }
+  footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: #000; }
+  #notice { flex: 1; color: var(--sub); font-size: 11px; }
   #notice.warn { color: var(--yellow); }
   #callinfo { margin-top: 0; padding-top: 0; color: var(--sub); font-size: 11.5px; text-align: center; }
 
@@ -425,7 +425,10 @@
     </section>
   </main>
 
-  <footer><div id="notice"></div></footer>
+  <footer>
+    <div id="notice"></div>
+    <button id="getvideo" class="hidden" title="download ffmpeg and ffplay into the app folder">get video</button>
+  </footer>
 </div>
 
 <script>
@@ -958,6 +961,20 @@ function handleLine(msg) {
       break;
     case "video_unavailable":
       notice(String(msg.message), true);
+      // Only a build that can download the tools says so; the button stays
+      // hidden elsewhere, where the sentence is all the page can offer.
+      $("#getvideo").classList.toggle("hidden", !msg.fetch);
+      break;
+    case "video_tools":
+      if (msg.state === "started") {
+        notice("downloading ffmpeg for video - this takes a few minutes");
+        $("#getvideo").classList.add("hidden");
+      } else if (msg.state === "done") {
+        notice("video tools installed - video works on the next call");
+      } else {
+        notice("video tools failed: " + String(msg.message || "?"), true);
+        $("#getvideo").classList.remove("hidden");
+      }
       break;
     case "error":
       notice(String(msg.message), true);
@@ -1050,6 +1067,7 @@ function wire() {
     const field = $("#number");
     field.value = (field.value || "").slice(0, -1);
   });
+  $("#getvideo").addEventListener("click", () => send("video-tools"));
   $("#call").addEventListener("click", dial);
   $("#hangup").addEventListener("click", () => send("hangup"));
   $("#mute").addEventListener("click", () => send("mute"));

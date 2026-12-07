@@ -24,6 +24,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   about 213 MB together, over GitHub's 100 MB limit for one file, so they cannot
   be embedded in the installer the repository ships; the download puts them
   beside the dialer, where the dialer looks before `PATH`.
+- The app can fetch them itself: with video enabled and ffmpeg missing, the
+  panel's notice line offers a `get video` button (`ipc`'s `video-tools`) that
+  downloads the same build into the app folder on a background thread, says
+  when video is ready, and can be pressed again after a failure.
+  `VOIPDIALER_FFMPEG_URL` overrides the source here too, and the Windows suite
+  checks the button with a stand-in zip.
+- The Windows suite installs `MagikDialer.exe` into a temp folder with a
+  stand-in ffmpeg download, checks the folder and the Apps entry, and
+  uninstalls it again; the check is skipped on a machine that already has the
+  app installed, where the installer would refuse a second folder.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to

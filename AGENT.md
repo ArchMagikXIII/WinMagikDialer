@@ -83,7 +83,7 @@ update the Windows host and this document in the same change.
 | `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
-| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed) and `doctor --json`. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
@@ -248,6 +248,16 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   at startup (`video_unavailable`), because the app hides the backend log;
   the suite's `panel-notice` scenario starts the panel with no ffmpeg reachable
   and reads the event from the poll body and the handler from the served page.
+  On Windows that event carries `"fetch":true` and the page shows a `get video`
+  button, which sends `video-tools`: `video.fetchTools` downloads the same
+  gyan.dev build through the OS PowerShell (an absolute
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, because the
+  PATH may hold nothing) and takes only `bin\ffmpeg.exe` and `bin\ffplay.exe`
+  out of the zip, into the folder `toolBesideExe` reads. It runs on the panel's
+  job thread and answers `{type: video_tools, state: started|done|failed}`;
+  `VOIPDIALER_FFMPEG_URL` overrides the URL, which is how the suite's
+  `panel-notice` scenario fetches from a stand-in zip and then deletes what it
+  fetched.
 - A call that receives video logs `video received (N NAL units)` when it ends,
   so the receive path can be read from a log; the Windows suite checks it.
   RTCP is bound before the video RTP socket in `Session.create`, because an

@@ -237,6 +237,135 @@ pub fn missingTool(allocator: std.mem.Allocator, display: bool) ?[]const u8 {
     return null;
 }
 
+/// Where a missing video tool comes from: the same build the Windows installer
+/// downloads, so the app's own download and the installer's are one file.
+pub const tools_url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+
+/// Whether this build can fetch the tools itself. The download is a Windows
+/// build of ffmpeg and runs through the PowerShell every Windows has; other
+/// platforms get ffmpeg from their package manager.
+pub fn canFetchTools() bool {
+    return builtin.os.tag == .windows;
+}
+
+/// Downloads ffmpeg and ffplay beside the dialer, where `toolBesideExe` looks
+/// first, so the next call has video. Null means both landed; otherwise the
+/// slice is a sentence for the panel's notice line, allocated with `allocator`
+/// and owned by the caller.
+pub fn fetchTools(allocator: std.mem.Allocator) ?[]u8 {
+    if (fetchTools_inner(allocator)) |result| {
+        return result;
+    } else |e| {
+        return std.fmt.allocPrint(allocator, "the video tools could not be fetched ({s})", .{@errorName(e)}) catch null;
+    }
+}
+
+fn fetchTools_inner(allocator: std.mem.Allocator) !?[]u8 {
+    if (comptime builtin.os.tag != .windows) {
+        return try allocator.dupe(u8, "video tools are fetched on Windows only - install ffmpeg and ffplay");
+    }
+
+    const exe = std.fs.selfExePathAlloc(allocator) catch
+        return try allocator.dupe(u8, "cannot find the dialer's own folder");
+    defer allocator.free(exe);
+    const dir = std.fs.path.dirname(exe) orelse
+        return try allocator.dupe(u8, "cannot find the dialer's own folder");
+
+    // PowerShell reads its script from the command line, where a path with a
+    // quote in it has to be escaped the PowerShell way: doubled.
+    var quoted_dir = std.ArrayList(u8).init(allocator);
+    defer quoted_dir.deinit();
+    for (dir) |c| {
+        if (c == '\'') try quoted_dir.append('\'');
+        try quoted_dir.append(c);
+    }
+
+    var script = std.ArrayList(u8).init(allocator);
+    defer script.deinit();
+    const w = script.writer();
+    // The download is .NET's, not PowerShell's own cmdlet: this runs on the
+    // Windows PowerShell 5.1 that ships with the OS, where the archive has to
+    // be opened as a zip and only the two tools taken out of it (the real
+    // build is 120 MB, ~220 MB unpacked).
+    try w.writeAll(
+        \\$ErrorActionPreference = 'Stop'
+        \\[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        \\$url = if ($env:VOIPDIALER_FFMPEG_URL) { $env:VOIPDIALER_FFMPEG_URL } else {
+    );
+    try w.print("  '{s}'\n", .{tools_url});
+    try w.writeAll(
+        \\}
+        \\$zip = Join-Path $env:TEMP ('voipdialer-tools-' + [guid]::NewGuid().ToString('N') + '.zip')
+        \\Add-Type -AssemblyName System.IO.Compression.FileSystem
+        \\try {
+        \\  (New-Object Net.WebClient).DownloadFile($url, $zip)
+        \\  $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        \\  try {
+        \\    foreach ($name in @('ffmpeg.exe', 'ffplay.exe')) {
+        \\      $entry = $archive.Entries | Where-Object {
+        \\        $_.FullName -match ('(^|[\\/])' + [regex]::Escape($name) + '$')
+        \\      } | Select-Object -First 1
+        \\      if (-not $entry) { throw ('the download did not contain ' + $name) }
+    );
+    try w.print("      $target = Join-Path '{s}' $name\n", .{quoted_dir.items});
+    try w.writeAll(
+        \\      [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        \\      if ((Get-Item -LiteralPath $target).Length -lt 512KB) {
+        \\        Remove-Item -LiteralPath $target -Force
+        \\        throw ('the downloaded ' + $name + ' is not the real tool')
+        \\      }
+        \\    }
+        \\  } finally { $archive.Dispose() }
+        \\  'ok'
+        \\} catch {
+        \\  'failed ' + $_.Exception.Message
+        \\} finally {
+        \\  Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        \\}
+    );
+
+    // Absolute, because the download has to work in a process whose PATH may
+    // hold nothing PowerShell-like (a shrunken PATH is how the suite makes
+    // video unavailable).
+    const system_root = util.envVar(allocator, "SystemRoot");
+    defer if (system_root) |root| allocator.free(root);
+    const powershell = if (system_root) |root|
+        try std.fmt.allocPrint(allocator, "{s}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", .{root})
+    else
+        try allocator.dupe(u8, "powershell.exe");
+    defer allocator.free(powershell);
+
+    const argv = [_][]const u8{
+        powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script.items,
+    };
+    var child = std.process.Child.init(&argv, allocator);
+    child.stdin_behavior = .Ignore;
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Ignore;
+    child.spawn() catch |e| return try std.fmt.allocPrint(
+        allocator,
+        "the download could not start ({s}) - install ffmpeg and ffplay instead",
+        .{@errorName(e)},
+    );
+
+    // Read stdout to EOF before waiting, so a long error can never fill the
+    // pipe and stall a process this side is waiting for.
+    const captured = child.stdout.?.readToEndAlloc(allocator, 8 * 1024) catch null;
+    defer if (captured) |text| allocator.free(text);
+    _ = child.wait() catch {};
+
+    const answer = std.mem.trim(u8, captured orelse "", " \t\r\n");
+    if (std.mem.eql(u8, answer, "ok")) return null;
+    if (std.mem.startsWith(u8, answer, "failed ")) {
+        return try std.fmt.allocPrint(
+            allocator,
+            "{s} - video stays off until ffmpeg is installed",
+            .{answer["failed ".len..]},
+        );
+    }
+    return try std.fmt.allocPrint(allocator, "the download ended without an answer - install ffmpeg and ffplay", .{});
+}
+
 /// Runs ffmpeg to produce an H.264 Annex-B stream from the configured source.
 pub const Encoder = struct {
     child: std.process.Child,

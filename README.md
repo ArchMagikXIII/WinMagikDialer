@@ -713,7 +713,8 @@ as a console program:
   ffmpeg is on `PATH` or `%FFMPEG_DIR%` names its folder, `ffmpeg.exe` and
   `ffplay.exe` are copied into the folder, so video works without installing
   them; `-NoFfmpeg` leaves them out for a smaller artifact, and the panel says
-  on its notice line when video is enabled but ffmpeg cannot be found. Plain
+  on its notice line when video is enabled but ffmpeg cannot be found, and
+  offers a `get video` button there that downloads both tools. Plain
   `voipdialer gui` still falls back to a browser tab when the app host is not
   used.
 
@@ -742,7 +743,10 @@ big for a file GitHub will take, so the installer offers to download them from
 the build the CI job already uses; answer no and the app installs as usual,
 without video, while `-WithFfmpeg` downloads them without asking and
 `-NoFfmpeg` never asks, for a scripted install. A fetched tool under 512 KB is
-treated as a broken download and removed. Running `windows\make-installer.ps1`
+treated as a broken download and removed. The panel offers the same download
+from its notice line with a `get video` button, which puts both tools into the
+app folder without running the installer again; `VOIPDIALER_FFMPEG_URL` points
+either download at a mirror or a local file. Running `windows\make-installer.ps1`
 with `-WithFfmpeg` still embeds the two tools for a machine with no network.
 The target machine needs the WebView2 runtime and .NET Framework 4.x, the same
 as the app itself.
@@ -754,7 +758,10 @@ neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
 binary and the app window run on Windows, and `windows\integration-test.ps1`
 covers the media paths end to end there against the fake PBX (signalling,
 stereo recording, local transcription through `ai.transcribe_cmd`, H.264 in
-both directions). Microphone and speaker audio through WASAPI still has not
+both directions), and drives `MagikDialer.exe` itself: it installs into a temp
+folder with a stand-in ffmpeg download and uninstalls again, except on a
+machine where the app is already installed. Microphone and speaker audio
+through WASAPI still has not
 been checked on real hardware, so treat local audio as untested.
 
 ## How it is put together

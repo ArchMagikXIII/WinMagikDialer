@@ -7,10 +7,10 @@
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
 # waiting, reading a stored transcript back (`transcript <id|last>`, and a piped
 # burst of `ipc` commands that used to be dropped), the daemon, a busy
-# `local_port` for every command that binds it, the panel's video notice, the
-# microphone probe behind the Setup tab's `test mic` button, and `doctor
-# --json`. Each scenario gets its own temp
-# directory and port.
+# `local_port` for every command that binds it, the panel's video notice and its
+# ffmpeg download, the single-file installer, the microphone probe behind the
+# Setup tab's `test mic` button, and `doctor --json`. Each scenario gets its own
+# temp directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
 # which daemon-stop.py sends because the event has to go to a process group.
@@ -643,22 +643,43 @@ try {
         New-DialerConfig -Path $cfg -Port 25567 -LocalPort 25577 -DataDir (Join-Path $dir 'data') `
             -Video $true -Register $false
 
+        # `get video` runs the download the installer offers. Point it at a
+        # stand-in zip so the fetch and the extract are checked without 213 MB:
+        # PowerShell reads the same file:// URI the installer's check uses.
+        $stage = Join-Path $dir 'stage'
+        New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin') | Out-Null
+        foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+            [System.IO.File]::WriteAllBytes((Join-Path $stage "bin\$name"), (New-Object byte[] 1MB))
+        }
+        $tools = Join-Path $dir 'tools.zip'
+        Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tools -Force
+        # The download writes beside the dialer under test, which is the build
+        # folder: remember what was there, so only the fetched copies go away.
+        $binDir = Split-Path -Parent $bin
+        $hadTools = @{}
+        foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+            $hadTools[$name] = Test-Path -LiteralPath (Join-Path $binDir $name)
+        }
+
         # The app hides the backend log, so the notice the page renders is the
         # only place a user learns that video cannot run. Start the panel with
         # no ffmpeg reachable and read what it serves and sends the page.
         $savedPath = $env:PATH
         $savedNoBrowser = $env:VOIPDIALER_NO_BROWSER
+        $savedToolsUrl = $env:VOIPDIALER_FFMPEG_URL
         $outLog = Join-Path $dir 'panel.out'
         $errLog = Join-Path $dir 'panel.err'
         $panel = $null
         try {
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
             $env:VOIPDIALER_NO_BROWSER = '1'
+            $env:VOIPDIALER_FFMPEG_URL = ([uri]$tools).AbsoluteUri
             $panel = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'panel') `
                 -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
         } finally {
             $env:PATH = $savedPath
             $env:VOIPDIALER_NO_BROWSER = $savedNoBrowser
+            $env:VOIPDIALER_FFMPEG_URL = $savedToolsUrl
         }
 
         $url = ''
@@ -688,6 +709,31 @@ try {
 
             Check ($page -match 'case "video_unavailable"') 'the served page renders the video notice'
             Check ($poll -match '"event":"video_unavailable"') 'the dialer hands the video notice to the page'
+            Check ($poll -match '"event":"video_unavailable","message":"[^"]+","fetch":true') 'the notice offers to fetch the tools'
+            Check ($page -match 'id="getvideo"') 'the served page has the get-video button'
+            Check ($page -match 'send\("video-tools"\)') 'the button asks the dialer for the tools'
+
+            # Then the button itself, as the page drives it: the command goes to
+            # api/command and the verdict arrives in the poll stream.
+            try {
+                Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
+                    -Body 'video-tools' -TimeoutSec 10 | Out-Null
+            } catch {}
+            $toolsPoll = ''
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+                try {
+                    $toolsPoll = (Invoke-WebRequest -UseBasicParsing -Uri ($url + 'api/poll?since=0') -TimeoutSec 5).Content
+                } catch { $toolsPoll = '' }
+                if ($toolsPoll -match '"type":"video_tools","state":"(done|failed)"') { break }
+                Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+            Check ($toolsPoll -match '"type":"video_tools","state":"done"') 'the dialer fetched the video tools'
+            foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+                $path = Join-Path $binDir $name
+                Check ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path).Length -gt 0)) "the fetched $name is beside the dialer"
+                if (-not $hadTools[$name]) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+            }
             try {
                 Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
                     -Body 'quit' -TimeoutSec 5 | Out-Null
@@ -1035,6 +1081,57 @@ try {
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 300
+    }
+
+    # --- the single-file installer ------------------------------------------
+    if (Test-Scenario 'installer') {
+        $dir = New-ScenarioDir 'installer'
+        $installer = Join-Path $root 'MagikDialer.exe'
+        $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoIPDialer'
+
+        # The installer records its folder in the Apps entry and refuses -Dir
+        # while that entry stands, so on a machine where the app is installed
+        # this scenario could only fail or disturb a real install.
+        if (-not (Test-Path -LiteralPath $installer)) {
+            Skip 'the tracked MagikDialer.exe installs into a chosen folder'
+        } elseif (Test-Path -LiteralPath $entry) {
+            Skip 'the tracked MagikDialer.exe installs into a chosen folder (VoIPDialer is already installed)'
+        } else {
+            $stage = Join-Path $dir 'stage'
+            New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin') | Out-Null
+            foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+                [System.IO.File]::WriteAllBytes((Join-Path $stage "bin\$name"), (New-Object byte[] 1MB))
+            }
+            # The installer downloads ffmpeg from the build CI uses; a stand-in
+            # zip keeps the round trip off the network.
+            $tools = Join-Path $dir 'tools.zip'
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tools -Force
+            $target = Join-Path $dir 'app'
+
+            $savedToolsUrl = $env:VOIPDIALER_FFMPEG_URL
+            try {
+                $env:VOIPDIALER_FFMPEG_URL = ([uri]$tools).AbsoluteUri
+                $run = Start-Process -FilePath $installer -Wait -PassThru `
+                    -ArgumentList @('-NoLaunch', '-WithFfmpeg', '-Dir', $target)
+            } finally {
+                $env:VOIPDIALER_FFMPEG_URL = $savedToolsUrl
+            }
+            Check ($run.ExitCode -eq 0) 'the installer exits 0'
+            Check (Test-Path -LiteralPath (Join-Path $target 'voipdialer-backend.exe')) 'it unpacks the app into the chosen folder'
+            foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
+                $path = Join-Path $target $name
+                Check ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path).Length -gt 0)) "the installer fetched $name"
+            }
+            $recorded = $null
+            try { $recorded = (Get-ItemProperty -LiteralPath $entry).InstallLocation } catch {}
+            Check ($recorded -eq $target) 'the Apps entry records the chosen folder'
+
+            Start-Process -FilePath $installer -Wait -ArgumentList @('-Uninstall')
+            Check (-not (Test-Path -LiteralPath $entry)) 'the uninstall removes the Apps entry'
+            $left = @(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ne 'dialer.toml' })
+            Check ($left.Count -eq 0) 'the uninstall keeps only dialer.toml'
+        }
     }
 
     # --- doctor --json ------------------------------------------------------

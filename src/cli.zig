@@ -2137,7 +2137,12 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                 .{tool},
             );
             defer allocator.free(text);
-            try ipcEventField(out, "video_unavailable", "message", text);
+            try out.writeAll("{\"type\":\"event\",\"event\":\"video_unavailable\",\"message\":");
+            try writeJsonString(out, text);
+            // The Windows build can fetch the tools itself, and the page turns
+            // that into a `get video` button; elsewhere the sentence is all
+            // there is to say.
+            try out.writeAll(if (video_mod.canFetchTools()) ",\"fetch\":true}\n" else "}\n");
         }
     }
 
@@ -2448,6 +2453,27 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try ipcTranscript(store, out, which);
         } else if (std.mem.eql(u8, cmd, "probe")) {
             try ipcProbe(allocator, cfg, out);
+        } else if (std.mem.eql(u8, cmd, "video-tools")) {
+            // The page's `get video` button: the same ffmpeg download the
+            // installer offers, run on the background thread so a 120 MB
+            // download never stalls the control channel.
+            if (job != null) {
+                try ipcEventField(out, "error", "message", "a background job is already running");
+                continue;
+            }
+            if (!video_mod.canFetchTools()) {
+                try ipcEventField(out, "error", "message", "video tools are fetched on Windows only - install ffmpeg and ffplay");
+                continue;
+            }
+            if (video_mod.missingTool(allocator, cfg.video.display) == null) {
+                try ipcEventField(out, "error", "message", "ffmpeg and ffplay are already installed");
+                continue;
+            }
+            job = startJob(cfg, .video_tools, "", "") catch |e| {
+                try ipcEventField(out, "error", "message", @errorName(e));
+                continue;
+            };
+            try out.writeAll("{\"type\":\"video_tools\",\"state\":\"started\"}\n");
         } else if (std.mem.eql(u8, cmd, "sync")) {
             if (job != null) {
                 try ipcEventField(out, "error", "message", "a background job is already running");
@@ -2484,7 +2510,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try writeJsonString(out, peer);
             try out.writeAll(",\"state\":\"started\"}\n");
         } else {
-            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, transcript, probe, sync, summary)");
+            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, transcript, probe, video-tools, sync, summary)");
         }
     }
 
@@ -2742,7 +2768,7 @@ fn threadTranscript(allocator: std.mem.Allocator, store: *Store, peer: []const u
 
 // --- background jobs for the panel ------------------------------------------
 
-const JobKind = enum { contacts, summary };
+const JobKind = enum { contacts, summary, video_tools };
 
 /// A long task (contact download, AI thread summary) on its own thread, so a
 /// slow HTTP server or model never stalls the control channel. Fields are
@@ -2808,6 +2834,7 @@ fn jobWorker(job: *Job, cfg: *const Config) void {
     switch (job.kind) {
         .contacts => syncContactsJob(cfg, alloc, job),
         .summary => summarizeThreadJob(cfg, alloc, job),
+        .video_tools => fetchToolsJob(job),
     }
     job.done.store(true, .release);
 }
@@ -2856,6 +2883,18 @@ fn syncContactsJob(cfg: *const Config, alloc: std.mem.Allocator, job: *Job) void
     util.info("contacts synced: {d} entries", .{job.count});
 }
 
+fn fetchToolsJob(job: *Job) void {
+    // The download is a 120 MB file and an extract; keep it off the thread that
+    // answers the panel. `fetchTools` hands back a sentence it allocated, which
+    // `Job.destroy` frees with the rest of the job's page-allocated fields.
+    if (video_mod.fetchTools(std.heap.page_allocator)) |message| {
+        job.text = message;
+        return;
+    }
+    job.ok = true;
+    util.info("video tools downloaded", .{});
+}
+
 fn summarizeThreadJob(cfg: *const Config, alloc: std.mem.Allocator, job: *Job) void {
     var client = ai.Client.init(alloc, cfg);
     if (!client.available()) {
@@ -2885,6 +2924,15 @@ fn emitJobResult(out: anytype, job: *Job) !void {
                 try writeJsonString(out, job.text);
                 try out.writeAll("}\n");
             }
+        },
+        .video_tools => {
+            try out.writeAll("{\"type\":\"video_tools\",\"state\":");
+            try writeJsonString(out, if (job.ok) "done" else "failed");
+            if (!job.ok) {
+                try out.writeAll(",\"message\":");
+                try writeJsonString(out, job.text);
+            }
+            try out.writeAll("}\n");
         },
         .summary => {
             try out.writeAll("{\"type\":\"summary\",\"peer\":");
