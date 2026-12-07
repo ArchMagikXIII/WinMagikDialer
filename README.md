@@ -720,7 +720,11 @@ to another x64 Windows machine and run it. It unpacks the app into
 `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps an existing `dialer.toml`, adds
 the Start Menu and Apps entries, and starts the app; `MagikDialer.exe
 -Uninstall` (or the Apps entry) removes it and keeps the config, and
-`-NoLaunch` installs without starting it. `windows\make-installer.ps1`
+`-NoLaunch` installs without starting it. `-Desktop` also puts a shortcut on
+the desktop, and `-Dir "D:\Apps\VoIP Dialer"` installs somewhere other than
+`%LOCALAPPDATA%\Programs\VoIPDialer`; an upgrade then lands in the folder the
+Apps entry records, and a `-Dir` naming a different folder asks for an
+uninstall first rather than leaving the old copy behind. `windows\make-installer.ps1`
 rebuilds the file from `dist\VoIPDialer` (`-SkipBuild` reuses the folder you
 have). The ffmpeg tools are left out by default because they are about
 220 MB together, so video on the target machine needs ffmpeg on `PATH`;

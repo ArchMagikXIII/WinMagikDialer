@@ -12,7 +12,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Windows app: copy it to another machine and run it. It installs per user into
   `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps an existing `dialer.toml`, adds
   the Start Menu and Apps entries, and starts the app; `-Uninstall` removes it
-  and keeps the config, `-NoLaunch` installs quietly. `windows\make-installer.ps1`
+  and keeps the config, `-NoLaunch` installs quietly, `-Desktop` also adds a
+  desktop shortcut, and `-Dir <folder>` installs outside
+  `%LOCALAPPDATA%\Programs\VoIPDialer` (an upgrade reuses the folder the Apps
+  entry records). `windows\make-installer.ps1`
   rebuilds it from `dist\VoIPDialer`, leaving the ~220 MB of ffmpeg tools out
   unless `-WithFfmpeg` asks for them.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies

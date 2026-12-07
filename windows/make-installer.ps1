@@ -5,7 +5,8 @@
 # machine that has never seen the checkout: run it and it installs into
 # %LOCALAPPDATA%\Programs\VoIPDialer, keeps an existing dialer.toml, adds the
 # Start Menu entry and the Apps entry, and starts the app. MagikDialer.exe
-# -Uninstall removes all of that and keeps the config.
+# -Uninstall removes all of that and keeps the config; -NoLaunch, -Desktop and
+# -Dir <folder> are the installer's own options (see MagikDialerInstaller.cs).
 #
 # ffmpeg.exe and ffplay.exe are left out by default (they are ~220 MB together,
 # and video then says it cannot run); -WithFfmpeg embeds them too.

@@ -6,9 +6,14 @@
 // existing dialer.toml, adds the Start Menu shortcut and the Apps entry, and
 // starts the app. `-Uninstall` removes all of that and keeps the config.
 //
-//   MagikDialer.exe             install (or upgrade) and launch
-//   MagikDialer.exe -NoLaunch   install without starting the app
-//   MagikDialer.exe -Uninstall  remove the app, shortcuts and Apps entry
+//   MagikDialer.exe                       install (or upgrade) and launch
+//   MagikDialer.exe -NoLaunch             install without starting the app
+//   MagikDialer.exe -Desktop              also put a shortcut on the desktop
+//   MagikDialer.exe -Dir "D:\Apps\Dialer"  install somewhere other than
+//                                         %LOCALAPPDATA%\Programs\VoIPDialer
+//   MagikDialer.exe -Uninstall            remove the app, shortcuts and Apps
+//                                         entry (the folder is whatever the
+//                                         Apps entry recorded)
 
 using System;
 using System.Diagnostics;
@@ -26,15 +31,10 @@ static class Program
     const string InstallerName = "MagikDialer.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VoIPDialer";
 
-    static string TargetDir
-    {
-        get
-        {
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs", "VoIPDialer");
-        }
-    }
+    // Chosen in Main: -Dir, or the folder an earlier install recorded in the
+    // Apps entry, or the per-user default.
+    static string TargetDir;
+    static bool DesktopShortcutWanted;
 
     static string AppExe
     {
@@ -64,16 +64,37 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        bool uninstall = false;
-        bool noLaunch = false;
-        foreach (string arg in args)
-        {
-            if (string.Equals(arg, "-Uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
-            if (string.Equals(arg, "-NoLaunch", StringComparison.OrdinalIgnoreCase)) noLaunch = true;
-        }
-
         try
         {
+            bool uninstall = false;
+            bool noLaunch = false;
+            string requestedDir = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                if (string.Equals(arg, "-Uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
+                else if (string.Equals(arg, "-NoLaunch", StringComparison.OrdinalIgnoreCase)) noLaunch = true;
+                else if (string.Equals(arg, "-Desktop", StringComparison.OrdinalIgnoreCase)) DesktopShortcutWanted = true;
+                else if (string.Equals(arg, "-Dir", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        throw new InvalidOperationException(
+                            "-Dir needs a folder: MagikDialer.exe -Dir \"D:\\Apps\\VoIP Dialer\"");
+                    }
+                    requestedDir = args[++i];
+                }
+            }
+
+            TargetDir = ResolveTargetDir(requestedDir);
+            string recorded = RecordedInstallDir();
+            if (!uninstall && requestedDir != null && recorded != null && !SamePath(recorded, TargetDir))
+            {
+                throw new InvalidOperationException(
+                    "VoIP Dialer is installed in " + recorded + ". Uninstall it first (" +
+                    InstallerName + " -Uninstall) to move it to " + TargetDir + ".");
+            }
+
             // A running app holds its own files open, so both directions need it
             // closed first - the same rule install-windows.ps1 enforces.
             if (Running())
@@ -95,6 +116,39 @@ static class Program
             MessageBox.Show(error.Message, DisplayName + " installer",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
+        }
+    }
+
+    // -Dir, or the folder an earlier install recorded, or the per-user default.
+    // A drive root is refused because uninstall empties this folder.
+    static string ResolveTargetDir(string requested)
+    {
+        string dir = string.IsNullOrEmpty(requested) ? RecordedInstallDir() : requested;
+        if (string.IsNullOrEmpty(dir))
+        {
+            dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "VoIPDialer");
+        }
+        string full = Path.GetFullPath(dir);
+        if (Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar)).Length == 0)
+        {
+            throw new InvalidOperationException(
+                "\"" + full + "\" is a drive root - pick a folder for the app, such as D:\\Apps\\VoIPDialer");
+        }
+        return full;
+    }
+
+    // The folder the Apps entry points at, so an upgrade lands on the copy that
+    // is already there instead of a second one in the default place.
+    static string RecordedInstallDir()
+    {
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallKey))
+        {
+            if (key == null) return null;
+            string recorded = key.GetValue("InstallLocation") as string;
+            if (string.IsNullOrEmpty(recorded) || !Directory.Exists(recorded)) return null;
+            return recorded;
         }
     }
 
@@ -144,6 +198,7 @@ static class Program
         }
 
         CreateShortcut(StartMenuShortcut);
+        if (DesktopShortcutWanted) CreateShortcut(DesktopShortcut);
         WriteUninstallEntry(installed);
     }
 
