@@ -438,6 +438,20 @@ try {
         $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $data 'recordings') -File -ErrorAction SilentlyContinue).Count
         Check ($leftovers -eq 1) 'the channel copies are cleaned up after transcription'
 
+        # The conversation list shows one line per thread, so a word written
+        # earlier is only findable through `--find`.
+        Write-Host '-- finding a message by what was written'
+        $findLog = Join-Path $dir 'inbox-find.log'
+        $code = Invoke-Cli -LogPath $findLog -Arguments @('--config', $cfg, 'inbox', '--find', 'server')
+        Check ($code -eq 0) 'inbox --find exits 0'
+        Check (Test-Log $findLog "messages match 'server'") 'it says how many messages match'
+        Check (Test-Log $findLog 'hello from server') 'the matching message is printed'
+        Check (-not (Test-Log $findLog 'hello from the dialer')) 'a message without the word is left out'
+        $findNoneLog = Join-Path $dir 'inbox-find-none.log'
+        $code = Invoke-Cli -LogPath $findNoneLog -Arguments @('--config', $cfg, 'inbox', '--find', 'nosuchword')
+        Check ($code -eq 0) 'a message search with no match still exits 0'
+        Check (Test-Log $findNoneLog "No messages match 'nosuchword'") 'and says that nothing matched'
+
         Write-Host '-- inbox'
         $code = Invoke-Cli -LogPath (Join-Path $dir 'inbox.log') -Arguments @('--config', $cfg, 'inbox', '1002')
         Check ($code -eq 0) 'inbox lists messages'
@@ -490,6 +504,7 @@ try {
         $code = Invoke-Cli -LogPath $searchLog -Arguments @('--config', $cfg, 'calls', 'recorded')
         Check ($code -eq 0) 'calls <words> exits 0'
         Check (Test-Log $searchLog "1 of 1 calls match 'recorded'") 'a word from the transcript finds the call'
+        Check (Test-Log $searchLog 'match: a recorded call') 'the listing names the line that matched'
         $missLog = Join-Path $dir 'calls-miss.log'
         $code = Invoke-Cli -LogPath $missLog -Arguments @('--config', $cfg, 'calls', 'nosuchword')
         Check ($code -eq 0) 'a search with no match still exits 0'
@@ -505,6 +520,7 @@ try {
             @{ DelayMs = 0; Line = 'transcript last' },
             @{ DelayMs = 0; Line = 'history 20 nosuchword' },
             @{ DelayMs = 0; Line = 'history 20 recorded' },
+            @{ DelayMs = 0; Line = 'threads server' },
             @{ DelayMs = 0; Line = 'quit' }
         )
         Check ($run.ExitCode -eq 0) 'a piped ipc burst exits cleanly'
@@ -514,6 +530,8 @@ try {
         Check ($historyAnswers -eq 2) "both filtered history commands answer ($historyAnswers of 2)"
         Check (Test-Log $burstLog '"type":"history","items":[]}') 'a word nobody said matches nothing'
         Check (Test-Log $burstLog '"type":"history","items":[{"id"') 'a word from the transcript finds the call'
+        Check (Test-Log $burstLog '"match":"a recorded call"') 'a filtered call row carries the line that matched'
+        Check (Test-LogRegex $burstLog '"type":"threads","items":\[\{"peer":"1002"[^}]*"last":"hello from server"') 'a filtered thread row shows the message that matched'
 
         Write-Host '-- encrypted call with SRTCP'
         $srtpCfg = Join-Path $dir 'dialer-srtp.toml'
@@ -1052,6 +1070,8 @@ try {
             Check ($page -match 'id="calltext"') 'the server page has the transcript pane'
             Check ($page -match 'button\[data-read\]') 'a call row offers its stored transcript'
             Check ($page -match 'id="callfind"') 'the calls tab has the find box'
+            Check ($page -match 'id="threadfind"') 'the messages tab has the find box'
+            Check ($page -match 'class="hit"') 'a filtered call row draws the line that matched'
 
             try {
                 Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
