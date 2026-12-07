@@ -706,6 +706,18 @@ its shortcuts and its Apps entry again with `-Uninstall`. The installed
 `dialer.toml` stays behind, so reinstalling keeps your server settings; delete
 the folder to remove the credentials from the disk.
 
+`MagikDialer.exe` in the repository root is that install as one file: copy it
+to another x64 Windows machine and run it. It unpacks the app into
+`%LOCALAPPDATA%\Programs\VoIPDialer`, keeps an existing `dialer.toml`, adds
+the Start Menu and Apps entries, and starts the app; `MagikDialer.exe
+-Uninstall` (or the Apps entry) removes it and keeps the config, and
+`-NoLaunch` installs without starting it. `windows\make-installer.ps1`
+rebuilds the file from `dist\VoIPDialer` (`-SkipBuild` reuses the folder you
+have). The ffmpeg tools are left out by default because they are about
+220 MB together, so video on the target machine needs ffmpeg on `PATH`;
+`-WithFfmpeg` embeds them. The target machine needs the WebView2 runtime
+and .NET Framework 4.x, the same as the app itself.
+
 G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are
 installed. The config is looked up in `%APPDATA%/voipdialer/dialer.toml` when

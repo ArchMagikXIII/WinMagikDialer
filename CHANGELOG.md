@@ -8,6 +8,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `MagikDialer.exe` ships in the repository as a single-file installer of the
+  Windows app: copy it to another machine and run it. It installs per user into
+  `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps an existing `dialer.toml`, adds
+  the Start Menu and Apps entries, and starts the app; `-Uninstall` removes it
+  and keeps the config, `-NoLaunch` installs quietly. `windows\make-installer.ps1`
+  rebuilds it from `dist\VoIPDialer`, leaving the ~220 MB of ffmpeg tools out
+  unless `-WithFfmpeg` asks for them.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to
