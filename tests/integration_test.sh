@@ -689,6 +689,32 @@ check "transcript last prints both labelled blocks" "$?"
 grep -q "Talk time: Me " "$tmp12/read.log"
 check "transcript last keeps the talk-time line" "$?"
 
+# Opt-in `ai.split_turns`: the recording is cut into utterances and the
+# transcriber runs once per turn, so the labels come from the turn files rather
+# than from the two sides. Each turn file is scratch and has to be gone after.
+echo "== turns interleaved by silence =="
+cat > "$tmp12/bin/turns.sh" <<'SH'
+#!/bin/sh
+# Stand-in model for the turn files: the name says which turn it was given.
+case "$1" in
+    *.turn.*) printf 'turn %s' "$(basename "$1" | sed 's/.*\.\([0-9]*\)\.wav$/\1/')" ;;
+    *) printf 'one block' ;;
+esac
+SH
+chmod +x "$tmp12/bin/turns.sh"
+sed -e 's/^\[ai\]$/[ai]\nsplit_turns = true/' \
+    -e "s#^transcribe_cmd = .*#transcribe_cmd = \"$tmp12/bin/turns.sh {wav}\"#" \
+    -e 's#/tmp/voipdialer-e2e-stereo/data#/tmp/voipdialer-e2e-turns/data#' \
+    "$tmp12/dialer.toml" > "$tmp12/turns.toml"
+( sleep 3; echo "s"; sleep 1; echo "h" ) \
+    | PATH="$tmp12/bin:$PATH" "$bin" --config "$tmp12/turns.toml" call 1002 > "$tmp12/turns.log" 2>&1
+check "the split-turns call exits cleanly" "$?"
+turns_calls=/tmp/voipdialer-e2e-turns/data/calls.jsonl
+grep -q 'Me: turn ' "$turns_calls" 2>/dev/null && grep -q 'Peer: turn ' "$turns_calls" 2>/dev/null
+check "each side's utterance is labelled from its turn file" "$?"
+leftover_turns=$(ls /tmp/voipdialer-e2e-turns/data/recordings/*.turn.*.wav 2>/dev/null | wc -l)
+[ "${leftover_turns:-0}" -eq 0 ]; check "the turn WAVs are scratch, not recordings" "$?"
+
 # `doctor --capture` records one second from the configured source. The same
 # stand-in `parec` answers, so the check has to see a level, not silence.
 PATH="$tmp12/bin:$PATH" "$bin" --config "$tmp12/dialer.toml" doctor --capture > "$tmp12/doctor.log" 2>&1

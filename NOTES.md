@@ -13,8 +13,8 @@ Last updated: 2026-12-07.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
-bash tests/integration_test.sh  # 97 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 133 tests passed"
+bash tests/integration_test.sh  # 100 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 72 checks, the browser panel's HTTP API
@@ -163,6 +163,13 @@ minutes, all after the call has ended. Shipping it needs a budget (split the
 turns that fit and leave the rest as one block per side) and a judgement on
 chunk quality, which wants real call recordings rather than a newsreel sample.
 Both are open.
+
+That budget now exists: `ai.split_turns` is off by default, cuts up to 60
+turns, and leaves a busier recording as one block per side (see
+"Interleaving the turns, behind a setting"). The chunk-quality judgement
+still asks for real recordings; what shipped was checked against a synthetic
+three-turn file and one stereo call from the fake PBX, not against a real
+conversation.
 
 Splitting costs one more pass over a call's length of audio per side. Measured
 here with `ggml-base.en` on a 55 s clip repeated from the jfk sample: two runs
@@ -369,10 +376,40 @@ newest match. Both panels put a find box above the conversation list (180 ms
 of quiet in the browser panel, a 200 ms `Timer` in Quickshell) and send the
 same words on Enter.
 
+### Interleaving the turns, behind a setting
+
+`ai.split_turns` (off by default) uses `audio.splitTurns`: each channel is
+followed on its own, a turn opens on the first 20 ms block above the speech
+floor and closes after 350 ms of quiet, and turns under 250 ms are dropped as
+clicks or breaths. Each turn becomes a mono WAV beside the recording, and the
+turns run through the transcriber in start order, so the labels alternate the
+way the call did instead of printing one block per side.
+
+Why it is not the default is cost, measured here with `whisper-cli` and
+`ggml-base.en` (three runs per shape, wall clock): a run takes 883-911 ms for
+a 2 s utterance and 892-896 ms for a 12 s side - starting the model dominates
+a short file. Block mode on a 12 s call is two runs (~1.8 s); four turns are
+four runs (~3.6 s), so a 20-turn call is about 18 s. A recording with more
+than `audio.max_turns` (60) is not cut up at all, so a very busy call falls
+back to the block transcript rather than starting sixty processes.
+
+The rest of the path is unchanged: `splitStereo` still runs first - it is what
+says both sides were heard, raises the mirror warning, and measures the peaks
+for the talk-time line - and the turn WAVs are deleted with the side copies. A
+mono recording and a one-sided call never take this path, and the setting is
+in the settings JSON, so saving from a panel does not drop it.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
-- `zig build test --summary all`: 129/129. Thirteen more alongside the four
+- `zig build test --summary all`: 133/133. Four cover the turn splitter:
+  `splitTurns` cuts a 3 s stereo file into me/peer/me in start order with
+  +-20 ms starts and each WAV mono at 8 kHz, ~600 ms long and carrying its own
+  side's sample; a silent file is not cut; a 16 s file with 100 turns is
+  refused rather than run; and the AI test with `split_turns` transcribes
+  three utterances into `Me: first words` / `Peer: second words` /
+  `Me: third words` plus `Talk time: Me 1s, Peer 1s`, leaving no
+  `call.wav.turn.N.wav` behind. Thirteen more alongside the four
   below: a stereo WAV splits back into its two sides with the right peaks, a
   mono one is not split at all, a stereo call with both sides audible comes
   back as `Me:`/`Peer:` plus `Talk time`, a silent side is skipped and leaves
@@ -397,7 +434,13 @@ same words on Enter.
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
 - `tests/panel_test.sh` 72/72, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 97/0. Two more cover the matching line:
+  `tests/integration_test.sh` 100/0. Three more cover `ai.split_turns`
+  end-to-end: a second stereo call with the setting on runs the fake
+  transcriber once per turn file, the stored transcript carries a labelled
+  `Me: turn N` and `Peer: turn N`, and no `*.turn.N.wav` is left in the
+  recordings directory. (Both fake sources hold one continuous tone, so that
+  call is two turns - the interleaving itself is what the unit tests pin.)
+  Two more cover the matching line:
   `calls recorded` prints `match: a recorded call` under the call, and the
   filtered `history` row carries `"match":"a recorded call"`; the panel suite
   checks that a search answer carries a `match` field (null here, since those

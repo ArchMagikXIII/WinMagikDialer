@@ -50,7 +50,8 @@ pub const Client = struct {
     /// on its own and the text can say who spoke. A side that never rose above
     /// the silence floor is skipped, and a call with one voice in it is not
     /// labelled at all; a mono file (an older recording) goes through in one
-    /// piece.
+    /// piece. With `ai.split_turns` each side is cut at its own silences instead,
+    /// so the labels alternate by turn rather than printing one block per side.
     pub fn transcribeWav(self: *Client, wav_path: []const u8) ![]u8 {
         if (!self.cfg.ai.enabled) return Error.Disabled;
         if (!self.canTranscribe()) return Error.MissingApiKey;
@@ -63,6 +64,11 @@ pub const Client = struct {
     /// (about -42 dBFS): a telephone line hums well under it, speech is far
     /// above.
     const silence_floor: i32 = 256;
+
+    /// With `ai.split_turns`, a turn ends after this much silence on its side
+    /// and one shorter than `turn_min_ms` is a click rather than a word.
+    const turn_gap_ms: u32 = 350;
+    const turn_min_ms: u32 = 250;
 
     /// Transcribe each side of a stereo recording separately, labelled as `Me`
     /// and `Peer` when both sides spoke. Null when the file is not stereo.
@@ -105,6 +111,20 @@ pub const Client = struct {
         const labelled = heard_me and heard_peer;
         var out = std.ArrayList(u8).init(allocator);
         errdefer out.deinit();
+        // Opt-in: one block per side cannot show the back and forth, so with
+        // `ai.split_turns` each utterance is cut out and transcribed on its
+        // own, in the order it was spoken. Each turn is a model run, which is
+        // why this is off unless asked for.
+        if (labelled and self.cfg.ai.split_turns) {
+            if (try self.transcribeTurns(wav_path)) |text| {
+                defer self.allocator.free(text);
+                if (text.len > 0) {
+                    try out.appendSlice(text);
+                    try appendTalkTime(&out, peaks);
+                    return try out.toOwnedSlice();
+                }
+            }
+        }
         // A call that opens with the far end ("hello?") should read that way;
         // a margin keeps room noise from deciding who started it.
         if (labelled and peerSpokeFirst(peaks)) {
@@ -115,6 +135,32 @@ pub const Client = struct {
             if (heard_peer) try self.appendSide(&out, if (labelled) "Peer" else null, peer_path);
         }
         if (labelled) try appendTalkTime(&out, peaks);
+        return try out.toOwnedSlice();
+    }
+
+    /// Cut the recording into turns and transcribe each one, so the lines
+    /// alternate the way the call did. Null when the file cannot be cut into a
+    /// sensible number of turns (not stereo, no speech, or more than
+    /// `audio.max_turns`); the caller then prints one block per side.
+    fn transcribeTurns(self: *Client, wav_path: []const u8) !?[]u8 {
+        const prefix = try std.fmt.allocPrint(self.allocator, "{s}.turn", .{wav_path});
+        defer self.allocator.free(prefix);
+
+        const turns = audio.splitTurns(self.allocator, wav_path, prefix, turn_gap_ms, turn_min_ms) catch |e| {
+            util.warn("cannot cut {s} into turns: {s}", .{ wav_path, @errorName(e) });
+            return null;
+        } orelse return null;
+        defer {
+            // The turn files are scratch, and deinit deletes each one.
+            for (turns) |t| t.deinit(self.allocator);
+            self.allocator.free(turns);
+        }
+
+        var out = std.ArrayList(u8).init(self.allocator);
+        errdefer out.deinit();
+        for (turns) |t| {
+            try self.appendSide(&out, if (t.side == .me) "Me" else "Peer", t.path);
+        }
         return try out.toOwnedSlice();
     }
 
@@ -697,6 +743,68 @@ test "a stereo call is transcribed side by side and labelled" {
 
     // The channel copies are scratch files, not a second recording.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav", .{}));
+}
+
+test "turns are labelled in the order they were spoken" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+
+    // Me, peer, me again: the block-per-side transcript cannot show that, and
+    // this is what `ai.split_turns` is for.
+    var w = try audio.WavWriter.createWithChannels(wav_path, 8000, 2);
+    var frame: [4]u8 = undefined;
+    var i: usize = 0;
+    while (i < 24000) : (i += 1) {
+        const ms = i * 1000 / 8000;
+        const me: i16 = if (ms < 600 or (ms >= 2400 and ms < 3000)) 3000 else 0;
+        const peer: i16 = if (ms >= 1200 and ms < 1800) 4000 else 0;
+        std.mem.writeInt(i16, frame[0..2], me, .little);
+        std.mem.writeInt(i16, frame[2..4], peer, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+
+    // The path is appended to the command, so it arrives as $1, and the turn
+    // number is in the name.
+    try tmp.dir.writeFile(.{ .sub_path = "turn.sh", .data = 
+        \\case "$1" in
+        \\  *.turn.0.wav) printf 'first words' ;;
+        \\  *.turn.1.wav) printf 'second words' ;;
+        \\  *.turn.2.wav) printf 'third words' ;;
+        \\  *) printf 'whole side' ;;
+        \\esac
+        \\
+    });
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    cfg.ai.split_turns = true;
+    cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "sh {s}/turn.sh", .{dir_path});
+    defer allocator.free(cfg.ai.transcribe_cmd);
+
+    var client = Client.init(allocator, &cfg);
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(
+        "Me: first words\n\nPeer: second words\n\nMe: third words\n\nTalk time: Me 1s, Peer 1s",
+        text,
+    );
+
+    // The turn WAVs are scratch: nothing is left beside the recording.
+    for ([_][]const u8{ "call.wav.turn.0.wav", "call.wav.turn.1.wav", "call.wav.turn.2.wav" }) |name| {
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(name, .{}));
+    }
 }
 
 test "a one-sided call is transcribed without labels" {

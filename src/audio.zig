@@ -458,6 +458,215 @@ fn copyChannels(
     return peaks;
 }
 
+/// Which side of the call a turn belongs to: the microphone (left) or the far
+/// end (right).
+pub const TurnSide = enum { me, peer };
+
+/// One utterance cut out of a stereo recording: one side speaking between two
+/// silences, with a mono WAV of its own. `deinit` deletes that WAV - it is
+/// scratch for the transcriber, not a second recording.
+pub const Turn = struct {
+    path: []u8,
+    start_ms: u32,
+    side: TurnSide,
+
+    pub fn deinit(self: Turn, allocator: std.mem.Allocator) void {
+        std.fs.cwd().deleteFile(self.path) catch {};
+        allocator.free(self.path);
+    }
+};
+
+/// More turns than this and the recording is not cut up at all. Every turn is
+/// one transcriber run, so a call this busy would spend more time in the model
+/// than in the conversation; the caller falls back to one block per side.
+pub const max_turns = 60;
+
+const TurnRange = struct {
+    start_ms: u32,
+    end_ms: u32,
+    side: TurnSide,
+};
+
+const TurnScan = struct {
+    side: TurnSide,
+    open: bool = false,
+    start_ms: u32 = 0,
+    quiet_ms: u32 = 0,
+};
+
+/// Cut a stereo recording into turns: each side is followed on its own, a turn
+/// opens on the first 20 ms block above the speech floor and closes after
+/// `gap_ms` of silence, and turns shorter than `min_ms` are dropped as clicks
+/// or breaths. The turns come back in the order they started, each with a
+/// mono WAV written next to `prefix` (`<prefix>.0.wav`, ...).
+///
+/// Null when the file is not stereo, holds no turn, or holds more than
+/// `max_turns` of them; the caller then transcribes the two sides in one block
+/// each. This walk does not keep the recording in memory.
+pub fn splitTurns(
+    allocator: std.mem.Allocator,
+    src_path: []const u8,
+    prefix: []const u8,
+    gap_ms: u32,
+    min_ms: u32,
+) !?[]Turn {
+    const src = try std.fs.cwd().openFile(src_path, .{});
+    defer src.close();
+
+    const info = readWavInfoFile(src) catch |e| switch (e) {
+        WavError.NotAWavFile, WavError.UnsupportedFormat => return null,
+        else => return e,
+    };
+    if (!info.isStereo()) return null;
+
+    var ranges = std.ArrayList(TurnRange).init(allocator);
+    defer ranges.deinit();
+    try scanTurns(src, info, gap_ms, min_ms, &ranges);
+    if (ranges.items.len == 0 or ranges.items.len > max_turns) return null;
+    std.mem.sort(TurnRange, ranges.items, {}, struct {
+        fn lessThan(_: void, a: TurnRange, b: TurnRange) bool {
+            if (a.start_ms != b.start_ms) return a.start_ms < b.start_ms;
+            return @intFromEnum(a.side) < @intFromEnum(b.side);
+        }
+    }.lessThan);
+
+    var turns = std.ArrayList(Turn).init(allocator);
+    errdefer {
+        for (turns.items) |t| t.deinit(allocator);
+        turns.deinit();
+    }
+    for (ranges.items, 0..) |range, n| {
+        const path = try std.fmt.allocPrint(allocator, "{s}.{d}.wav", .{ prefix, n });
+        writeTurn(src, info, range, path) catch |e| {
+            allocator.free(path);
+            return e;
+        };
+        turns.append(.{ .path = path, .start_ms = range.start_ms, .side = range.side }) catch |e| {
+            allocator.free(path);
+            return e;
+        };
+    }
+    return try turns.toOwnedSlice();
+}
+
+fn scanTurns(
+    file: std.fs.File,
+    info: WavInfo,
+    gap_ms: u32,
+    min_ms: u32,
+    out: *std.ArrayList(TurnRange),
+) !void {
+    try file.seekTo(info.data_offset);
+
+    const block_frames = @max(1, info.rate / 50);
+    const block_ms: u32 = @intCast(@max(1, block_frames * 1000 / info.rate));
+    var scans = [_]TurnScan{ .{ .side = .me }, .{ .side = .peer } };
+    var sum = [_]f64{ 0, 0 };
+    var run: usize = 0;
+    var frames_seen: u64 = 0;
+    var block_index: u64 = 0;
+    var scratch: [16 * 1024]u8 = undefined;
+
+    var remaining = info.data_len;
+    while (remaining >= 4) {
+        const want: usize = @intCast(@min(remaining, @as(u64, scratch.len)));
+        const usable = want - (want % 4);
+        const n = try file.readAll(scratch[0..usable]);
+        if (n == 0) break;
+        remaining -= n;
+        frames_seen += n / 4;
+
+        const frames = n / 4;
+        var i: usize = 0;
+        while (i < frames) : (i += 1) {
+            const left = std.mem.readInt(i16, scratch[i * 4 ..][0..2], .little);
+            const right = std.mem.readInt(i16, scratch[i * 4 + 2 ..][0..2], .little);
+            const lf: f64 = @floatFromInt(left);
+            const rf: f64 = @floatFromInt(right);
+            sum[0] += lf * lf;
+            sum[1] += rf * rf;
+            run += 1;
+            if (run == block_frames) {
+                const at_ms: u32 = @intCast(@min(block_index * @as(u64, block_ms), std.math.maxInt(u32)));
+                for (0..2) |s| {
+                    try turnBlock(out, &scans[s], blockIsVoiced(sum[s], run), at_ms, block_ms, gap_ms, min_ms);
+                }
+                block_index += 1;
+                run = 0;
+                sum = .{ 0, 0 };
+            }
+        }
+    }
+
+    // Whatever is still open ends with the file, trailing silence included.
+    const file_ms: u32 = @intCast(@min(frames_seen * 1000 / info.rate, std.math.maxInt(u32)));
+    for (0..2) |s| {
+        if (scans[s].open) try finishTurn(out, &scans[s], file_ms, min_ms);
+    }
+}
+
+fn turnBlock(
+    out: *std.ArrayList(TurnRange),
+    scan: *TurnScan,
+    voiced: bool,
+    at_ms: u32,
+    block_ms: u32,
+    gap_ms: u32,
+    min_ms: u32,
+) !void {
+    if (voiced) {
+        if (!scan.open) {
+            scan.open = true;
+            scan.start_ms = at_ms;
+        }
+        scan.quiet_ms = 0;
+        return;
+    }
+    if (!scan.open) return;
+    scan.quiet_ms +|= block_ms;
+    if (scan.quiet_ms < gap_ms) return;
+    // The turn ended where the last voiced block did, not where the silence
+    // was noticed; the trailing quiet is not part of the words.
+    try finishTurn(out, scan, at_ms + block_ms - scan.quiet_ms, min_ms);
+}
+
+fn finishTurn(out: *std.ArrayList(TurnRange), scan: *TurnScan, end_ms: u32, min_ms: u32) !void {
+    defer scan.* = .{ .side = scan.side };
+    if (end_ms <= scan.start_ms) return;
+    if (end_ms - scan.start_ms < min_ms) return;
+    try out.append(.{ .start_ms = scan.start_ms, .end_ms = end_ms, .side = scan.side });
+}
+
+/// Write one turn's channel as a mono WAV: only its frames, only the side that
+/// was speaking, so the transcriber hears one voice.
+fn writeTurn(file: std.fs.File, info: WavInfo, range: TurnRange, path: []const u8) !void {
+    const rate: u64 = info.rate;
+    const start_frame = @as(u64, range.start_ms) * rate / 1000;
+    var want_frames = (@as(u64, range.end_ms) - range.start_ms) * rate / 1000;
+    try file.seekTo(info.data_offset + start_frame * 4);
+
+    var w = try WavWriter.createWithRate(path, info.rate);
+    // The turn file is scratch: a header that cannot be finished is not worth
+    // failing the call for, and the caller deletes it either way.
+    errdefer w.close() catch {};
+
+    var scratch: [16 * 1024]u8 = undefined;
+    var mono: [4096]i16 = undefined;
+    while (want_frames > 0) {
+        const chunk: usize = @intCast(@min(want_frames, mono.len));
+        const n = try file.readAll(scratch[0 .. chunk * 4]);
+        const got = n / 4;
+        if (got == 0) break;
+        for (0..got) |i| {
+            const at = if (range.side == .me) i * 4 else i * 4 + 2;
+            mono[i] = std.mem.readInt(i16, scratch[at..][0..2], .little);
+        }
+        try w.writeSamples(mono[0..got]);
+        want_frames -= got;
+    }
+    try w.close();
+}
+
 test "pcm/g711 frame conversion round trip" {
     var pcm: [frame_pcm_bytes]u8 = undefined;
     var sample: i16 = -2000;
@@ -728,4 +937,90 @@ test "speech time and the first word are measured per side" {
     const quiet = (try splitStereo(std.testing.allocator, silent_path, left_path, right_path)).?;
     try std.testing.expectEqual(@as(?u32, null), quiet.left_speech.first_ms);
     try std.testing.expectEqual(@as(u32, 0), quiet.left_speech.voiced_ms);
+}
+
+test "a stereo recording is cut into turns in the order they were spoken" {
+    const allocator = std.testing.allocator;
+    const path = "zig-cache-test-audio-turns.wav";
+    var w = try WavWriter.createWithChannels(path, 8000, 2);
+    var frame: [4]u8 = undefined;
+    var i: usize = 0;
+    while (i < 24000) : (i += 1) {
+        const ms = i * 1000 / 8000;
+        const me: i16 = if (ms < 600 or (ms >= 2400 and ms < 3000)) 3000 else 0;
+        const peer: i16 = if (ms >= 1200 and ms < 1800) 4000 else 0;
+        std.mem.writeInt(i16, frame[0..2], me, .little);
+        std.mem.writeInt(i16, frame[2..4], peer, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+    defer std.fs.cwd().deleteFile(path) catch {};
+
+    const turns = (try splitTurns(allocator, path, "zig-cache-test-audio-turn", 350, 250)).?;
+    defer {
+        for (turns) |t| t.deinit(allocator);
+        allocator.free(turns);
+    }
+
+    // Two turns from the microphone and one from the peer, in time order, not
+    // one list per side.
+    try std.testing.expectEqual(@as(usize, 3), turns.len);
+    try std.testing.expectEqual(TurnSide.me, turns[0].side);
+    try std.testing.expectEqual(TurnSide.peer, turns[1].side);
+    try std.testing.expectEqual(TurnSide.me, turns[2].side);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), @as(f64, @floatFromInt(turns[0].start_ms)), 20);
+    try std.testing.expectApproxEqAbs(@as(f64, 1200), @as(f64, @floatFromInt(turns[1].start_ms)), 20);
+    try std.testing.expectApproxEqAbs(@as(f64, 2400), @as(f64, @floatFromInt(turns[2].start_ms)), 20);
+
+    // Each turn is a mono copy of its own side, 600 ms long, so the model
+    // hears one voice and no silence between turns.
+    for (turns) |t| {
+        const info = try readWavInfo(t.path);
+        try std.testing.expectEqual(@as(u16, 1), info.channels);
+        try std.testing.expectEqual(@as(u32, 8000), info.rate);
+        try std.testing.expectApproxEqAbs(@as(f64, 9600), @as(f64, @floatFromInt(info.data_len)), 320);
+
+        const f = try std.fs.cwd().openFile(t.path, .{});
+        defer f.close();
+        try f.seekTo(info.data_offset);
+        var sample: [2]u8 = undefined;
+        if (try f.readAll(&sample) != sample.len) return error.TestUnexpectedResult;
+        const want: i16 = if (t.side == .me) 3000 else 4000;
+        try std.testing.expectEqual(want, std.mem.readInt(i16, &sample, .little));
+    }
+}
+
+test "a recording with nothing to cut up is not cut" {
+    const allocator = std.testing.allocator;
+    const path = "zig-cache-test-audio-turns-quiet.wav";
+    var w = try WavWriter.createWithChannels(path, 8000, 2);
+    var frame: [4]u8 = [_]u8{0} ** 4;
+    var i: usize = 0;
+    while (i < 8000) : (i += 1) try w.writePcm(&frame);
+    try w.close();
+    defer std.fs.cwd().deleteFile(path) catch {};
+
+    try std.testing.expect((try splitTurns(allocator, path, "zig-cache-test-audio-none", 350, 250)) == null);
+}
+
+test "a call with too many turns falls back instead of running a model per turn" {
+    const allocator = std.testing.allocator;
+    const path = "zig-cache-test-audio-turns-busy.wav";
+    var w = try WavWriter.createWithChannels(path, 8000, 2);
+    var frame: [4]u8 = undefined;
+    var i: usize = 0;
+    // 16 s of 80 ms slots: me, silence, peer, silence - a turn every 320 ms,
+    // which is 100 turns, past the 60 a transcript may cost.
+    while (i < 8000 * 16) : (i += 1) {
+        const slot = (i * 1000 / 8000) / 80;
+        const me: i16 = if (slot % 4 == 0) 3000 else 0;
+        const peer: i16 = if (slot % 4 == 2) 3000 else 0;
+        std.mem.writeInt(i16, frame[0..2], me, .little);
+        std.mem.writeInt(i16, frame[2..4], peer, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+    defer std.fs.cwd().deleteFile(path) catch {};
+
+    try std.testing.expect((try splitTurns(allocator, path, "zig-cache-test-audio-busy", 60, 40)) == null);
 }

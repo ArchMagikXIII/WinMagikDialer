@@ -74,6 +74,9 @@ transcribe_model = "whisper-1"
 # language below, e.g. "whisper-cli -m ggml-base.en.bin -f {wav} -l {lang}".
 transcribe_cmd = ""
 transcribe_timeout_secs = 900  # stop a transcriber that runs this long; 0 = forever
+# Cut each side at its own silences and transcribe every turn, so the labels
+# alternate the way the call did; each turn is one transcriber run (~1 s).
+split_turns = false
 language = "en"
 max_tokens = 400
 auto_summarize = true      # summarize as soon as a recorded call ends

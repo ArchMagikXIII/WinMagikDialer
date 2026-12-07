@@ -79,6 +79,10 @@ pub const Config = struct {
         /// forever. Generous on purpose: it bounds a wedged process, it does
         /// not race a slow model.
         transcribe_timeout_secs: u32 = 900,
+        /// Cut each side at its own silences and transcribe every utterance, so
+        /// a transcript follows the turns. Off by default: each turn is one
+        /// transcriber run, which costs about a second per utterance.
+        split_turns: bool = false,
         language: []const u8 = "en",
         max_tokens: u32 = 400,
         auto_summarize: bool = true,
@@ -261,6 +265,7 @@ pub fn load(allocator: std.mem.Allocator, explicit_path: ?[]const u8) !Config {
         .transcribe_model = t.getString("ai.transcribe_model", "whisper-1"),
         .transcribe_cmd = t.getString("ai.transcribe_cmd", ""),
         .transcribe_timeout_secs = clampU32(t.getInt("ai.transcribe_timeout_secs", 900)),
+        .split_turns = t.getBool("ai.split_turns", false),
         .language = t.getString("ai.language", "en"),
         .max_tokens = clampU32(t.getInt("ai.max_tokens", 400)),
         .auto_summarize = t.getBool("ai.auto_summarize", true),

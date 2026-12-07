@@ -170,6 +170,7 @@ ShellRoot {
     { key: "ai.transcribe_model", label: "Transcribe model", kind: "text" },
     { key: "ai.transcribe_cmd", label: "Local transcribe command", kind: "text" },
     { key: "ai.transcribe_timeout_secs", label: "Transcribe timeout (s)", kind: "number" },
+    { key: "ai.split_turns", label: "Split turns at silences (slow)", kind: "bool" },
     { key: "ai.language", label: "Language", kind: "text" },
     { key: "ai.max_tokens", label: "Max tokens", kind: "number" },
     { key: "ai.auto_summarize", label: "Summarise calls", kind: "bool" },

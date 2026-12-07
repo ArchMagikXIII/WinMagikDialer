@@ -71,6 +71,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the call's transcript. No API key and no upload are involved, so
   `whisper-cli -m ggml-base.en.bin -f {wav} -l {lang}` is enough for
   transcripts; summaries still need the OpenAI-compatible endpoint.
+- `ai.split_turns` (default `false`): cut each side of a recording at its own
+  silences and transcribe every utterance, so the `Me:`/`Peer:` lines
+  alternate the way the call did instead of printing one block per side. Each
+  turn is one transcriber run (about a second with a local model), so it is
+  opt-in; a recording with more than 60 turns is left to the block transcript.
 - `ai.transcribe_timeout_secs` (default 900, `0` waits forever): a local
   transcriber that runs longer is sent `SIGTERM`, then `SIGKILL` a second
   later, and the call keeps no transcript. `doctor` shows the limit.

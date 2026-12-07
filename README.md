@@ -439,6 +439,7 @@ model = "gpt-4o-mini"          # chat model
 transcribe_model = "whisper-1" # speech-to-text model
 transcribe_cmd = ""            # local transcriber instead (see below)
 transcribe_timeout_secs = 900  # stop a local transcriber after this long
+split_turns = false            # cut the call into turns, one model run each
 ```
 
 Each call is recorded to `storage.dir/recordings/*.wav`; when the call ends the
@@ -479,17 +480,22 @@ stored text along with the number and the summary, and prints `match: <line>`
 under a row so the reason it is in the list is visible; the Calls tab's find box
 asks the dialer the same question and shows the same line.
 
-The blocks are per side, not per turn: each side is transcribed in one piece,
-so turns within a side are not separated. The side that clearly spoke first is
-printed first (the far end on an answered call, the local side when you dial),
-and the closing line says how long each side held speech, which a summary can
-weigh along with the words. Segment timestamps look like they would give real
-turns, but `whisper-cli` starts a side that opens with silence at 0:00 and
+By default the blocks are per side, not per turn: each side is transcribed in
+one piece, so turns within a side are not separated, and the side that clearly
+spoke first is printed first (the far end on an answered call, the local side
+when you dial). `ai.split_turns = true` changes that: each side is cut at its
+own silences (a turn ends after 350 ms of quiet, and anything under 250 ms is
+a click) and every utterance is transcribed on its own, so the lines alternate
+the way the call did. A call with more than 60 turns is not cut up at all -
+that would be sixty model runs for one transcript - and falls back to the
+blocks above.
+
+Turning it on costs one model run per turn: a run takes about 0.9 s with
+`whisper-cli` and `ggml-base.en` here whether the file is a 2 s utterance or a
+12 s side, because starting the model dominates, so a 20-turn call is roughly
+18 s instead of two runs. Segment timestamps look like they would give turns
+for free, but `whisper-cli` starts a side that opens with silence at 0:00 and
 reports whole 30 s windows, so joining on them would invent turn changes.
-Splitting each side at its own silences and running the transcriber per
-utterance does recover the real turn order, but every utterance costs a model
-run of about a second, so it stays a measured next step (see `NOTES.md`)
-rather than a promise here.
 
 A side that never rises above the silence floor is skipped, so a call with one
 voice in it gets an unlabelled transcript, and an older mono recording goes
@@ -605,8 +611,8 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 129 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 97 end-to-end checks against a fake UDP SIP server
+zig build test                 # 133 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 100 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 72 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
@@ -844,7 +850,8 @@ RTP sockets and threads for capture, playback, recording, and optional video.
   stdout is the transcript). Speaker labels come from the two recording
   channels, not from the model: the sides are transcribed one after the other
   and joined as one block per side, the one that spoke first leading, with no
-  word timestamps. Talk time comes from 20 ms blocks above the speech floor, so
+  word timestamps (`ai.split_turns` cuts them into turns instead, at one model
+  run per turn). Talk time comes from 20 ms blocks above the speech floor, so
   it is time spent talking rather than words, and it is rounded to the second.
   With an open microphone the peer's voice arrives on the local channel too, so
   headphones or echo cancellation matter - the dialer warns when the two

@@ -28,10 +28,10 @@ pub const keys = [_][]const u8{
     "video.height",               "video.fps",            "video.display",
     "ai.enabled",                 "ai.base_url",          "ai.api_key",
     "ai.model",                   "ai.transcribe_model",  "ai.transcribe_cmd",
-    "ai.transcribe_timeout_secs", "ai.language",          "ai.max_tokens",
-    "ai.auto_summarize",          "dial.auto_answer",     "dial.ring_timeout_secs",
-    "dial.strip_prefix",          "dial.dial_prefix",     "contacts.url",
-    "contacts.tls_verify",        "storage.dir",
+    "ai.transcribe_timeout_secs", "ai.split_turns",       "ai.language",
+    "ai.max_tokens",              "ai.auto_summarize",    "dial.auto_answer",
+    "dial.ring_timeout_secs",     "dial.strip_prefix",    "dial.dial_prefix",
+    "contacts.url",               "contacts.tls_verify",  "storage.dir",
 };
 
 /// The config as one JSON object, no surrounding envelope.
@@ -78,6 +78,7 @@ pub fn toJson(allocator: std.mem.Allocator, cfg: *const Config) ![]u8 {
     try out.str("ai.transcribe_model", cfg.ai.transcribe_model);
     try out.str("ai.transcribe_cmd", cfg.ai.transcribe_cmd);
     try out.num("ai.transcribe_timeout_secs", cfg.ai.transcribe_timeout_secs);
+    try out.flag("ai.split_turns", cfg.ai.split_turns);
     try out.str("ai.language", cfg.ai.language);
     try out.num("ai.max_tokens", cfg.ai.max_tokens);
     try out.flag("ai.auto_summarize", cfg.ai.auto_summarize);
@@ -144,6 +145,7 @@ pub fn apply(cfg: *Config, arena: std.mem.Allocator, text: []const u8) Error!voi
     if (try str(arena, obj, "ai.transcribe_model")) |v| next.ai.transcribe_model = v;
     if (try str(arena, obj, "ai.transcribe_cmd")) |v| next.ai.transcribe_cmd = v;
     if (try num(obj, "ai.transcribe_timeout_secs")) |v| next.ai.transcribe_timeout_secs = try count(v);
+    if (try flag(obj, "ai.split_turns")) |v| next.ai.split_turns = v;
     if (try str(arena, obj, "ai.language")) |v| next.ai.language = v;
     if (try num(obj, "ai.max_tokens")) |v| next.ai.max_tokens = try count(v);
     if (try flag(obj, "ai.auto_summarize")) |v| next.ai.auto_summarize = v;
@@ -282,6 +284,7 @@ pub fn save(cfg: *const Config) !void {
     try keyString(w, "transcribe_model", cfg.ai.transcribe_model);
     try keyString(w, "transcribe_cmd", cfg.ai.transcribe_cmd);
     try w.print("transcribe_timeout_secs = {d}\n", .{cfg.ai.transcribe_timeout_secs});
+    try w.print("split_turns = {s}\n", .{boolText(cfg.ai.split_turns)});
     try keyString(w, "language", cfg.ai.language);
     try w.print("max_tokens = {d}\n", .{cfg.ai.max_tokens});
     try w.print("auto_summarize = {s}\n", .{boolText(cfg.ai.auto_summarize)});
