@@ -11,6 +11,7 @@ const devices = @import("devices.zig");
 const panel = @import("panel.zig");
 const codec = @import("codec.zig");
 const ai = @import("ai.zig");
+const audio = @import("audio.zig");
 const contacts_mod = @import("contacts.zig");
 const http = @import("http.zig");
 const util = @import("util.zig");
@@ -176,8 +177,10 @@ fn printUsage() !void {
         \\                        call history with summaries; the words filter it
         \\  transcript <id|last>  print the stored transcript of a call
         \\  summarize <id|last>   transcribe + summarize a recorded call
-        \\  doctor [--json]         check config, tools, codecs, server and AI settings
-        \\                        (--json prints the same checks on stdout)
+        \\  doctor [--json] [--capture] [--transcribe]
+        \\                        check config, tools, codecs, server and AI settings
+        \\                        (--json prints the checks on stdout; --capture
+        \\                        records a second, --transcribe times a model run)
         \\  audio-test [--seconds N]
         \\                        record from the mic and play a test tone
         \\  shell                 interactive mode (default)
@@ -631,16 +634,76 @@ fn captureProbe(allocator: std.mem.Allocator, cfg: *Config, report: *DoctorRepor
     }
 }
 
+/// A second of tone as a mono 8 kHz WAV. The probe only needs a file for the
+/// transcriber to open; what the file holds is not the point.
+fn writeProbeWav(path: []const u8) !void {
+    var w = try audio.WavWriter.createWithChannels(path, 8000, 1);
+    var frame: [2]u8 = undefined;
+    var i: usize = 0;
+    while (i < 8000) : (i += 1) {
+        std.mem.writeInt(i16, frame[0..2], if (i % 8 < 4) 8000 else -8000, .little);
+        try w.writePcm(&frame);
+    }
+    try w.close();
+}
+
+/// One timed transcriber run on that second of tone. With `ai.split_turns` a
+/// call costs one run per turn, and starting the model is most of what a run
+/// costs, so one measurement says what the setting would cost here. Only
+/// `doctor --transcribe` does this: it runs the user's command, which a plain
+/// doctor run should not.
+fn transcribeProbe(allocator: std.mem.Allocator, cfg: *Config, report: *DoctorReport) !void {
+    if (!cfg.ai.enabled or cfg.ai.transcribe_cmd.len == 0) {
+        report.missing("transcriber probe: no ai.transcribe_cmd to time", .{});
+        return;
+    }
+
+    const dir = try util.tempDir(allocator);
+    defer allocator.free(dir);
+    const rand = try util.randomHex(allocator, 4);
+    defer allocator.free(rand);
+    const name = try std.fmt.allocPrint(allocator, "voipdialer-doctor-{s}.wav", .{rand});
+    defer allocator.free(name);
+    const path = try std.fs.path.join(allocator, &.{ dir, name });
+    defer allocator.free(path);
+    // A failed probe leaves nothing behind either.
+    defer std.fs.cwd().deleteFile(path) catch {};
+
+    writeProbeWav(path) catch |e| {
+        report.missing("transcriber probe: cannot write a scratch WAV in {s} ({s})", .{ dir, @errorName(e) });
+        return;
+    };
+
+    var client = ai.Client.init(allocator, cfg);
+    const started = util.monoMs();
+    const text = client.transcribeWav(path) catch |e| {
+        report.failed("transcriber probe: the command failed ({s}) - a call would keep no transcript", .{@errorName(e)});
+        return;
+    };
+    defer allocator.free(text);
+    const run_s = @as(f64, @floatFromInt(util.monoMs() - started)) / 1000.0;
+
+    report.ok("transcriber probe: one run took {d:.1}s on a one-second file", .{run_s});
+    if (cfg.ai.split_turns) {
+        report.ok("at that rate a 10-turn call is about {d:.1}s of transcription, one run per turn", .{run_s * 10});
+    } else {
+        report.ok("turn splitting is off, so a call is at most two runs ({d:.1}s)", .{run_s * 2});
+    }
+}
+
 fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
     var json = false;
     var probe = false;
+    var transcribe = false;
     for (args) |arg| {
         if (std.mem.eql(u8, arg, "--json")) {
             json = true;
         } else if (std.mem.eql(u8, arg, "--capture")) {
             probe = true;
+        } else if (std.mem.eql(u8, arg, "--transcribe")) {
+            transcribe = true;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            std.debug.print("usage: voipdialer doctor [--json] [--capture]\n", .{});
+            std.debug.print("usage: voipdialer doctor [--json] [--capture] [--transcribe]\n", .{});
             return 0;
         } else {
             util.warn("ignoring unknown option '{s}'", .{arg});
@@ -765,11 +828,17 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
         } else {
             report.ok("summaries: {s} ({s})", .{ cfg.ai.base_url, cfg.ai.model });
         }
+        if (cfg.ai.split_turns) {
+            report.ok("turn splitting: on - one transcriber run per turn", .{});
+        } else {
+            report.missing("turn splitting: off - one run per side, however many turns", .{});
+        }
     } else if (cfg.ai.api_key.len == 0) {
         report.failed("ai.enabled but ai.api_key is empty", .{});
     } else {
         report.ok("{s} ({s})", .{ cfg.ai.base_url, cfg.ai.model });
     }
+    if (transcribe) try transcribeProbe(allocator, cfg, &report);
 
     if (resolved != null and target.host.len > 0) {
         report.heading("server");
@@ -833,6 +902,56 @@ test "a monitor source is recognised by its device name" {
     try std.testing.expect(isMonitorSource("alsa_output.usb-Plantronics_Blackwire-00.analog-stereo.monitor"));
     try std.testing.expect(!isMonitorSource("alsa_input.usb-Plantronics_Blackwire-00.mono-fallback"));
     try std.testing.expect(!isMonitorSource(""));
+}
+
+test "the transcriber probe times one run and extrapolates it" {
+    const allocator = std.testing.allocator;
+    var cfg = Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    cfg.ai.split_turns = true;
+    // Windows has no `sh`, and the probe only needs a command that succeeds.
+    cfg.ai.transcribe_cmd = if (comptime builtin.os.tag == .windows)
+        "cmd.exe /C \"echo probe text\""
+    else
+        "sh -c \"printf 'probe text'\"";
+
+    var report = DoctorReport.init(allocator, "dialer.toml", true);
+    defer report.deinit();
+    report.begin();
+    report.heading("AI");
+    try transcribeProbe(allocator, &cfg, &report);
+
+    try std.testing.expect(report.all_ok);
+    try std.testing.expectEqual(@as(usize, 2), report.checks.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, report.checks.items[0].message, "one run took ") != null);
+    // With the setting on, the second line says what ten turns cost.
+    try std.testing.expect(std.mem.indexOf(u8, report.checks.items[1].message, "10-turn call") != null);
+}
+
+test "the transcriber probe has nothing to time without a command" {
+    const allocator = std.testing.allocator;
+    var cfg = Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+
+    var report = DoctorReport.init(allocator, "dialer.toml", true);
+    defer report.deinit();
+    report.begin();
+    report.heading("AI");
+    try transcribeProbe(allocator, &cfg, &report);
+
+    // Nothing to time is not a failure: the rest of the report still stands.
+    try std.testing.expect(report.all_ok);
+    try std.testing.expectEqualStrings("transcriber probe: no ai.transcribe_cmd to time", report.checks.items[0].message);
 }
 
 test "a missing check does not fail the run" {
@@ -1661,6 +1780,11 @@ fn cmdCalls(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
         if (ai.transcriptTalkTime(rec.transcript)) |talk| {
             std.debug.print("        talk time: {s}\n", .{talk});
         }
+        // How many times the transcriber ran for this call: one per utterance
+        // with `ai.split_turns`, one per side without it.
+        if (ai.transcriptTurns(rec.transcript)) |turns| {
+            std.debug.print("        turns: {d}\n", .{turns});
+        }
         // What matched, unless it is the line above anyway: a transcript line
         // is the useful one, since the summary's first line is already shown.
         if (query.items.len > 0) {
@@ -1748,6 +1872,9 @@ fn cmdSummarize(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args:
         util.info("no speech detected in {s}", .{call.recording});
         return 0;
     }
+    // The turns are also the transcriber runs, which is what a split
+    // transcript costs more of.
+    if (ai.transcriptTurns(transcript)) |turns| util.info("transcribed {d} turns", .{turns});
 
     // A local transcriber needs no key, so a transcript on its own is a
     // complete result here: only the summary needs the chat endpoint.

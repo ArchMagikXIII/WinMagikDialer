@@ -29,11 +29,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   downloads the same build into the app folder on a background thread, says
   when video is ready, and can be pressed again after a failure.
   `VOIPDIALER_FFMPEG_URL` overrides the source here too, and the Windows suite
-  checks the button with a stand-in zip.
+  checks the button with a stand-in zip. While it runs the notice counts the
+  seconds, because a line that never changes reads as a hang: any other message
+  takes the line over, and the result replaces the count.
 - The Windows suite installs `MagikDialer.exe` into a temp folder with a
   stand-in ffmpeg download, checks the folder and the Apps entry, and
   uninstalls it again; the check is skipped on a machine that already has the
   app installed, where the installer would refuse a second folder.
+  `-Installer <exe>` points the scenario at a freshly built copy, which is what
+  the Windows CI job runs instead of keeping its own copy of the round trip.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to
@@ -79,6 +83,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ai.transcribe_timeout_secs` (default 900, `0` waits forever): a local
   transcriber that runs longer is sent `SIGTERM`, then `SIGKILL` a second
   later, and the call keeps no transcript. `doctor` shows the limit.
+- `doctor --transcribe` times one run of `ai.transcribe_cmd` on a one-second
+  scratch WAV and reports the rate, with a per-call estimate when
+  `ai.split_turns` is on - one run per turn is what that setting costs. The AI
+  section of any `doctor` run also says whether turn splitting is on. Plain
+  `doctor` never runs the command, and a remote endpoint is never called.
 - `voipdialer redial`, and `redial` / `r` in the interactive shell: call the
   peer of the most recent call record, incoming or missed included, the way a
   desk phone's redial key works. With no history it says so and exits 1.
@@ -110,10 +119,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A filtered call row shows `match: <line>`, read out of the summary or the
   stored transcript, so the listing says why the call is there; `history`
   carries it as `match` (`null` when no single line holds a word) and both
-  panels draw it under the row.
+  panels draw it under the row with the searched-for words marked in it.
 - `voipdialer calls` prints `talk time: Me 12s, Peer 9s` under a call once it
   has a transcript, read back from the stored text rather than kept a second
-  time in the call record.
+  time in the call record, and `turns: N` under a labelled one: the number of
+  turns the transcript was cut into, which is the number of transcriber runs
+  it cost (one per utterance with `ai.split_turns`, one per side without it).
+  `voipdialer summarize` logs the same count after transcribing.
 - The GUI call list (`gui/shell.qml` and `gui/panel.html`) shows that talk
   time under each call that has a transcript, from the same `talk` field the
   `history` snapshot now carries.

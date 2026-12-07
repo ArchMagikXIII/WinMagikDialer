@@ -198,6 +198,40 @@ ShellRoot {
     if (proc.running) proc.write(cmd + "\n")
   }
 
+  // Rich text for the match line, so the words that were searched for stand
+  // out. The line comes from a stored transcript, so everything is escaped.
+  function escapeHtml(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  }
+
+  function markWords(text, query) {
+    var raw = String(text)
+    var lower = raw.toLowerCase()
+    var words = String(query || "").toLowerCase().split(/\s+/)
+    var spans = []
+    for (var w = 0; w < words.length; w++) {
+      if (words[w].length === 0) continue
+      var at = lower.indexOf(words[w])
+      while (at >= 0) {
+        spans.push([at, at + words[w].length])
+        at = lower.indexOf(words[w], at + words[w].length)
+      }
+    }
+    if (spans.length === 0) return escapeHtml(raw)
+    spans.sort(function (a, b) { return a[0] - b[0] })
+    var out = ""
+    var pos = 0
+    for (var i = 0; i < spans.length; i++) {
+      if (spans[i][0] < pos) continue // already inside a marked word
+      out += escapeHtml(raw.substring(pos, spans[i][0]))
+        + "<font color=\"" + root.accent + "\"><b>"
+        + escapeHtml(raw.substring(spans[i][0], spans[i][1])) + "</b></font>"
+      pos = spans[i][1]
+    }
+    return out + escapeHtml(raw.substring(pos))
+  }
+
   function settingValue(key) {
     var value = settingsValues[key]
     return value === undefined || value === null ? "" : String(value)
@@ -1891,15 +1925,18 @@ ShellRoot {
                     }
 
                     // Why the row is in a filtered list: the line of the
-                    // summary or the stored transcript that held the words.
+                    // summary or the stored transcript that held the words,
+                    // with those words marked. Rich text cannot elide, so a
+                    // line too long for the row is clipped instead.
                     Text {
                       Layout.fillWidth: true
                       visible: String(modelData.match || "").length > 0
-                      text: "match: " + (modelData.match || "")
+                      text: root.markWords("match: " + (modelData.match || ""), root.callFind)
+                      textFormat: Text.RichText
                       color: root.subtext
                       font.pixelSize: 10
                       font.family: "monospace"
-                      elide: Text.ElideRight
+                      clip: true
                     }
                   }
 

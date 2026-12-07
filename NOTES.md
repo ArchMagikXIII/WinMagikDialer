@@ -399,10 +399,20 @@ for the talk-time line - and the turn WAVs are deleted with the side copies. A
 mono recording and a one-sided call never take this path, and the setting is
 in the settings JSON, so saving from a panel does not drop it.
 
+Because the price is per run, `doctor --transcribe` measures one run rather
+than trusting the number above from another machine: it writes a second of tone
+to `$TMPDIR` (mono 8 kHz, deleted on every path), runs `ai.transcribe_cmd` on
+it once and reports the wall clock, then says what ten turns would cost when
+`ai.split_turns` is on (at most two runs when it is off). The measurement is
+startup-dominated by construction, which is exactly what a turn costs; the
+content of the file does not matter, and a remote endpoint is never asked. A
+plain `doctor` only says whether the setting is on - it never starts a model -
+and a probe with no `transcribe_cmd` is a `[ ]`, not a failure.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
-- `zig build test --summary all`: 133/133. Four cover the turn splitter:
+- `zig build test --summary all`: 137/137. Four cover the turn splitter:
   `splitTurns` cuts a 3 s stereo file into me/peer/me in start order with
   +-20 ms starts and each WAV mono at 8 kHz, ~600 ms long and carrying its own
   side's sample; a silent file is not cut; a 16 s file with 100 turns is
@@ -422,7 +432,14 @@ in the settings JSON, so saving from a panel does not drop it.
   `2m 05s`; a `.monitor` device name is recognised; and the `Talk time:` line
   is read back out of a stored transcript (label stripped, `\r` tolerated, a
   transcript without one and a mere mention of the words both answer null).
-  Four from the first
+  Three more are new with the probes: `transcribeProbe` times a `sh -c`
+  stand-in and reports `one run took` plus a 10-turn estimate with
+  `split_turns` on, reports `no ai.transcribe_cmd to time` as a missing check
+  that leaves `all_ok` true, and `util.tempDir` answers a directory the caller
+  owns (a path can be joined onto it). The transcript reader also answers the
+  turn count now: two labelled blocks are 2, the alternating split form is 3,
+  a line that mentions `Me:` mid-sentence does not add one, and plain or empty
+  text answers null. Four from the first
   cut: the
   command is split
   and quoted and `{wav}`/`{lang}` are substituted; a command without `{wav}`
@@ -433,8 +450,8 @@ in the settings JSON, so saving from a panel does not drop it.
   `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
-- `tests/panel_test.sh` 72/72, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 100/0. Three more cover `ai.split_turns`
+- `tests/panel_test.sh` 73/73, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 106/0. Three more cover `ai.split_turns`
   end-to-end: a second stereo call with the setting on runs the fake
   transcriber once per turn file, the stored transcript carries a labelled
   `Me: turn N` and `Peer: turn N`, and no `*.turn.N.wav` is left in the
@@ -444,7 +461,11 @@ in the settings JSON, so saving from a panel does not drop it.
   `calls recorded` prints `match: a recorded call` under the call, and the
   filtered `history` row carries `"match":"a recorded call"`; the panel suite
   checks that a search answer carries a `match` field (null here, since those
-  calls were not recorded) and that the page draws it. Seven of the new checks
+  calls were not recorded) and that the page draws it and marks the words. Two
+  more read the turn count back: `turns: 2` under the stereo call and
+  `transcribed 2 turns` from `summarize last`. Four cover the transcriber
+  probe: a timed run, the `turn splitting: on` line, the 10-turn estimate, and
+  that a plain `doctor` starts no model. Seven of the new checks
   hold the inbox
   search: `inbox --find server` prints `1 of 3 messages match 'server'` with
   only that message under it, `--find nosuchword` says

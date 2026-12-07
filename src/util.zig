@@ -252,6 +252,18 @@ pub fn envVar(allocator: std.mem.Allocator, key: []const u8) ?[]const u8 {
     return std.posix.getenv(key);
 }
 
+/// A directory for files that belong to no one: `$TMPDIR`, `%TEMP%`/`%TMP%`,
+/// or `/tmp`. The caller owns the string, since `envVar` only allocates on
+/// Windows and a borrowed one could not be freed safely.
+pub fn tempDir(allocator: std.mem.Allocator) ![]u8 {
+    for ([_][]const u8{ "TMPDIR", "TEMP", "TMP" }) |key| {
+        const dir = envVar(allocator, key) orelse continue;
+        defer if (builtin.os.tag == .windows) allocator.free(dir);
+        if (dir.len > 0) return allocator.dupe(u8, dir);
+    }
+    return allocator.dupe(u8, "/tmp");
+}
+
 /// The user's home directory: `$HOME`, or `%USERPROFILE%` on Windows.
 pub fn homeDir(allocator: std.mem.Allocator) ?[]const u8 {
     if (envVar(allocator, "HOME")) |home| return home;
@@ -366,4 +378,15 @@ test "environment lookup finds a variable the process has" {
     defer arena.deinit();
     try std.testing.expect(envVar(arena.allocator(), "PATH") != null);
     try std.testing.expect(envVar(arena.allocator(), "VOIPDIALER_TEST_UNSET_VAR") == null);
+}
+
+test "there is always a temp directory, and the caller owns it" {
+    // With every variable unset it still answers, which is what a doctor run
+    // on a stripped-down machine needs.
+    const dir = try tempDir(std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    try std.testing.expect(dir.len > 0);
+    const name = try std.fs.path.join(std.testing.allocator, &.{ dir, "file.wav" });
+    defer std.testing.allocator.free(name);
+    try std.testing.expect(std.mem.endsWith(u8, name, "file.wav"));
 }

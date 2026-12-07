@@ -9,7 +9,8 @@
 # burst of `ipc` commands that used to be dropped), the daemon, a busy
 # `local_port` for every command that binds it, the panel's video notice and its
 # ffmpeg download, the single-file installer, the microphone probe behind the
-# Setup tab's `test mic` button, and `doctor --json`. Each scenario gets its own
+# Setup tab's `test mic` button, `doctor --json`, and the timed `--transcribe`
+# probe. Each scenario gets its own
 # temp directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
@@ -20,12 +21,14 @@
 # skipped without one; the receive side decodes with ffplay on SDL's dummy video
 # driver, so no window opens.
 #
-# Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core]
+# Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core] [-Installer <exe>]
 
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
-    [string]$Only = ''
+    [string]$Only = '',
+    # The installer to round-trip; CI passes the copy it just built.
+    [string]$Installer = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1142,7 +1145,7 @@ else:
     # --- the single-file installer ------------------------------------------
     if (Test-Scenario 'installer') {
         $dir = New-ScenarioDir 'installer'
-        $installer = Join-Path $root 'MagikDialer.exe'
+        $installer = if ($Installer) { $Installer } else { Join-Path $root 'MagikDialer.exe' }
         $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoIPDialer'
 
         # The installer records its folder in the Apps entry and refuses -Dir
@@ -1225,6 +1228,26 @@ else:
         $errSize = 0
         if (Test-Path -LiteralPath $errorPath) { $errSize = (Get-Item -LiteralPath $errorPath).Length }
         Check ($errSize -eq 0) 'doctor --json prints nothing on stderr'
+
+        # `doctor --transcribe` times one run of `ai.transcribe_cmd`, which is
+        # what `ai.split_turns` multiplies by the number of turns. The model is
+        # a stand-in here, so this checks the plumbing and the sentences, not
+        # how fast a real model starts.
+        $transcriber = Join-Path $dir 'doctor-transcribe.py'
+        Set-Content -LiteralPath $transcriber -Value 'print("probe text", end="")' -Encoding ascii
+        $aiCfg = Join-Path $dir 'dialer-ai.toml'
+        $aiModel = $transcriber.Replace('\', '/')
+        New-DialerConfig -Path $aiCfg -Port 25562 -LocalPort 25574 -DataDir (Join-Path $dir 'ai-data') `
+            -Register $false -SplitTurns $true -TranscribeCmd "python $aiModel {wav}"
+        $plainLog = Join-Path $dir 'doctor-plain.log'
+        $null = Invoke-Cli -LogPath $plainLog -Arguments @('--config', $aiCfg, 'doctor')
+        Check (Test-Log $plainLog 'turn splitting: on') 'doctor says turn splitting is on'
+        Check (-not (Test-Log $plainLog 'transcriber probe')) 'a plain doctor run starts no transcriber'
+        $aiLog = Join-Path $dir 'doctor-transcribe.log'
+        $null = Invoke-Cli -LogPath $aiLog -Arguments @('--config', $aiCfg, 'doctor', '--transcribe')
+        Check (Test-Log $aiLog 'transcriber probe: one run took ') 'doctor --transcribe times one transcriber run'
+        Check (Test-Log $aiLog 'at that rate a 10-turn call is about ') 'and turns that timing into a per-call estimate'
+        Check (-not (Test-Log $aiLog 'no ai.transcribe_cmd to time')) 'the probe found the command to time'
 
         Stop-FakeServer $server
     }

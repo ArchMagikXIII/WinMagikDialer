@@ -326,6 +326,8 @@ check "a word the call holds keeps it in the list" "$?"
 poll | grep '"type":"history"' | tail -1 | grep -q '"match":'
 check "a row carries the matching line, null without a transcript" "$?"
 grep -q 'match: ' "$tmp/page.html"; check "the page draws the matching line under a row" "$?"
+grep -q 'function markWords' "$tmp/page.html"
+check "the page marks the words that matched in that line" "$?"
 before=$(histories)
 post "history 20 nosuchword" > /dev/null
 wait_history "$before"; check "a search that matches nothing is answered" "$?"

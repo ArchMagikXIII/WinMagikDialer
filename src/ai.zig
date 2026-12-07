@@ -367,6 +367,21 @@ pub fn transcriptTalkTime(transcript: []const u8) ?[]const u8 {
     return found;
 }
 
+/// How many turns a labelled transcript holds, counted from its `Me:`/`Peer:`
+/// blocks: a block-per-side transcript has two, and `ai.split_turns` one per
+/// utterance, which is also the number of times the transcriber ran. Null when
+/// the transcript carries no labels at all (mono audio, or plain text from a
+/// remote transcriber).
+pub fn transcriptTurns(transcript: []const u8) ?usize {
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, transcript, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.startsWith(u8, trimmed, "Me: ") or std.mem.startsWith(u8, trimmed, "Peer: ")) count += 1;
+    }
+    return if (count == 0) null else count;
+}
+
 /// `12s`, or `2m 05s` once a call is long: rounded to the nearest second, which
 /// is as honest as 20 ms blocks allow.
 fn formatDuration(buf: []u8, ms: u32) []const u8 {
@@ -1032,6 +1047,23 @@ test "durations read as seconds and as minutes plus seconds" {
     try std.testing.expectEqualStrings("59s", formatDuration(&buf, 59_400));
     try std.testing.expectEqualStrings("1m 00s", formatDuration(&buf, 59_700));
     try std.testing.expectEqualStrings("2m 05s", formatDuration(&buf, 125_000));
+}
+
+test "a transcript reports how many turns it was cut into" {
+    // One block per side is two turns, and each one was a transcriber run.
+    try std.testing.expectEqual(
+        @as(usize, 2),
+        transcriptTurns("Me: hi there\n\nPeer: hello\n\nTalk time: Me 12s, Peer 9s").?,
+    );
+    // Split turns: the labels alternate, so the count is the runs there were.
+    try std.testing.expectEqual(
+        @as(usize, 3),
+        transcriptTurns("Me: one\n\nPeer: two\n\nMe: three\n\nTalk time: Me 2s, Peer 1s").?,
+    );
+    // A line that merely mentions a label, and text with no labels at all.
+    try std.testing.expectEqual(@as(usize, 1), transcriptTurns("Peer: the Me: was wrong").?);
+    try std.testing.expect(transcriptTurns("hello there") == null);
+    try std.testing.expect(transcriptTurns("") == null);
 }
 
 test "the talk time is read back out of a stored transcript" {

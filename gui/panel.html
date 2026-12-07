@@ -226,6 +226,11 @@
     flex-basis: 100%; color: var(--sub); font-size: 11px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* The words the search was for, inside the line that matched. */
+  .list li .hit mark {
+    background: var(--yellow); color: #11111b;
+    border-radius: 3px; padding: 0 1px;
+  }
   .bubbles { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
   .bubble {
     max-width: 82%; padding: 8px 11px;
@@ -527,6 +532,60 @@ function esc(value) {
   ));
 }
 
+// The line a call matched on, with the words that were searched for marked.
+// The text is escaped here piece by piece rather than before, so a line that
+// holds "<" cannot inject markup and the marks survive the escaping.
+function markWords(text, query) {
+  const spans = [];
+  const lower = String(text).toLowerCase();
+  for (const word of String(query).toLowerCase().split(/\s+/)) {
+    if (word.length === 0) continue;
+    for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) {
+      spans.push([at, at + word.length]);
+    }
+  }
+  if (spans.length === 0) return esc(text);
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let at = 0;
+  for (const [start, end] of spans) {
+    if (start < at) continue; // already inside a marked word
+    out += esc(String(text).slice(at, start)) + "<mark>" + esc(String(text).slice(start, end)) + "</mark>";
+    at = end;
+  }
+  return out + esc(String(text).slice(at));
+}
+
+// A video-tools download takes minutes and the panel only hears when it starts
+// and ends, so the notice counts the seconds itself: a line that never changes
+// reads as a hang. Any other message takes the line over and stops the count;
+// the `done` or `failed` event still reports what happened.
+let downloadTimer = null;
+
+function stopDownloadNotice() {
+  if (downloadTimer !== null) {
+    clearInterval(downloadTimer);
+    downloadTimer = null;
+  }
+}
+
+function startDownloadNotice() {
+  stopDownloadNotice();
+  notice("downloading ffmpeg for video - 0s so far");
+  const began = Date.now();
+  const tick = () => {
+    if (!String(S.notice).startsWith("downloading ffmpeg")) {
+      stopDownloadNotice();
+      return;
+    }
+    const secs = Math.round((Date.now() - began) / 1000);
+    const clock = secs < 60 ? secs + "s"
+      : Math.floor(secs / 60) + "m " + String(secs % 60).padStart(2, "0") + "s";
+    notice("downloading ffmpeg for video - " + clock + " so far");
+  };
+  downloadTimer = setInterval(tick, 1000);
+}
+
 function setHTML(selector, html) {
   if (rendered[selector] === html) return;
   rendered[selector] = html;
@@ -708,7 +767,7 @@ function renderCalls() {
     // Why a filtered row is here: the line the dialer found the words on. It is
     // under the row rather than in a tail, because it is the longest part.
     const hit = c.match && String(c.match).length > 0
-      ? '<span class="hit">match: ' + esc(c.match) + "</span>" : "";
+      ? '<span class="hit">match: ' + markWords(c.match, S.historyQuery) + "</span>" : "";
     return '<li data-peer="' + esc(c.peer) + '"' + (hit ? ' class="wrap"' : "") + ">" +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
       (c.talk ? '<span class="tail" title="who spoke for how long">' + esc(c.talk) + "</span>" : "") +
@@ -994,11 +1053,13 @@ function handleLine(msg) {
       break;
     case "video_tools":
       if (msg.state === "started") {
-        notice("downloading ffmpeg for video - this takes a few minutes");
+        startDownloadNotice();
         $("#getvideo").classList.add("hidden");
       } else if (msg.state === "done") {
+        stopDownloadNotice();
         notice("video tools installed - video works on the next call");
       } else {
+        stopDownloadNotice();
         notice("video tools failed: " + String(msg.message || "?"), true);
         $("#getvideo").classList.remove("hidden");
       }
