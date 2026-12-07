@@ -8,6 +8,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Video works without a system-wide ffmpeg: `build-windows.ps1` copies
+  `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
+  backend, and the dialer runs a copy beside itself before it falls back to
+  `PATH` (`doctor` reports the same file).
+- `voipdialer daemon` stops gracefully on Windows: Ctrl+C, Ctrl+Break or a
+  closing console take the `SIGTERM` path, so the call is hung up, the
+  registration dropped, `daemon: stopped` logged and the exit code is 0.
+- The Windows end-to-end suite exercises that stop with `CTRL_BREAK_EVENT`
+  (`windows/daemon-stop.py`), and checks that `register` exits 1 with only the
+  busy-port sentence.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
@@ -19,8 +29,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fatal: AddressInUse`. The bind now prints the sentence the frontends print
   (`… already in use - another voipdialer is probably running; stop it, or set
   server.local_port = 0 in <config>`) and the daemon exits 1 on it. `register`
-  and the interactive commands print the same sentence (they still end on the
-  generic `fatal:` line).
+  now exits 1 on it without the trailing `fatal:` line; `call`, `sms` and the
+  shell still end on the generic line.
 - `voipdialer gui` started quickshell on a pinned `server.local_port` that
   another instance already held, so the panel appeared with a dialer that had
   died of `AddressInUse`. It now names the busy port and exits 1 before

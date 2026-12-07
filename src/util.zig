@@ -143,6 +143,29 @@ pub fn waitSocketReadable(sock: std.posix.socket_t, ms: u32) bool {
     return true;
 }
 
+/// A tool installed next to the dialer itself, if there is one: `<exe dir>/
+/// ffmpeg.exe` on Windows, `<exe dir>/ffmpeg` elsewhere. Video runs this copy
+/// before it falls back to `PATH`, so a copy that ships with the app is the one
+/// that runs, and `doctor` reports the same file instead of calling ffmpeg
+/// missing. Zig looks a bare command name up on Windows in `PATH` only, never
+/// beside the executable.
+pub fn toolBesideExe(allocator: std.mem.Allocator, name: []const u8) ?[]const u8 {
+    const exe = std.fs.selfExePathAlloc(allocator) catch return null;
+    defer allocator.free(exe);
+    const dir = std.fs.path.dirname(exe) orelse return null;
+    const file = if (builtin.os.tag == .windows)
+        std.fmt.allocPrint(allocator, "{s}.exe", .{name}) catch return null
+    else
+        allocator.dupe(u8, name) catch return null;
+    defer allocator.free(file);
+    const path = std.fs.path.join(allocator, &.{ dir, file }) catch return null;
+    std.fs.accessAbsolute(path, .{}) catch {
+        allocator.free(path);
+        return null;
+    };
+    return path;
+}
+
 pub fn randomHex(allocator: std.mem.Allocator, byte_count: usize) ![]u8 {
     const bytes = try allocator.alloc(u8, byte_count);
     defer allocator.free(bytes);

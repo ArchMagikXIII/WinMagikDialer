@@ -6,8 +6,11 @@
 # outbound-proxy routing, IPC save-settings, transfer, call waiting, the daemon
 # and `doctor --json`. Each scenario gets its own temp directory and port.
 #
-# Two daemon checks are skipped: Windows cannot deliver SIGTERM to a native
-# process, so the graceful-shutdown path cannot be exercised here.
+# Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
+# which daemon-stop.py sends because the event has to go to a process group.
+#
+# The video check needs ffmpeg, on PATH or beside voipdialer.exe (a bundled copy
+# wins), and is skipped without one.
 #
 # Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core]
 
@@ -239,21 +242,30 @@ function Invoke-Interactive {
     return @{ ExitCode = $process.ExitCode; TimedOut = $timedOut }
 }
 
+# Runs the daemon for a while, then stops it the way a console user does, with
+# Ctrl+Break, and returns its exit code. Windows has no SIGTERM, and a console
+# control event can only reach a process group, which is why the helper is a
+# Python script: PowerShell can neither create the group nor send the event.
+function Invoke-Daemon {
+    param(
+        [string]$Config,
+        [string]$LogPath,
+        [double]$Seconds
+    )
+
+    if (Test-Path -LiteralPath $LogPath) { Remove-Item -LiteralPath $LogPath -Force }
+    $helper = Join-Path $PSScriptRoot 'daemon-stop.py'
+    $output = & (Get-Python) $helper $LogPath $Seconds $bin '--config' $Config 'daemon' 2>&1
+    $code = $LASTEXITCODE
+    if ($output) { Add-Content -LiteralPath $LogPath -Value ($output -join "`n") }
+    return @{ ExitCode = $code; Output = $output }
+}
+
 function New-ScenarioDir([string]$Name) {
     $dir = Join-Path $tmp $Name
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     return $dir
-}
-
-# The dialer logs to stderr, so a process started with both streams redirected
-# keeps its text in the `.err` file; fold it into the log under test.
-function Merge-ErrorLog([string]$LogPath) {
-    $errorPath = "$LogPath.err"
-    if (Test-Path -LiteralPath $errorPath) {
-        $text = Get-Content -LiteralPath $errorPath -Raw -ErrorAction SilentlyContinue
-        if ($text) { Add-Content -LiteralPath $LogPath -Value $text }
-    }
 }
 
 function Get-FirstRecording([string]$DataDir) {
@@ -566,17 +578,12 @@ try {
         $server = Start-FakeServer -Port 25563 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1' }
 
         $daemonLog = Join-Path $dir 'daemon.log'
-        $daemon = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'daemon') -NoNewWindow -PassThru `
-            -RedirectStandardOutput $daemonLog -RedirectStandardError "$daemonLog.err"
-        Start-Sleep -Seconds 8
-        if (-not $daemon.HasExited) { try { $daemon.Kill() } catch {} }
-        $daemon.WaitForExit()
-        Merge-ErrorLog $daemonLog
+        $run = Invoke-Daemon -Config $cfg -LogPath $daemonLog -Seconds 8
 
         Check (Test-Log (Join-Path $dir 'server.log') 'client answered incoming call') 'the daemon answers a call'
         Check (Test-Log $daemonLog 'daemon: call with 1003 is up') 'the daemon logs the call'
-        Skip 'the daemon exits 0 on SIGTERM (Windows cannot deliver SIGTERM)'
-        Skip 'the daemon logs its shutdown (needs a graceful stop)'
+        Check ($run.ExitCode -eq 0) 'the daemon exits 0 on Ctrl+Break'
+        Check (Test-Log $daemonLog 'daemon: stopped') 'the daemon logs its shutdown'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
@@ -590,18 +597,33 @@ try {
         $server = Start-FakeServer -Port 25564 -LogPath (Join-Path $dir 'server.log') -Environment @{ INVITE_AFTER_REGISTER = '1' }
 
         $daemonLog = Join-Path $dir 'daemon.log'
-        $daemon = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'daemon') -NoNewWindow -PassThru `
-            -RedirectStandardOutput $daemonLog -RedirectStandardError "$daemonLog.err"
-        Start-Sleep -Seconds 6
-        if (-not $daemon.HasExited) { try { $daemon.Kill() } catch {} }
-        $daemon.WaitForExit()
-        Merge-ErrorLog $daemonLog
+        $run = Invoke-Daemon -Config $cfg -LogPath $daemonLog -Seconds 6
 
+        Check ($run.ExitCode -eq 0) 'the declining daemon exits 0 on Ctrl+Break'
         Check (Test-Log (Join-Path $dir 'server.log') 'response 480') 'the ring timeout declines with 480'
         Check (Test-Log $daemonLog 'daemon: nothing here to answer') 'the daemon says why it declined'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
+    }
+
+    # --- a busy server.local_port ------------------------------------------
+    if (Test-Scenario 'ports') {
+        $dir = New-ScenarioDir 'ports'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25565 -LocalPort 25575 -DataDir (Join-Path $dir 'data')
+
+        # Hold the pinned port the way a second dialer would, then register.
+        $holder = New-Object System.Net.Sockets.UdpClient 25575
+        try {
+            $log = Join-Path $dir 'register.log'
+            $code = Invoke-Cli -LogPath $log -Arguments @('--config', $cfg, 'register')
+            Check ($code -eq 1) 'register exits 1 on a busy local_port'
+            Check (Test-Log $log 'SIP port 25575 is already in use') 'register names the busy port'
+            Check (-not (Test-Log $log 'fatal: AddressInUse')) 'register does not end on fatal: AddressInUse'
+        } finally {
+            $holder.Close()
+        }
     }
 
     # --- doctor --json ------------------------------------------------------

@@ -26,6 +26,22 @@ jobs:
         with:
           version: 0.14.1
 
+      # Video pipes frames through ffmpeg; installing it here both bundles it
+      # into the app folder and lets the integration suite check H.264 on the
+      # wire. %FFMPEG_DIR% keeps the real binaries off the shim in choco's bin.
+      - name: Install ffmpeg
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' `
+            -OutFile $zip -UseBasicParsing
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          Expand-Archive -Path $zip -DestinationPath $root -Force
+          $bin = (Get-ChildItem -Path $root -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+          "FFMPEG_DIR=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
+
       - name: Build
         shell: pwsh
         run: ./build-windows.ps1
@@ -40,6 +56,7 @@ jobs:
             'Microsoft.Web.WebView2.Core.dll',
             'Microsoft.Web.WebView2.WinForms.dll',
             'WebView2Loader.dll',
+            'ffmpeg.exe',
             'gui/panel.html',
             'dialer.toml'
           )

@@ -220,6 +220,14 @@ pub const Depacketizer = struct {
     }
 };
 
+/// The command to run for `name`: a copy beside the dialer wins over `PATH`, so
+/// the Windows app folder can ship ffmpeg.exe and video works on a machine
+/// where ffmpeg was never installed.
+fn toolArg(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    if (util.toolBesideExe(allocator, name)) |path| return path;
+    return allocator.dupe(u8, name);
+}
+
 /// Runs ffmpeg to produce an H.264 Annex-B stream from the configured source.
 pub const Encoder = struct {
     child: std.process.Child,
@@ -240,8 +248,10 @@ pub const Encoder = struct {
         defer allocator.free(gop);
         const params = try std.fmt.allocPrint(allocator, "repeat-headers=1:keyint={d}", .{cfg.fps * 2});
         defer allocator.free(params);
+        const tool = try toolArg(allocator, "ffmpeg");
+        defer allocator.free(tool);
 
-        try argv.appendSlice(&.{ "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin" });
+        try argv.appendSlice(&.{ tool, "-hide_banner", "-loglevel", "error", "-nostdin" });
 
         // Must outlive spawn(): freeing this in the branch below would leave
         // argv pointing at freed memory.
@@ -343,9 +353,11 @@ pub const Decoder = struct {
     pub fn spawn(allocator: std.mem.Allocator, title: []const u8) !Decoder {
         const window_title = try std.fmt.allocPrint(allocator, "voipdialer video - {s}", .{title});
         defer allocator.free(window_title);
+        const tool = try toolArg(allocator, "ffplay");
+        defer allocator.free(tool);
 
         const argv = [_][]const u8{
-            "ffplay",        "-hide_banner", "-loglevel",        "error",
+            tool,            "-hide_banner", "-loglevel",        "error",
             "-fflags",       "nobuffer",     "-flags",           "low_delay",
             "-probesize",    "32",           "-analyzeduration", "0",
             "-f",            "h264",         "-i",               "pipe:0",

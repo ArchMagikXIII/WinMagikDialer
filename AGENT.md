@@ -79,7 +79,8 @@ update the Windows host and this document in the same change.
 | `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
-| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, calls, SRTP, video, CANCEL, proxy routing, IPC, transfer, call waiting, the daemon and `doctor --json`. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, calls, SRTP, video, CANCEL, proxy routing, IPC, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
+| `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: builds the standalone app on `windows-latest`, verifies the payload and version metadata, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
@@ -200,12 +201,17 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   the build copies it to `dist\` only when no config exists yet.
 - `build-windows.ps1` compiles the host with the .NET Framework compiler; do
   not introduce a requirement for the .NET SDK.
-- Video pipes frames through `ffmpeg`, which must be on `PATH`: without it a
-  `[video] enabled` call still runs and only logs `video send disabled:
-  FileNotFound`, and `windows/integration-test.ps1` skips its H.264 check.
-- Windows cannot deliver `SIGTERM` to a native process, so `daemon` has no
-  graceful stop here; the integration suite stops it with `Stop-Process` and
-  skips the two shutdown checks that `tests/integration_test.sh` makes.
+- Video runs ffmpeg, and a copy beside the dialer wins over `PATH`
+  (`util.toolBesideExe`, which `doctor` asks too): `build-windows.ps1` copies
+  `ffmpeg.exe`/`ffplay.exe` from `PATH` or `%FFMPEG_DIR%` into `dist\VoIPDialer\`
+  when it finds them, so video works on a machine that never installed ffmpeg.
+  Without either, a `[video] enabled` call still runs, logs `video send
+  disabled: FileNotFound`, and the suite skips its H.264 check.
+- Windows cannot deliver `SIGTERM` to a native process. `daemon` installs a
+  console control handler instead, so Ctrl+C, Ctrl+Break or a closing console
+  take the SIGTERM path: hang up, unregister, `daemon: stopped`, exit 0. The
+  suite sends `CTRL_BREAK_EVENT` through `windows\daemon-stop.py`, because the
+  event only reaches a process group and PowerShell can create neither.
 
 ## Upstream areas that need care
 

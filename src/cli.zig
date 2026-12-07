@@ -324,6 +324,11 @@ fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const
 // --- doctor -----------------------------------------------------------------
 
 fn commandExists(allocator: std.mem.Allocator, name: []const u8) bool {
+    // A copy beside the dialer counts: that is where a bundled ffmpeg lives.
+    if (util.toolBesideExe(allocator, name)) |path| {
+        defer allocator.free(path);
+        return true;
+    }
     const path_env = util.envVar(allocator, "PATH") orelse return false;
     // ':' on POSIX, ';' on Windows.
     var it = std.mem.splitScalar(u8, path_env, std.fs.path.delimiter);
@@ -874,7 +879,12 @@ fn readFully(file: std.fs.File, buf: []u8) !void {
 // --- register ---------------------------------------------------------------
 
 fn cmdRegister(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
-    const ep = try Endpoint.init(allocator, cfg, store);
+    // The bind failure itself explains a taken `server.local_port`; ending on
+    // "fatal: AddressInUse" as well only repeats it less usefully.
+    const ep = Endpoint.init(allocator, cfg, store) catch |e| switch (e) {
+        error.AddressInUse => return 1,
+        else => return e,
+    };
     defer ep.deinit();
     if (!cfg.server.register) {
         util.warn("server.register is false; sending one registration anyway", .{});
@@ -890,17 +900,37 @@ fn cmdRegister(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
 // --- daemon -----------------------------------------------------------------
 
-/// Set by SIGTERM/SIGINT. The handler only stores to an atomic, so it stays
-/// async-signal-safe.
+/// Set by SIGTERM/SIGINT on POSIX and by a console control event on Windows.
+/// Every handler only stores to an atomic, so it stays async-signal-safe.
 var daemon_stop = std.atomic.Value(bool).init(false);
 
 fn stopDaemon(_: i32) callconv(.c) void {
     daemon_stop.store(true, .release);
 }
 
+/// Windows has no SIGTERM. The graceful stop a console user sends - Ctrl+C,
+/// Ctrl+Break, closing the console - arrives as a console control event, so it
+/// takes the SIGTERM path: finish the call, unregister, say `daemon: stopped`
+/// and exit 0. Returning TRUE keeps the console from killing the process
+/// outright. Windows runs the handler on its own thread, so it only stores.
+const console_stop = if (builtin.os.tag == .windows) struct {
+    fn handler(ctrl_type: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL {
+        _ = ctrl_type;
+        daemon_stop.store(true, .release);
+        return std.os.windows.TRUE;
+    }
+
+    fn install() void {
+        std.os.windows.SetConsoleCtrlHandler(handler, true) catch {};
+    }
+} else struct {
+    fn install() void {}
+};
+
 /// Headless mode: register, take (or refuse) incoming calls, store texts and
-/// stay up until SIGTERM/SIGINT. This is what `packaging/voipdialer.service`
-/// runs, so a machine can be reachable with no shell or GUI open.
+/// stay up until SIGTERM/SIGINT, or Ctrl+C / Ctrl+Break on Windows. This is
+/// what `packaging/voipdialer.service` runs, so a machine can be reachable
+/// with no shell or GUI open.
 ///
 /// A process nobody is sitting at cannot ask a person, so the policy comes
 /// from the config: with `dial.auto_answer` a call is answered at once, and
@@ -910,7 +940,9 @@ fn stopDaemon(_: i32) callconv(.c) void {
 /// would silently put the first call on hold.
 fn cmdDaemon(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     daemon_stop.store(false, .release);
-    if (builtin.os.tag != .windows) {
+    if (builtin.os.tag == .windows) {
+        console_stop.install();
+    } else {
         const act = std.posix.Sigaction{
             .handler = .{ .handler = stopDaemon },
             .mask = std.posix.empty_sigset,
