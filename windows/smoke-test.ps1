@@ -133,10 +133,25 @@ try {
     Check (-not $app.HasExited) 'the app stays running'
     Check ($app.MainWindowTitle -eq 'VoIP Dialer') 'the window opens'
 
-    $backends = Get-BackendProcesses
+    # The window opens and the backend starts in parallel, so on a cold machine
+    # neither the process nor its listener is there the instant the title does.
+    $backends = @()
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $backends = Get-BackendProcesses
+        if ($backends.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
     Check ($backends.Count -ge 1) 'the backend starts'
+
     $backendPids = @($backends | ForEach-Object { $_.Id })
-    $port = if ($backendPids.Count -gt 0) { Get-PanelPort $backendPids } else { 0 }
+    $port = 0
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $port = if ($backendPids.Count -gt 0) { Get-PanelPort $backendPids } else { 0 }
+        if ($port -gt 0) { break }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
     Check ($port -gt 0) 'the panel listens on loopback'
 
     $deadline = (Get-Date).AddSeconds(10)

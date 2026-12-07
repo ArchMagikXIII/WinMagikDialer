@@ -1157,6 +1157,12 @@ pub const Endpoint = struct {
     next_register_at: u64 = 0,
     next_keepalive_at: u64 = 0,
 
+    /// Why the last registration attempt failed, in words a frontend can show;
+    /// empty after a success. The app has no visible log, so a bare
+    /// `registration failed` would leave the user with nothing to act on.
+    register_failure: [192]u8 = undefined,
+    register_failure_len: usize = 0,
+
     state: State = .idle,
     dialog: ?Dialog = null,
     session: ?*Session = null,
@@ -1315,6 +1321,17 @@ pub const Endpoint = struct {
 
     // --- public state -------------------------------------------------------
 
+    /// The last failure in words a frontend can show, or "" when the last
+    /// attempt succeeded.
+    pub fn registerFailure(self: *const Endpoint) []const u8 {
+        return self.register_failure[0..self.register_failure_len];
+    }
+
+    fn setRegisterFailure(self: *Endpoint, comptime fmt: []const u8, args: anytype) void {
+        const text = std.fmt.bufPrint(&self.register_failure, fmt, args) catch self.register_failure[0..0];
+        self.register_failure_len = text.len;
+    }
+
     pub fn isRegistered(self: *Endpoint) bool {
         return self.registered.load(.acquire);
     }
@@ -1364,12 +1381,14 @@ pub const Endpoint = struct {
             const raw = try self.buildRegister(cseq, auth);
             var resp = self.transact(raw, .register, cseq, 8000) catch |e| {
                 util.err("registration request failed: {s}", .{@errorName(e)});
+                self.setRegisterFailure("no answer from the server ({s})", .{@errorName(e)});
                 return false;
             };
             defer resp.deinit();
 
             if (resp.status == 200) {
                 self.registered.store(true, .release);
+                self.register_failure_len = 0;
                 const expiry = self.cfg.server.expiry;
                 self.next_register_at = util.monoMs() + @as(u64, expiry) * 500;
                 self.next_keepalive_at = util.monoMs() + @as(u64, self.cfg.server.keepalive_secs) * 1000;
@@ -1385,6 +1404,7 @@ pub const Endpoint = struct {
                 }
                 const chal = sip.parseChallenge(header orelse "", proxy) orelse {
                     util.err("server sent an incomplete authentication challenge", .{});
+                    self.setRegisterFailure("the server sent an incomplete authentication challenge", .{});
                     return false;
                 };
                 const reg_uri = try std.fmt.allocPrint(self.allocator, "sip:{s}", .{self.domain});
@@ -1400,8 +1420,18 @@ pub const Endpoint = struct {
                 continue;
             }
             util.err("registration rejected: {d} {s}", .{ resp.status, resp.reason });
+            const reason = std.mem.trim(u8, resp.reason, " \t");
+            if (reason.len == 0) {
+                self.setRegisterFailure("the server rejected it ({d})", .{resp.status});
+            } else {
+                self.setRegisterFailure("the server rejected it ({d} {s})", .{ resp.status, reason });
+            }
             return false;
         }
+        // Three challenges and no 200: the server keeps asking for credentials
+        // it does not accept.
+        util.err("registration failed: the server kept asking for authentication - check account.username and account.password", .{});
+        self.setRegisterFailure("the server kept asking for authentication - check account.username and account.password", .{});
         return false;
     }
 

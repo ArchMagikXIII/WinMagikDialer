@@ -876,7 +876,7 @@ function handleLine(msg) {
       notice("");
       break;
     case "register_failed":
-      notice("registration failed", true);
+      notice("registration failed" + (msg.message ? ": " + String(msg.message) : ""), true);
       break;
     case "video_unavailable":
       notice(String(msg.message), true);

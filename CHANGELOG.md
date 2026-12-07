@@ -56,6 +56,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command that binds the port - `daemon`, `register`, `call`, `sms`, `shell`
   and `ipc` - now exits 1 with just that sentence, instead of a generic line
   after it.
+- `build-windows.ps1` stopped with `Cannot overwrite the item ...\ffmpeg.exe
+  with itself` when `PATH` or `%FFMPEG_DIR%` already named the app folder (what
+  an earlier build leaves behind). The copy is skipped when the source is the
+  target.
+- `windows/smoke-test.ps1` could report `the backend starts` and `the panel
+  listens on loopback` as failures on a cold machine: it looked for the process
+  and its listener the moment the window title appeared, while the host starts
+  the backend in parallel. It waits for both now.
 - `voipdialer gui` started quickshell on a pinned `server.local_port` that
   another instance already held, so the panel appeared with a dialer that had
   died of `AddressInUse`. It now names the busy port and exits 1 before
@@ -63,6 +71,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A refused registration says why instead of stopping at `registration
+  failed`: the dialer keeps the reason (`the server rejected it (403
+  Forbidden)`, `no answer from the server`, `the server kept asking for
+  authentication - check account.username and account.password`) and the
+  browser panel, the QML panel, `register` and the `daemon` all print it, also
+  when the refusal happens at startup or right after a settings save. Before,
+  the reason went to stderr only, which the Windows app never shows.
 - The shared-allocator fix no longer rests on the stress suite alone: a unit
   test holds the heap's lock and checks that an allocation from another thread
   waits for it, which a heap wired to the bare arena fails every time.

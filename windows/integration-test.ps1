@@ -639,6 +639,22 @@ try {
         Check ($saved -match 'codec = "alaw"' -and $saved -match 'dial_prefix = "9"' -and $saved -match 'fps = 12') 'the config file carries the new values'
         Check ($saved -match 'display_name = "Renamed Phone"') 'text values are written too'
 
+        # The app hides the log, so a registration the server refuses has to
+        # arrive on the page with the reason instead of a bare `registration
+        # failed` the user cannot act on.
+        $wrongCfg = Join-Path $dir 'wrong.toml'
+        New-DialerConfig -Path $wrongCfg -Port 25460 -LocalPort 25471 -DataDir (Join-Path $dir 'wrong-data')
+        (Get-Content -LiteralPath $wrongCfg -Raw) -replace 'password = "secret"', 'password = "wrong"' |
+            Set-Content -LiteralPath $wrongCfg -NoNewline
+        $badLog = Join-Path $dir 'ipc-wrong-password.log'
+        $bad = Invoke-Interactive -LogPath $badLog -Arguments @('--config', $wrongCfg, 'ipc') -Script @(
+            @{ DelayMs = 4000; Line = 'quit' }
+        )
+        Check ($bad.ExitCode -eq 0) 'ipc with a wrong password still exits cleanly'
+        Check (Test-Log $badLog '"event":"register_failed"') 'a refused registration reaches the page'
+        Check (Test-Log $badLog '"event":"register_failed","message":"the server kept asking for authentication') 'the event names the reason'
+        Check (Test-Log $badLog 'check account.username and account.password') 'the reason says what to fix'
+
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
     }

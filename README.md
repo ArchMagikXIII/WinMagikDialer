@@ -1,6 +1,7 @@
 # voipdialer
 
-[![CI](https://github.com/ArchMagikXIII/MagikDialer/actions/workflows/ci.yml/badge.svg)](https://github.com/ArchMagikXIII/MagikDialer/actions/workflows/ci.yml)
+[![CI](https://github.com/ArchMagikXIII/WinMagikDialer/actions/workflows/ci.yml/badge.svg)](https://github.com/ArchMagikXIII/WinMagikDialer/actions/workflows/ci.yml)
+[![Windows app](https://github.com/ArchMagikXIII/WinMagikDialer/actions/workflows/windows.yml/badge.svg)](https://github.com/ArchMagikXIII/WinMagikDialer/actions/workflows/windows.yml)
 
 A small SIP softphone in Zig: dial, talk, text, record, and get AI call
 summaries. It talks plain SIP over UDP with G.711 audio, which means it works
@@ -10,6 +11,10 @@ and FreePBX, 3CX, Kamailio, Twilio/Telnyx SIP trunks, or a hosted SIP panel.
 One static binary, no third-party Zig packages. Audio capture/playback is
 delegated to `parec`/`pacat` (PipeWire or PulseAudio), video to `ffmpeg`/
 `ffplay`, and call transcription/summaries to any OpenAI-compatible HTTP API.
+
+**Windows:** `.\build-windows.ps1` builds the desktop app into
+`dist\VoIPDialer\VoIPDialer.exe`; see
+[Windows and other targets](#windows-and-other-targets).
 
 ```
 $ voipdialer call 5551234
@@ -75,8 +80,8 @@ $ voipdialer calls
 
 ## Requirements
 
-- Zig 0.14.x (the repository ships a toolchain in `.toolchain/zig` for tests;
-  otherwise install Zig yourself).
+- Zig 0.14.x (the test scripts use a `.toolchain/zig` copy when the checkout
+  has one; otherwise install Zig yourself).
 - Linux with PipeWire or PulseAudio (`parec`, `pacat`, and `pactl` to list
   devices).
 - `ffmpeg` and `ffplay` only if you enable video.
@@ -487,7 +492,7 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 108 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+zig build test                 # 110 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 61 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 47 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
@@ -597,8 +602,11 @@ G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are
 installed. The config is looked up in `%APPDATA%/voipdialer/dialer.toml` when
 neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
-binary and app window have been run on Windows; real calls still depend on a
-reachable SIP server and valid credentials, so treat call audio as untested.
+binary and the app window run on Windows, and `windows\integration-test.ps1`
+covers the media paths end to end there against the fake PBX (signalling,
+recorded audio, H.264 in both directions). Microphone and speaker audio
+through WASAPI still has not been checked on real hardware, so treat local
+audio as untested.
 
 ## How it is put together
 

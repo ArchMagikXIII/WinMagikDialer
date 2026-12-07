@@ -535,7 +535,7 @@ ShellRoot {
       notice = ""
       break
     case "register_failed":
-      notice = "registration failed"
+      notice = "registration failed" + (msg.message ? ": " + String(msg.message) : "")
       break
     case "error":
       notice = String(msg.message)

@@ -580,7 +580,8 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
             if (ep.register() catch false) {
                 report.ok("registration succeeded", .{});
             } else {
-                report.failed("registration failed - check account.username/password", .{});
+                var buf: [256]u8 = undefined;
+                report.failed("{s}", .{registerFailedText(&buf, ep.registerFailure())});
             }
         }
     }
@@ -871,6 +872,13 @@ fn initEndpoint(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !?*En
     };
 }
 
+/// `registration failed: <reason>`, or the bare sentence when the endpoint
+/// kept no reason (a path it does not cover).
+fn registerFailedText(buf: []u8, reason: []const u8) []const u8 {
+    if (reason.len == 0) return "registration failed";
+    return std.fmt.bufPrint(buf, "registration failed: {s}", .{reason}) catch "registration failed";
+}
+
 fn cmdRegister(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     const ep = (try initEndpoint(allocator, cfg, store)) orelse return 1;
     defer ep.deinit();
@@ -946,7 +954,7 @@ fn cmdDaemon(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
     if (cfg.server.register) {
         if (!(ep.register() catch false)) {
-            util.err("daemon: registration failed - check account.username/password", .{});
+            util.err("daemon: registration failed", .{});
             return 1;
         }
     } else {
@@ -1772,7 +1780,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     var ep_live = true;
     defer if (ep_live) ep.deinit();
 
-    if (cfg.server.register) _ = ep.register() catch false;
+    const registered_at_start = if (cfg.server.register) (ep.register() catch false) else true;
 
     const reader = try LineReader.start(allocator);
     defer reader.stop();
@@ -1792,6 +1800,12 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             defer allocator.free(text);
             try ipcEventField(out, "video_unavailable", "message", text);
         }
+    }
+
+    // A registration that was already refused at startup is the more urgent
+    // one, so its sentence goes last and stays on the notice line.
+    if (!registered_at_start) {
+        try ipcEventField(out, "register_failed", "message", ep.registerFailure());
     }
 
     // Only state changes are written, so the GUI repaints instead of polling.
@@ -1957,7 +1971,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             if (ep.register() catch false) {
                 try ipcEvent(out, "registered");
             } else {
-                try ipcEvent(out, "register_failed");
+                try ipcEventField(out, "register_failed", "message", ep.registerFailure());
             }
         } else if (std.mem.eql(u8, cmd, "status")) {
             force_state = true;
@@ -2050,9 +2064,12 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                 break;
             };
             ep_live = true;
-            if (cfg.server.register) _ = ep.register() catch false;
+            const re_registered = if (cfg.server.register) (ep.register() catch false) else true;
             force_state = true;
             try ipcEvent2(out, "settings_applied", "account", cfg.localNumber(), "domain", cfg.sipDomain());
+            // Last, so a rejected registration stays on the notice line instead
+            // of being replaced by `settings applied`.
+            if (!re_registered) try ipcEventField(out, "register_failed", "message", ep.registerFailure());
         } else if (std.mem.eql(u8, cmd, "history")) {
             const limit = std.fmt.parseInt(usize, ipcRest(line, cmd), 10) catch 20;
             try ipcHistory(store, out, limit);

@@ -149,8 +149,13 @@ if ($NoFfmpeg) {
     if ($ffmpegSource) {
         foreach ($tool in @('ffmpeg.exe', 'ffplay.exe')) {
             $candidate = Join-Path $ffmpegSource $tool
+            $target = Join-Path $dist $tool
             if (Test-Path -LiteralPath $candidate) {
-                Copy-Item -LiteralPath $candidate -Destination (Join-Path $dist $tool) -Force
+                # A PATH that already carries the app folder finds the copy an
+                # earlier build made; copying a file onto itself fails.
+                if ([System.IO.Path]::GetFullPath($candidate) -ne [System.IO.Path]::GetFullPath($target)) {
+                    Copy-Item -LiteralPath $candidate -Destination $target -Force
+                }
                 $bundled++
             }
         }

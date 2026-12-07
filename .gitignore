@@ -9,3 +9,5 @@ dialer.toml
 # The tracked Windows starter config (placeholder only, no credentials).
 !windows/dialer.toml
 *.wav
+__pycache__/
+*.pyc
