@@ -81,7 +81,7 @@ update the Windows host and this document in the same change.
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
 | `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, calls, SRTP, video, CANCEL, proxy routing, IPC, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
-| `.github/workflows/windows.yml` | Fork-only CI job: builds the standalone app on `windows-latest`, verifies the payload and version metadata, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
+| `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
 | `windows/dialer.toml` | Starter config used when the repo has no `dialer.toml`: loopback and `register = false` so the app opens before a PBX is configured. |

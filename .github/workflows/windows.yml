@@ -42,6 +42,11 @@ jobs:
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
 
+      # The unit tests include the ffplay decode check, which needs the ffmpeg
+      # installed above; build-windows.ps1 only compiles the backend.
+      - name: Unit tests
+        run: zig build test
+
       - name: Build
         shell: pwsh
         run: ./build-windows.ps1

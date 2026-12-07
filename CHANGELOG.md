@@ -16,7 +16,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   should stay small; video then needs ffmpeg on `PATH`.
 - The video receive path has a test: one hands ffplay a real H.264 stream (on
   SDL's dummy video driver, so no window opens) and expects a clean exit. It
-  skips where ffmpeg and ffplay are not installed.
+  skips where ffmpeg and ffplay are not installed; the Windows CI job now runs
+  `zig build test`, so it exercises that check with the ffmpeg it installs.
 - `voipdialer daemon` stops gracefully on Windows: Ctrl+C, Ctrl+Break or a
   closing console take the `SIGTERM` path, so the call is hung up, the
   registration dropped, `daemon: stopped` logged and the exit code is 0.
