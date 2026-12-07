@@ -4,6 +4,8 @@
 //! speech-to-text and `/chat/completions` for the summary.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const audio = @import("audio.zig");
 const config = @import("config.zig");
 const http = @import("http.zig");
 const util = @import("util.zig");
@@ -13,6 +15,7 @@ pub const Error = error{
     MissingApiKey,
     ApiError,
     UnexpectedResponse,
+    TranscribeFailed,
     OutOfMemory,
 };
 
@@ -24,8 +27,17 @@ pub const Client = struct {
         return .{ .allocator = allocator, .cfg = cfg };
     }
 
+    /// True when the chat side (summaries) is configured. A local transcriber
+    /// needs no key, so this is not the same question as `canTranscribe`.
     pub fn available(self: *const Client) bool {
         return self.cfg.ai.enabled and self.cfg.ai.api_key.len > 0;
+    }
+
+    /// True when call audio can be turned into text: either a local command is
+    /// set, or there is an API key for `/audio/transcriptions`.
+    pub fn canTranscribe(self: *const Client) bool {
+        if (!self.cfg.ai.enabled) return false;
+        return self.cfg.ai.transcribe_cmd.len > 0 or self.cfg.ai.api_key.len > 0;
     }
 
     fn endpoint(self: *const Client, suffix: []const u8) ![]u8 {
@@ -33,9 +45,84 @@ pub const Client = struct {
         return std.fmt.allocPrint(self.allocator, "{s}{s}", .{ base, suffix });
     }
 
-    /// Transcribe a WAV file with the configured speech-to-text model.
+    /// Transcribe a call recording. Calls are recorded as stereo, the local
+    /// side on the left and the peer on the right, so each side is transcribed
+    /// on its own and the text can say who spoke. A side that never rose above
+    /// the silence floor is skipped, and a call with one voice in it is not
+    /// labelled at all; a mono file (an older recording) goes through in one
+    /// piece.
     pub fn transcribeWav(self: *Client, wav_path: []const u8) ![]u8 {
         if (!self.cfg.ai.enabled) return Error.Disabled;
+        if (!self.canTranscribe()) return Error.MissingApiKey;
+
+        if (try self.transcribeStereo(wav_path)) |text| return text;
+        return self.transcribeFile(wav_path);
+    }
+
+    /// Below this peak a side of the call counts as silence, in 16-bit units
+    /// (about -42 dBFS): a telephone line hums well under it, speech is far
+    /// above.
+    const silence_floor: i32 = 256;
+
+    /// Transcribe each side of a stereo recording separately, labelled as `Me`
+    /// and `Peer` when both sides spoke. Null when the file is not stereo.
+    fn transcribeStereo(self: *Client, wav_path: []const u8) !?[]u8 {
+        const allocator = self.allocator;
+        const me_path = try std.fmt.allocPrint(allocator, "{s}.me.wav", .{wav_path});
+        defer allocator.free(me_path);
+        const peer_path = try std.fmt.allocPrint(allocator, "{s}.peer.wav", .{wav_path});
+        defer allocator.free(peer_path);
+
+        const peaks = audio.splitStereo(allocator, wav_path, me_path, peer_path) catch |e| {
+            if (e != error.FileNotFound) {
+                util.warn("cannot split {s} into its two sides: {s}", .{ wav_path, @errorName(e) });
+            }
+            return null;
+        } orelse return null;
+        defer {
+            // The copies are scratch, and so is anything a transcriber left
+            // beside them: `whisper-cli -oj` writes `<input>.json`.
+            for ([_][]const u8{ me_path, peer_path }) |path| {
+                std.fs.cwd().deleteFile(path) catch {};
+                if (std.fmt.allocPrint(allocator, "{s}.json", .{path})) |json_path| {
+                    std.fs.cwd().deleteFile(json_path) catch {};
+                    allocator.free(json_path);
+                } else |_| {}
+            }
+        }
+
+        const heard_me = peaks.left > silence_floor;
+        const heard_peer = peaks.right > silence_floor;
+        if (!heard_me and !heard_peer) return try allocator.dupe(u8, "");
+
+        // Both sides holding the same audio means the labels would lie about
+        // who said what, which is worth a line even though the call goes on.
+        if (peaks.mirror and heard_me and heard_peer) {
+            util.warn("both sides of {s} carry the same audio: check audio.capture_device, " ++
+                "and use headphones if the speaker is open - 'Me' and 'Peer' may be the same voice", .{wav_path});
+        }
+
+        const labelled = heard_me and heard_peer;
+        var out = std.ArrayList(u8).init(allocator);
+        errdefer out.deinit();
+        if (heard_me) try self.appendSide(&out, if (labelled) "Me" else null, me_path);
+        if (heard_peer) try self.appendSide(&out, if (labelled) "Peer" else null, peer_path);
+        return try out.toOwnedSlice();
+    }
+
+    fn appendSide(self: *Client, out: *std.ArrayList(u8), label: ?[]const u8, path: []const u8) !void {
+        const text = try self.transcribeFile(path);
+        defer self.allocator.free(text);
+        if (text.len == 0) return;
+        if (out.items.len > 0) try out.appendSlice("\n\n");
+        if (label) |l| try out.writer().print("{s}: ", .{l});
+        try out.appendSlice(text);
+    }
+
+    /// One file through the configured transcriber: the local command, or the
+    /// API's speech-to-text model.
+    fn transcribeFile(self: *Client, wav_path: []const u8) ![]u8 {
+        if (self.cfg.ai.transcribe_cmd.len > 0) return self.transcribeLocal(wav_path);
         if (self.cfg.ai.api_key.len == 0) return Error.MissingApiKey;
 
         const wav = util.readFileAlloc(self.allocator, wav_path, 64 << 20) catch |e| {
@@ -65,6 +152,44 @@ pub const Client = struct {
 
         const text = try extractTextField(self.allocator, resp.body, "text");
         return text;
+    }
+
+    /// Run `ai.transcribe_cmd` and take its stdout as the transcript. Keeping
+    /// the model behind a process is what lets a build with no C libraries and
+    /// no network still transcribe a call.
+    fn transcribeLocal(self: *Client, wav_path: []const u8) ![]u8 {
+        var args = try commandArgs(self.allocator, self.cfg.ai.transcribe_cmd, wav_path, self.cfg.ai.language);
+        defer freeArgs(self.allocator, &args);
+        if (args.items.len == 0) return Error.TranscribeFailed;
+
+        const limit_s = self.cfg.ai.transcribe_timeout_secs;
+        const result = runCommand(self.allocator, args.items, limit_s) catch |e| {
+            util.err("cannot run '{s}': {s}", .{ args.items[0], @errorName(e) });
+            return Error.TranscribeFailed;
+        };
+        defer self.allocator.free(result.stdout);
+        defer self.allocator.free(result.stderr);
+
+        if (result.timed_out) {
+            util.err("transcriber '{s}' was stopped after {d}s (ai.transcribe_timeout_secs)", .{ args.items[0], limit_s });
+            return Error.TranscribeFailed;
+        }
+
+        const ok = switch (result.term) {
+            .Exited => |code| code == 0,
+            else => false,
+        };
+        if (!ok) {
+            const stderr = std.mem.trim(u8, result.stderr, " \t\r\n");
+            util.err("transcriber '{s}' failed{s}{s}", .{
+                args.items[0],
+                if (stderr.len > 0) ": " else "",
+                stderr[0..@min(stderr.len, 300)],
+            });
+            return Error.TranscribeFailed;
+        }
+
+        return self.allocator.dupe(u8, std.mem.trim(u8, result.stdout, " \t\r\n"));
     }
 
     /// Summarise a call transcript.
@@ -148,6 +273,184 @@ fn randHex(allocator: std.mem.Allocator, bytes: usize) ![]u8 {
     return util.randomHex(allocator, bytes);
 }
 
+/// Split a transcriber command line into arguments. Whitespace separates
+/// arguments and double quotes group one that contains spaces; `{wav}` becomes
+/// the recording path and `{lang}` the configured language. A command without
+/// `{wav}` gets the path appended, so `whisper-cli -m model.bin` works without
+/// knowing about the placeholder.
+fn commandArgs(
+    allocator: std.mem.Allocator,
+    cmd: []const u8,
+    wav_path: []const u8,
+    language: []const u8,
+) !std.ArrayList([]u8) {
+    var args = std.ArrayList([]u8).init(allocator);
+    errdefer freeArgs(allocator, &args);
+
+    var i: usize = 0;
+    var saw_wav = false;
+    while (i < cmd.len) {
+        while (i < cmd.len and std.ascii.isWhitespace(cmd[i])) i += 1;
+        if (i >= cmd.len) break;
+
+        var arg = std.ArrayList(u8).init(allocator);
+        errdefer arg.deinit();
+
+        var quoted = false;
+        while (i < cmd.len) {
+            const c = cmd[i];
+            if (c == '"') {
+                quoted = !quoted;
+                i += 1;
+                continue;
+            }
+            if (!quoted and std.ascii.isWhitespace(c)) break;
+            if (c == '{') {
+                const rest = cmd[i..];
+                if (std.mem.startsWith(u8, rest, "{wav}")) {
+                    try arg.appendSlice(wav_path);
+                    saw_wav = true;
+                    i += "{wav}".len;
+                    continue;
+                }
+                if (std.mem.startsWith(u8, rest, "{lang}")) {
+                    try arg.appendSlice(language);
+                    i += "{lang}".len;
+                    continue;
+                }
+            }
+            try arg.append(c);
+            i += 1;
+        }
+
+        const owned = try arg.toOwnedSlice();
+        errdefer allocator.free(owned);
+        try args.append(owned);
+    }
+
+    if (!saw_wav and args.items.len > 0) {
+        const owned = try allocator.dupe(u8, wav_path);
+        errdefer allocator.free(owned);
+        try args.append(owned);
+    }
+    return args;
+}
+
+fn freeArgs(allocator: std.mem.Allocator, args: *std.ArrayList([]u8)) void {
+    for (args.items) |arg| allocator.free(arg);
+    args.deinit();
+}
+
+/// The most a transcriber may print on stdout or on stderr: enough for an
+/// hour of speech, not enough to exhaust memory on a runaway loop.
+const max_output_bytes = 16 << 20;
+
+/// How long a transcriber that ignores SIGTERM gets before SIGKILL. It is for
+/// a wrapper that swallows the first signal, not for a model doing real work.
+const kill_grace_ns = 1 * std.time.ns_per_s;
+
+const Run = struct {
+    term: std.process.Child.Term,
+    stdout: []u8,
+    stderr: []u8,
+    /// The deadline passed and the process was signalled; `term` still says
+    /// how it ended.
+    timed_out: bool = false,
+};
+
+/// Run `argv` and collect its output, stopping it once it has run for
+/// `limit_s` seconds (0 waits forever). `Child.run` has no deadline, so the
+/// wait is done here: this thread reads the pipes while a watchdog thread
+/// sends SIGTERM (SIGKILL after `kill_grace_ns`) when the deadline comes first.
+/// The watchdog never reaps, and the child is only reaped after the watchdog
+/// has been joined, so a signal can never land on a reused pid.
+fn runCommand(allocator: std.mem.Allocator, argv: []const []const u8, limit_s: u32) !Run {
+    var child = std.process.Child.init(argv, allocator);
+    child.stdin_behavior = .Ignore;
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Pipe;
+    try child.spawn();
+    errdefer _ = child.kill() catch {};
+
+    var guard = Guard{ .child = &child, .timeout_ns = @as(u64, limit_s) * std.time.ns_per_s };
+    if (limit_s > 0) guard.start();
+    // Runs before `child.kill` above and before `child.wait` below: the pid
+    // stays ours until the watchdog has stopped.
+    defer guard.stop();
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var errors: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer errors.deinit(allocator);
+
+    // The pipes reach EOF when the child is gone, whether it exited or was
+    // killed, and the timeout is what guarantees it does not run forever.
+    try child.collectOutput(allocator, &out, &errors, max_output_bytes);
+    guard.stop();
+
+    return .{
+        .term = try child.wait(),
+        .stdout = try out.toOwnedSlice(allocator),
+        .stderr = try errors.toOwnedSlice(allocator),
+        .timed_out = guard.timed_out,
+    };
+}
+
+/// The deadline half of `runCommand`: one thread of `Guard.stop`, one of the
+/// watchdog, which signals the child while the other thread reads its pipes.
+const Guard = struct {
+    child: *std.process.Child,
+    timeout_ns: u64,
+    mutex: std.Thread.Mutex = .{},
+    cond: std.Thread.Condition = .{},
+    /// Set by the owner once the output is complete; the watchdog must not
+    /// signal after that.
+    finished: bool = false,
+    timed_out: bool = false,
+    thread: ?std.Thread = null,
+
+    fn start(self: *Guard) void {
+        self.thread = std.Thread.spawn(.{}, Guard.watch, .{self}) catch null;
+    }
+
+    /// Called by the owner: the child's output is complete (or the run is
+    /// being abandoned), so the deadline no longer matters. Joins the watchdog.
+    fn stop(self: *Guard) void {
+        self.mutex.lock();
+        self.finished = true;
+        self.cond.broadcast();
+        self.mutex.unlock();
+        if (self.thread) |t| {
+            self.thread = null;
+            t.join();
+        }
+    }
+
+    fn watch(self: *Guard) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        if (!self.finished) self.cond.timedWait(&self.mutex, self.timeout_ns) catch {};
+        if (self.finished) return;
+
+        self.timed_out = true;
+        signalChild(self.child.id, false);
+        // A moment to exit on SIGTERM, then the signal nothing can ignore.
+        self.cond.timedWait(&self.mutex, kill_grace_ns) catch {};
+        if (!self.finished) signalChild(self.child.id, true);
+    }
+};
+
+/// Stop a child from the watchdog thread. Only signals: reaping belongs to the
+/// thread that spawned it.
+fn signalChild(id: std.process.Child.Id, force: bool) void {
+    if (comptime builtin.os.tag == .windows) {
+        std.os.windows.TerminateProcess(id, 1) catch {};
+    } else {
+        std.posix.kill(id, if (force) std.posix.SIG.KILL else std.posix.SIG.TERM) catch {};
+    }
+}
+
 fn apiFailure(allocator: std.mem.Allocator, what: []const u8, resp: http.Response) Error {
     var message: []const u8 = "";
     if (std.json.parseFromSlice(std.json.Value, allocator, resp.body, .{})) |parsed| {
@@ -226,7 +529,285 @@ test "extract transcription text" {
     try std.testing.expectEqualStrings("hello there", text);
 }
 
+test "a transcriber command is split, quoted and substituted" {
+    const allocator = std.testing.allocator;
+    var args = try commandArgs(allocator, "  whisper-cli -m \"/opt/my models/ggml-base.bin\" -f {wav} -l {lang} -nt ", "/tmp/call.wav", "en");
+    defer freeArgs(allocator, &args);
+    const want = [_][]const u8{ "whisper-cli", "-m", "/opt/my models/ggml-base.bin", "-f", "/tmp/call.wav", "-l", "en", "-nt" };
+    try std.testing.expectEqual(want.len, args.items.len);
+    for (want, args.items) |w, got| try std.testing.expectEqualStrings(w, got);
+}
+
+test "a transcriber command without {wav} gets the recording appended" {
+    const allocator = std.testing.allocator;
+    var args = try commandArgs(allocator, "vosk-transcriber -i", "/tmp/call.wav", "en");
+    defer freeArgs(allocator, &args);
+    try std.testing.expectEqual(@as(usize, 3), args.items.len);
+    try std.testing.expectEqualStrings("vosk-transcriber", args.items[0]);
+    try std.testing.expectEqualStrings("-i", args.items[1]);
+    try std.testing.expectEqualStrings("/tmp/call.wav", args.items[2]);
+}
+
+test "local transcription takes the command's stdout" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    var owned_cmd: ?[]u8 = null;
+    defer if (owned_cmd) |cmd| allocator.free(cmd);
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\necho   hello there  \r\n" });
+        owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/t.bat\"", .{dir_path});
+        cfg.ai.transcribe_cmd = owned_cmd.?;
+    } else {
+        cfg.ai.transcribe_cmd = "sh -c \"printf '  hello there  '\"";
+    }
+
+    var client = Client.init(allocator, &cfg);
+    try std.testing.expect(client.canTranscribe());
+    try std.testing.expect(!client.available());
+    const text = try client.transcribeWav("/tmp/call.wav");
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings("hello there", text);
+}
+
+/// A stereo recording of one steady tone per side, in the shape calls are
+/// written in.
+fn writeTestStereo(path: []const u8, left: i16, right: i16, frames: usize) !void {
+    var w = try audio.WavWriter.createWithChannels(path, 8000, 2);
+    var buf: [4]u8 = undefined;
+    var i: usize = 0;
+    while (i < frames) : (i += 1) {
+        std.mem.writeInt(i16, buf[0..2], left, .little);
+        std.mem.writeInt(i16, buf[2..4], right, .little);
+        try w.writePcm(&buf);
+    }
+    try w.close();
+}
+
+test "a stereo call is transcribed side by side and labelled" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+    try writeTestStereo(wav_path, 3000, 4000, 160);
+
+    // The path is appended to the command, so it arrives as the script's first
+    // argument; the script answers according to which side it was handed.
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\n" ++
+            "echo %~1 | findstr /C:\".me.wav\" >nul\r\n" ++
+            "if errorlevel 1 (echo hello from peer) else (echo hello from me)\r\n" });
+        cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/t.bat\"", .{dir_path});
+    } else {
+        try tmp.dir.writeFile(.{ .sub_path = "t.sh", .data = 
+            \\case "$1" in
+            \\  *.me.wav) printf 'hello from me' ;;
+            \\  *) printf 'hello from peer' ;;
+            \\esac
+            \\
+        });
+        cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "sh {s}/t.sh", .{dir_path});
+    }
+    defer allocator.free(cfg.ai.transcribe_cmd);
+
+    var client = Client.init(allocator, &cfg);
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings("Me: hello from me\n\nPeer: hello from peer", text);
+
+    // The channel copies are scratch files, not a second recording.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav", .{}));
+}
+
+test "a one-sided call is transcribed without labels" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+    // Nobody at this end said anything: only the peer's side has audio.
+    try writeTestStereo(wav_path, 0, 4000, 160);
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    var owned_cmd: ?[]u8 = null;
+    defer if (owned_cmd) |cmd| allocator.free(cmd);
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\necho a recorded call\r\n" });
+        owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/t.bat\"", .{dir_path});
+        cfg.ai.transcribe_cmd = owned_cmd.?;
+    } else {
+        cfg.ai.transcribe_cmd = "sh -c \"printf 'a recorded call'\"";
+    }
+
+    var client = Client.init(allocator, &cfg);
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings("a recorded call", text);
+}
+
+test "a recording with no voice on either side runs no transcriber" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+    try writeTestStereo(wav_path, 0, 0, 160);
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    cfg.ai.transcribe_cmd = if (comptime builtin.os.tag == .windows) "cmd.exe /C exit 7" else "sh -c \"exit 7\"";
+
+    var client = Client.init(allocator, &cfg);
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings("", text);
+}
+
+/// A long-running child for the timeout tests. On Windows the sleeper has to
+/// be the process itself: killing a wrapper leaves its child holding the pipes,
+/// so the read only ends when the child would have exited on its own.
+fn slowCommand() []const []const u8 {
+    if (comptime builtin.os.tag == .windows) return &.{ "ping.exe", "-n", "30", "127.0.0.1" };
+    // `exec` so the shell becomes the process holding the pipes, for the same
+    // reason: a shell that forks would leave the pipe open and hide the timeout.
+    return &.{ "sh", "-c", "exec sleep 30" };
+}
+
+test "a transcriber that outlives the deadline is stopped" {
+    const allocator = std.testing.allocator;
+    const started = util.monoMs();
+    const result = try runCommand(allocator, slowCommand(), 1);
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try std.testing.expect(result.timed_out);
+    try std.testing.expect(util.monoMs() - started < 5 * std.time.ms_per_s);
+}
+
+test "a transcriber that ignores SIGTERM is killed" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest; // TerminateProcess cannot be caught
+    const allocator = std.testing.allocator;
+    const started = util.monoMs();
+    const result = try runCommand(allocator, &.{ "sh", "-c", "trap '' TERM; exec sleep 30" }, 1);
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try std.testing.expect(result.timed_out);
+    try std.testing.expect(util.monoMs() - started < 10 * std.time.ms_per_s);
+}
+
+test "a failing transcriber is an error, not an empty transcript" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+
+    var client = Client.init(allocator, &cfg);
+    var owned_cmd: ?[]u8 = null;
+    defer if (owned_cmd) |cmd| allocator.free(cmd);
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "fail.bat", .data = "@echo off\r\necho boom 1>&2\r\nexit /b 3\r\n" });
+        owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/fail.bat\"", .{dir_path});
+        cfg.ai.transcribe_cmd = owned_cmd.?;
+    } else {
+        cfg.ai.transcribe_cmd = "sh -c \"echo boom >&2; exit 3\"";
+    }
+    try std.testing.expectError(Error.TranscribeFailed, client.transcribeWav("/tmp/call.wav"));
+
+    cfg.ai.transcribe_cmd = "/nonexistent/voipdialer-transcriber {wav}";
+    try std.testing.expectError(Error.TranscribeFailed, client.transcribeWav("/tmp/call.wav"));
+}
+
 test "malformed responses are rejected" {
     try std.testing.expectError(Error.UnexpectedResponse, extractChatContent(std.testing.allocator, "{\"choices\":[]}"));
     try std.testing.expectError(Error.UnexpectedResponse, extractChatContent(std.testing.allocator, "not json"));
+}
+
+test "a sidecar JSON a transcriber writes is scratch like the copy" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+    const wav_path = try std.fmt.allocPrint(allocator, "{s}/call.wav", .{dir_path});
+    defer allocator.free(wav_path);
+    try writeTestStereo(wav_path, 3000, 4000, 160);
+
+    // `whisper-cli -oj` writes `<input>.json` next to the file it transcribed.
+    var cfg = config.Config{
+        .allocator = allocator,
+        .table = @import("toml.zig").Table.init(allocator),
+        .path = try allocator.dupe(u8, "test"),
+    };
+    defer cfg.deinit();
+    cfg.ai.enabled = true;
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\n" ++
+            "echo a thing was said\r\n" ++
+            "echo {} > \"%~1.json\"\r\n" });
+        cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/t.bat\"", .{dir_path});
+    } else {
+        try tmp.dir.writeFile(.{ .sub_path = "t.sh", .data = 
+            \\printf 'a thing was said'
+            \\printf '{}' > "$1.json"
+            \\
+        });
+        cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "sh {s}/t.sh", .{dir_path});
+    }
+    defer allocator.free(cfg.ai.transcribe_cmd);
+
+    var client = Client.init(allocator, &cfg);
+    const text = try client.transcribeWav(wav_path);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings("Me: a thing was said\n\nPeer: a thing was said", text);
+
+    // Neither the copy nor the JSON it came with outlives the run.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access("call.wav.me.wav.json", .{}));
 }

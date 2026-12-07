@@ -53,7 +53,10 @@ playback = false
 record = true
 
 [ai]
-enabled = false
+enabled = true
+auto_summarize = true
+# Stand-in for a local model: the transcript is this command's stdout.
+transcribe_cmd = "sh -c \"printf 'a recorded call' \""
 
 [dial]
 ring_timeout_secs = 8
@@ -110,6 +113,12 @@ sys.exit(0 if rms > 300 else 1)
 PY
     check "recording contains the received tone" "$?"
 fi
+
+echo "== local transcription at hangup =="
+grep -q '"transcript":"a recorded call"' /tmp/voipdialer-e2e/data/calls.jsonl 2>/dev/null
+check "hangup transcribed the recording with ai.transcribe_cmd" "$?"
+grep -q "call transcript saved (no ai.api_key" "$tmp/call.log"
+check "no api key: transcript stored, summary skipped" "$?"
 
 echo "== inbox (inbound message received mid-call) =="
 "$bin" --config "$tmp/dialer.toml" inbox 1002 > "$tmp/inbox.log" 2>&1
@@ -471,6 +480,85 @@ PY
 check "the JSON report has the sections and verdicts" "$?"
 [ ! -s "$tmp9/doctor.err" ]
 check "doctor --json prints nothing on stderr" "$?"
+
+echo "== stereo recording gives a transcript that names both sides =="
+# The microphone is a stand-in `parec` (a real capture source is not needed),
+# and the transcriber is run once per channel: the scratch file's name says
+# which side it holds, so a labelled transcript proves the split really
+# happened. The fake PBX streams its tone into the other channel.
+tmp12="/tmp/voipdialer-e2e-stereo"
+rm -rf "$tmp12" && mkdir -p "$tmp12/bin"
+cat > "$tmp12/bin/parec" <<'SH'
+#!/usr/bin/env bash
+# Stand-in capture source: a 440 Hz tone at the rate the dialer asks for, in
+# 20 ms blocks, for as long as the recording runs.
+rate=8000
+for a in "$@"; do case "$a" in --rate=*) rate="${a#--rate=}" ;; esac; done
+exec python3 - "$rate" <<'PY'
+import math, struct, sys
+
+rate = int(sys.argv[1])
+count = rate // 50
+frame = struct.pack(
+    "<%dh" % count,
+    *[int(9000 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(count)],
+)
+out = sys.stdout.buffer
+while True:
+    out.write(frame)
+    out.flush()
+PY
+SH
+chmod +x "$tmp12/bin/parec"
+
+cat > "$tmp12/bin/transcribe.sh" <<'SH'
+#!/bin/sh
+# Stand-in model: one run per channel, so the answer says which one it got.
+case "$1" in
+    *.me.wav) printf 'I will call you back' ;;
+    *) printf 'can you hear me now' ;;
+esac
+SH
+chmod +x "$tmp12/bin/transcribe.sh"
+
+sed -e 's/local_port = 25070/local_port = 25870/' \
+    -e 's/port = 25060/port = 25860/' \
+    -e 's/^capture = false/capture = true/' \
+    -e "s#^transcribe_cmd = .*#transcribe_cmd = \"$tmp12/bin/transcribe.sh {wav}\"#" \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-stereo/data#' \
+    "$tmp/dialer.toml" > "$tmp12/dialer.toml"
+
+python3 "$here/tests/fake_sip_server.py" 25860 > "$tmp12/server.log" 2>&1 &
+server12_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid 2>/dev/null' EXIT
+sleep 0.6
+
+( sleep 3; echo "s"; sleep 1; echo "h" ) \
+    | PATH="$tmp12/bin:$PATH" "$bin" --config "$tmp12/dialer.toml" call 1002 > "$tmp12/call.log" 2>&1
+check "the stereo call exits cleanly" "$?"
+
+wav12=$(ls "$tmp12"/data/recordings/*.wav 2>/dev/null | head -1)
+if [ -n "${wav12:-}" ]; then
+    python3 - "$wav12" <<'PY'
+import struct, sys, wave
+
+w = wave.open(sys.argv[1])
+frames = w.readframes(w.getnframes())
+samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+left = max(abs(s) for s in samples[0::2])
+right = max(abs(s) for s in samples[1::2])
+print("  channels=%d left peak=%d right peak=%d" % (w.getnchannels(), left, right))
+sys.exit(0 if w.getnchannels() == 2 and min(left, right) > 256 else 1)
+PY
+    check "the recording is stereo, with audio on both sides" "$?"
+else
+    check "the recording is stereo, with audio on both sides" "1"
+fi
+# `Me: ...` and then `Peer: ...`, with the JSON newlines as written.
+grep -qF 'Me: I will call you back\n\nPeer: can you hear me now' "$tmp12/data/calls.jsonl" 2>/dev/null
+check "the stored transcript names both sides in order" "$?"
+leftovers=$(ls "$tmp12"/data/recordings | wc -l)
+[ "${leftovers:-0}" -eq 1 ]; check "the channel copies are cleaned up after transcription" "$?"
 
 echo
 echo "total passed: $pass   failed: $fail"

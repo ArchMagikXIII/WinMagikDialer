@@ -69,6 +69,11 @@ base_url = "https://api.openai.com/v1"
 api_key = ""
 model = "gpt-4o-mini"
 transcribe_model = "whisper-1"
+# Run a local transcriber instead of /audio/transcriptions: its stdout is the
+# transcript and no api_key is needed. {wav} is the recording, {lang} the
+# language below, e.g. "whisper-cli -m ggml-base.en.bin -f {wav} -l {lang}".
+transcribe_cmd = ""
+transcribe_timeout_secs = 900  # stop a transcriber that runs this long; 0 = forever
 language = "en"
 max_tokens = 400
 auto_summarize = true      # summarize as soon as a recorded call ends

@@ -5,7 +5,7 @@ changed most recently, how it was verified, and what is known to be missing.
 User-facing documentation lives in `README.md`; this file is the record of
 decisions and state.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 ## Build and test
 
@@ -13,8 +13,8 @@ Last updated: 2026-12-06.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 108 tests passed"
-bash tests/integration_test.sh  # 61 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 121 tests passed"
+bash tests/integration_test.sh  # 67 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 47 checks, the browser panel's HTTP API
@@ -34,14 +34,309 @@ when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
   `dlopen`, so a build without them still works and `doctor` reports what is
   available.
 - Audio I/O shells out to `parec`/`pacat` on Linux and talks to WASAPI
-  (`src/win_audio.zig`) on Windows; video to `ffmpeg`/`ffplay`.
+  (`src/win_audio.zig`) on Windows; video to `ffmpeg`/`ffplay`, and
+  transcription to whatever `ai.transcribe_cmd` names.
 - The project is a git repository (`github.com/ArchMagikXIII/MagikDialer`,
   branch `main`, `LICENSE` is GPL-3.0). `.toolchain/`, the caches, the
   recordings and the real `dialer.toml` stay out of it (see `.gitignore`),
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: every command exits cleanly on a busy port (complete)
+## Latest increment: local transcription, no API key needed (complete)
+
+The AI path could only send a recording to an OpenAI-compatible
+`/audio/transcriptions` endpoint. Anyone who wanted a transcript of a call
+without uploading it - or without a key at all - could not have one, even
+though the recordings are plain 16 kHz WAV that any local model reads.
+
+### A command, not a linked inference engine
+
+The dialer stays one static binary with no third-party packages, so the model
+goes behind a process instead of into the build: `ai.transcribe_cmd` is run and
+its stdout is the transcript. The tokenizer is the small part of a shell this
+needs - whitespace separates arguments, double quotes group one that contains
+spaces, `{wav}` becomes the recording path and `{lang}` the configured
+language, and a command with no `{wav}` gets the path appended, so
+`whisper-cli -m ggml-base.en.bin` works without knowing about placeholders. A
+non-zero exit, a signal, or a command that cannot be started means no
+transcript: each is reported - with the first 300 bytes of stderr rather than
+swallowed - as `TranscribeFailed`.
+
+### Transcription without a key, summary without a key
+
+`Client.available()` meant "the chat endpoint is configured" and was gating
+transcription too, so a local setup was impossible without a dummy key.
+`canTranscribe()` is now its own question (`ai.transcribe_cmd` set, or a key),
+and the two callers use the right one: `Endpoint.summarizeCall` transcribes
+whatever it can and only then asks whether a summary is possible; `summarize`
+stores and prints the transcript and exits 0 with `No summary: ai.api_key is
+empty.` `config.problems` and the doctor's AI section likewise stopped calling
+the missing key a failure when a local command is set.
+
+### Off the call thread, with a deadline
+
+The first cut ran the command inside `endCall`, so `whisper-cli` on a long call
+stopped the whole dialer for as long as it took to transcribe: the daemon
+stopped answering and a `shell` ignored its next command until it returned. The work
+now runs in `AiJob`, on its own thread, exactly the way the CLI already runs a
+contacts download or a thread summary ("a slow HTTP server or model never
+stalls the control channel"). The job owns copies of the recording path, the
+record id and the peer, plus pointers to the config and the store - both of
+which outlive the endpoint - and writes through the store's lock, so nothing
+it touches is freed by `endCall`. `Endpoint.ai_pending` is incremented before
+the thread starts and decremented by the job when it is done; `deinit` waits
+for it to reach zero, which is what keeps a one-shot `voipdialer call` from
+exiting before the transcript is stored.
+
+`Child.run` has no deadline, so a transcriber that never exits held the
+endpoint forever. `ai.transcribe_timeout_secs` (default 900, `0` waits
+forever) bounds it: `runCommand` reads the pipes on the calling thread while a
+one-thread watchdog waits on a condition variable for the deadline, then sends
+`SIGTERM` and, after a one-second grace, `SIGKILL`. The watchdog never reaps:
+the owner joins it before `child.wait()`, so a signal cannot land on a reused
+pid, and the pipes still reach EOF from the child's death, which is what ends
+the read. The timeout is the reason the wait in `deinit` is bounded too.
+
+### Speaker labels from a stereo recording
+
+A transcript that cannot say who spoke is half a transcript, and no
+speech-to-text tool can recover that from one mixed track. The separation has
+to happen while the call is up, so `Session` now writes the recording as stereo
+- microphone on the left, peer on the right - instead of summing the two. The
+frame written per 20 ms tick is built exactly where the mixed one was, in
+`recordRemote`, from `last_local` and the decoded packet; a tick with no local
+sample writes silence on the left rather than shifting the two apart. The file
+is still one WAV of the same length, so playback, `calls.jsonl` and the
+`recording` field are unchanged; an older mono recording stays readable.
+
+`transcribeWav` splits before it transcribes: `audio.splitStereo` streams the
+file in 64 KB chunks into two mono WAVs next to it (`<name>.wav.me.wav` and
+`.peer.wav`), tracking the peak of each side on the way, and deletes both
+copies once the commands have run. A side whose peak never passes
+`silence_floor` (256, about -42 dBFS) held no speech and is not sent at all,
+so a one-sided call costs one run and keeps the old unlabelled transcript; both
+sides speaking gives `Me: ...` and then `Peer: ...`, separated by a blank line.
+A file that is not stereo 16-bit PCM - an old recording, or something else with
+a `.wav` name - returns null and goes through as a single file, which is also
+what the API path did before.
+
+### Why the turns are not interleaved
+
+Two one-sided transcripts joined `Me` then `Peer` are chronological only per
+speaker: someone who spoke second but started first reads as if they answered
+first. The obvious fix is the timestamps `whisper-cli -oj` writes beside each
+file, so this was built - `mergeTurns` sorted both sides' segments by
+`offsets.from` and started a new paragraph at every change of speaker - and
+then measured, which is where it fell apart.
+
+`whisper-cli` 1.9.6 does not report when a side started speaking. A side that
+opens with silence gets a first segment from 0, and a long call gets segments
+that begin at 0 and 30 s because those are the windows, not the words. Measured
+on a 60 s stereo clip with the local side talking at 0-11 s and 40-51 s and the
+peer at 20-31 s, both sides reported `0-30000` and `30000-60000`; `-ml 60`
+moved one boundary to 16.32 s but still started the peer's side at 0, 20 s
+before it said anything. Merging on those offsets would print `Me` and `Peer`
+blocks in an order the call never had - worse than the honest two blocks, since
+a reader believes turn order. The code was removed; what is left is the
+measurement, and the sidecar (when a command writes one) is deleted with the
+scratch copies rather than left in the recordings directory.
+
+The real fix is voice activity detection, not timestamps: split each side at
+the silences, transcribe the chunks, and place each chunk by the time it really
+started. That is a different pipeline (many short model runs, or a VAD pass
+first) and it is not in this build.
+
+Splitting costs one more pass over a call's length of audio per side. Measured
+here with `ggml-base.en` on a 55 s clip repeated from the jfk sample: two runs
+(55 s per side) took 9.9 s against 9.3 s for one run on the mixed file, about
+6% - whisper spends very little time on the silence either side spells out.
+The 5.5 s clip was 2.0 s against 0.94 s, where a second model load dominates.
+
+### Both channels hearing the same thing
+
+A capture device that is a monitor of the sink, or an open speaker with no echo
+cancellation, puts the peer's voice on the microphone channel too, and then
+`Me:` is not the local side, it is both. `audio.copyChannels` already decodes
+every frame, so it also keeps a running Pearson correlation of the two channels
+on one frame in 64 (eight milliseconds at 8 kHz); `ChannelPeaks.mirror` is set
+when it reaches 0.99, which a scaled copy reaches too, as it should. Silence
+has no correlation to report and answers 0, so a one-sided recording is never
+flagged. `transcribeStereo` logs one warning when both sides were audible and
+mirror is set, naming `audio.capture_device` and headphones as the things to
+check, and stores the transcript anyway: a warning the caller can act on beats
+a quiet lie. It is a heuristic - a long stretch of double talk over a speaker
+is the case it misfires on - which is why it is a log line and not a doctor
+failure.
+
+### Verification
+
+- `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
+- `zig build test --summary all`: 124/124. Eight more alongside the four
+  below: a stereo WAV splits back into its two sides with the right peaks, a
+  mono one is not split at all, a stereo call with both sides audible comes
+  back as `Me:`/`Peer:`, a silent side is skipped and leaves no labels, and a
+  recording with nothing above the floor runs no command; identical channels
+  are flagged as a mirror while two tones and silence are not; and a
+  transcriber's `<input>.json` (`-oj`) is deleted with the copy it belongs to.
+  Four from the first cut: the
+  command is split
+  and quoted and `{wav}`/`{lang}` are substituted; a command without `{wav}`
+  gets the path appended; a real `sh` command's stdout becomes the transcript
+  (trimmed, and `available()` false without a key); a failing or missing
+  command is `TranscribeFailed` rather than an empty transcript. The deadline
+  has two more: `exec sleep 30` with a one-second limit comes back with
+  `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
+  30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
+  test now covers `ai.transcribe_cmd` through JSON, save and reload.
+- `tests/panel_test.sh` 47/47, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 67/0. Two of those checks are new: the suite's
+  config now sets `transcribe_cmd` to a `printf`, so the recorded call is
+  transcribed at hangup and `calls.jsonl` holds the text, with the "summary
+  skipped" line instead of a key error.
+- Four more checks cover the labels through the real binary rather than through
+  a unit test: a stand-in `parec` on `PATH` (a 440 Hz tone at the requested
+  rate) puts audio on the microphone channel while the fake PBX's tone fills
+  the peer channel, the transcriber is a script that answers `*.me.wav` one way
+  and anything else another, and the suite then asserts `channels=2` with a
+  peak above the silence floor in both halves (`9000`/`11900` here), the
+  stored transcript `Me: I will call you back` / `Peer: can you hear me now`,
+  and that `recordings/` holds only the WAV afterwards.
+- Observed by hand against a hand-written `calls.jsonl`: `summarize last` with
+  `transcribe_cmd = "sh -c \"printf ' hello from the call ' \""` and no
+  `api_key` printed `Transcript: hello from the call` and exited 0, the stored
+  record gained `"transcript":"hello from the call"`, and `doctor` showed
+  `[ok] local transcription: ...` next to `[ ] no ai.api_key - transcripts are
+  stored, summaries are skipped`.
+- Observed by hand with a transcriber that sleeps eight seconds, against the
+  fake server in `daemon` mode: `daemon: the call is over after 4s` and
+  `transcribing call audio...` are logged in the same second (the loop kept
+  going), `SIGTERM` at seven seconds logged `daemon: stopped` and then
+  `waiting for call transcription to finish...`, the transcript was stored
+  seven seconds later, and the daemon exited 0 with
+  `"transcript":"slow but saved"` in `calls.jsonl`. With
+  `transcribe_cmd = "sh -c \"exec sleep 60\""` and
+  `transcribe_timeout_secs = 2`, `summarize last` exited 1 after two seconds
+  with `transcriber 'sh' was stopped after 2s (ai.transcribe_timeout_secs)`.
+- Observed by hand against the fake server with a stand-in `parec` on `PATH`
+  (a 440 Hz tone at the requested rate, so the microphone side carries
+  audio): the recorded call is `channels 2` at 8 kHz, left peak 9000 and right
+  peak 11900, and `calls.jsonl` holds
+  `"transcript":"Me: I will call you back\n\nPeer: can you hear me now"` from
+  a stand-in transcriber that branches on `*.me.wav`. Only the recording is
+  left in `recordings/` afterwards.
+- Observed by hand with a real model instead of a stand-in: `whisper.cpp`
+  built release, `ggml-base.en.bin` (142 MB), and a stereo 8 kHz recording made
+  from `samples/jfk.wav` pushed through a mu-law round trip (so it is telephony
+  audio) with half the sentence on each channel. `summarize last` took 2.0 s
+  for the call - two whisper runs of 5.5 s each - and stored
+  `Me: And so my fellow Americans ask not` and
+  `Peer: What your country can do for you, ask what you can do for your country.`
+  The channel copies were gone afterwards. That is the "a few seconds per call"
+  the README quotes, measured rather than guessed.
+- Observed by hand with the same model on an 11 s stereo recording whose two
+  channels hold the same sentence: `summarize last` logged `both sides of
+  /tmp/realmodel/mirror.wav carry the same audio: check audio.capture_device,
+  and use headphones if the speaker is open - 'Me' and 'Peer' may be the same
+  voice` and still stored both blocks. Recordings with a different voice on
+  each side logged no such line, so the warning is not noise on ordinary calls.
+- Checked by hand before building anything on them: `whisper-cli -oj` timestamps
+  on three stereo clips whose speech sits at known times. An 11 s clip with one
+  side speaking from 0 s gave `0-11000` for both sides; a 60 s clip with speech
+  at 0-11, 20-31 and 40-51 s gave `0-30000` and `30000-60000` on both; `-ml 60`
+  split at 16.32 s but still reported the peer's first words (at 20 s) as
+  starting at 0. That is why the interleaving was dropped: see "Why the turns
+  are not interleaved". Two runs against one mixed run on a 55 s clip were
+  9.9 s and 9.3 s.
+
+### Known gaps
+
+Transcription is serialised with nothing but the store's lock, so a call that
+ends while an earlier transcription is still running starts a second command;
+both are bounded by the timeout but they compete for the CPU. A command's own
+children are not killed with it, so a wrapper script that forks and keeps the
+stdout pipe open hides the timeout until those children exit. Stdout is taken
+as-is, so a tool that prints progress there will have that progress in the
+transcript; `whisper-cli -nt` keeps its logs on stderr. Speaker labels are per
+side unless the transcriber writes timed segments: without `-oj` the two
+transcripts are joined `Me` then `Peer` so who spoke first is lost, and with it
+the turns are ordered but their boundaries are the model's. The local channel
+is the microphone, so an open speaker puts the peer's voice on it too
+(headphones or echo cancellation fix that, and the mirror warning names it),
+and two speaking sides mean two model runs - about 6% slower than one mixed
+pass when measured - plus two scratch copies taking as much disk again while
+they last. All of this is documented in `README.md` rather than left for the
+user to discover.
+
+## Previous increment: contact names, redial, and one pass per inbox listing (complete)
+
+Three things a phone should have had, plus the scan behind the inbox list. No
+version change: this sits under `Unreleased`, and `0.1.1` stays the released
+tag.
+
+### Reading one conversation no longer reads them all
+
+`cmdInbox` ended a thread view with `store.markAllRead()`, which cleared the
+unread flag on every incoming message. `store.markRead(peer)` already existed
+for the panel (which shows threads side by side), so the terminal path was the
+odd one out: `inbox <peer>` now clears only that thread and the other rows keep
+their `N unread`. `markAllRead` had no other caller and was removed; the store
+round-trip test uses `markRead`.
+
+### Names where a number was
+
+`inbox` labels each row `Ada Lovelace <1001>` when the cached phone book owns
+the number, and the thread header does the same. `contacts.Book.findByNumber`
+compares digits only, so `+1 (555) 010-0199` and `+15550100199` are the same
+line; the fuzzy `find` used for dialling by name is unchanged. The book is
+opened once per listing, not once per row.
+
+### `redial`
+
+`voipdialer redial` (and `redial` / `r` in the shell) calls the peer of the most
+recent call record, incoming or missed included - on a handset that key means
+"call that person back". With no history it says so and exits 1. The shell path
+reuses the existing `call` branch instead of opening a second endpoint.
+
+### One pass instead of one pass per conversation
+
+`inbox`'s list and `ipc threads` both did `store.peers()` and then
+`store.messagesWith(p)` per peer: each of those walked the whole message list
+and copied every body, only to count messages and show the last one, so a
+listing was O(conversations x messages) and allocated once per message.
+`store.threadSummaries` walks the list backwards once, keeps a hash map from
+peer to row, and copies only each thread's last body. Both callers use it and
+the JSON shape is unchanged.
+
+Measured on a 200-conversation, 200-message store (7.5 MB of
+`messages.jsonl`), `voipdialer -c ... inbox`, wall clock, five runs each, Debug
+build:
+
+| binary | runs (ms) |
+| --- | --- |
+| before | 1424, 1433, 1411, 1394, 1412 |
+| after | 784, 796, 781, 791, 783 |
+
+About 0.64 s of the 1.42 s was the repeated scan; the rest is reading and
+parsing the JSON lines at startup, which neither version changed. A release
+build shrinks both, but the ratio is the point: 200 scans of 40k records became
+one.
+
+### Verification
+
+- `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
+- `zig build test --summary all`: 110/110. Two new tests: thread summaries are
+  one row per peer, newest first, with the right count/unread/last line; and
+  `findByNumber` matches through punctuation. `store round trip` now uses
+  `markRead`.
+- `tests/panel_test.sh` 47/47, `tests/integration_test.sh` 61/0,
+  `tests/tcp_test.sh` 49/0.
+- Observed on a two-thread store: `inbox 1001` left `1 unread` on the 1002 row
+  (the old binary cleared both); the listing and header showed
+  `Bob Builder <1002>` from a `contacts.jsonl` entry written as `10 02`;
+  `redial` with an empty history exited 1, and with a call record it printed
+  `redialling 1002` before dialling.
+
+## Previous increment: every command exits cleanly on a busy port (complete)
 
 The last record closed the busy-port gap for `daemon` and left one behind it:
 `register`, `call`, `sms`, `shell` and `ipc` bind the same socket, so they got
@@ -1710,7 +2005,8 @@ Verified working end to end against fake servers:
 - Digest auth (MD5, `qop=auth`), OPTIONS, REGISTER, INVITE/ACK/BYE, CANCEL →
   487, duplicate INVITEs, inbound calls, RFC 4733 DTMF, MESSAGE both ways.
 - PCMU, PCMA, G.722, Opus (PT 111, 16 kHz); 20 ms packetisation, jitter
-  buffer, symmetric RTP latching, WAV recording (mic + far end mixed).
+  buffer, symmetric RTP latching, stereo WAV recording (mic left, far end
+  right).
 - SDES-SRTP and SRTCP with AES_CM_128_HMAC_SHA1_80, replay windows, both
   directions.
 - H.264 video via ffmpeg/ffplay (experimental, single NAL + FU-A).

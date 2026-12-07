@@ -338,7 +338,9 @@ pub const Session = struct {
         const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}-{s}.wav", .{ dir, safe, rand });
         errdefer self.allocator.free(path);
 
-        self.recorder = try audio.WavWriter.createWithRate(path, self.kind.sampleRate());
+        // Stereo: the local side on the left, the peer on the right. Keeping
+        // them apart is what lets a transcript say who spoke.
+        self.recorder = try audio.WavWriter.createWithChannels(path, self.kind.sampleRate(), 2);
         self.allocator.free(self.rec_path);
         self.rec_path = path;
     }
@@ -921,18 +923,16 @@ pub const Session = struct {
         defer self.rec_mutex.unlock();
         var rec = &(self.recorder orelse return);
 
-        if (self.has_local and pcm.len >= self.frame_pcm_bytes) {
-            var mixed: [audio.max_frame_samples]i16 = undefined;
-            var i: usize = 0;
-            while (i < self.frame_samples) : (i += 1) {
-                const remote = std.mem.readInt(i16, pcm[i * 2 ..][0..2], .little);
-                const sum: i32 = @as(i32, remote) + @as(i32, self.last_local[i]);
-                mixed[i] = @intCast(std.math.clamp(sum, std.math.minInt(i16), std.math.maxInt(i16)));
-            }
-            rec.writeSamples(mixed[0..self.frame_samples]) catch {};
-        } else {
-            rec.writePcm(pcm) catch {};
+        const have_remote = pcm.len >= self.frame_pcm_bytes;
+        var frame: [audio.max_frame_pcm_bytes * 2]u8 = undefined;
+        var i: usize = 0;
+        while (i < self.frame_samples) : (i += 1) {
+            const remote: i16 = if (have_remote) std.mem.readInt(i16, pcm[i * 2 ..][0..2], .little) else 0;
+            const local: i16 = if (self.has_local) self.last_local[i] else 0;
+            std.mem.writeInt(i16, frame[i * 4 ..][0..2], local, .little);
+            std.mem.writeInt(i16, frame[i * 4 + 2 ..][0..2], remote, .little);
         }
+        rec.writePcm(frame[0 .. self.frame_samples * 4]) catch {};
     }
 
     pub fn stop(self: *Session) void {
@@ -1124,11 +1124,108 @@ pub const Info = struct {
     rtt_us: ?u32 = null,
 };
 
+/// One call's transcription (and its summary when a chat key is set) on its
+/// own thread. A local model takes seconds to minutes and the call loop has to
+/// keep answering in the meantime, so this owns copies of everything it needs
+/// and reaches the config and the store, never the endpoint. `Endpoint.deinit`
+/// waits for the count to drop before the process goes away.
+const AiJob = struct {
+    allocator: std.mem.Allocator,
+    cfg: *const config.Config,
+    store: *store_mod.Store,
+    pending: *std.atomic.Value(u32),
+    recording: []u8,
+    record_id: []u8,
+    peer: []u8,
+    duration_s: u32,
+
+    fn create(
+        cfg: *const config.Config,
+        st: *store_mod.Store,
+        pending: *std.atomic.Value(u32),
+        recording: []const u8,
+        record_id: []const u8,
+        peer: []const u8,
+        duration_s: u32,
+    ) !*AiJob {
+        const allocator = std.heap.page_allocator;
+        const job = try allocator.create(AiJob);
+        errdefer allocator.destroy(job);
+
+        const recording_copy = try allocator.dupe(u8, recording);
+        errdefer allocator.free(recording_copy);
+        const id_copy = try allocator.dupe(u8, record_id);
+        errdefer allocator.free(id_copy);
+        const peer_copy = try allocator.dupe(u8, peer);
+
+        job.* = .{
+            .allocator = allocator,
+            .cfg = cfg,
+            .store = st,
+            .pending = pending,
+            .recording = recording_copy,
+            .record_id = id_copy,
+            .peer = peer_copy,
+            .duration_s = duration_s,
+        };
+        return job;
+    }
+
+    fn destroy(self: *AiJob) void {
+        self.allocator.free(self.recording);
+        self.allocator.free(self.record_id);
+        self.allocator.free(self.peer);
+        self.allocator.destroy(self);
+    }
+
+    fn run(self: *AiJob) void {
+        defer {
+            _ = self.pending.fetchSub(1, .release);
+            self.destroy();
+        }
+
+        var client = ai.Client.init(self.allocator, self.cfg);
+
+        util.info("transcribing call audio...", .{});
+        const transcript = client.transcribeWav(self.recording) catch |e| {
+            util.warn("transcription failed: {s}", .{@errorName(e)});
+            return;
+        };
+        defer self.allocator.free(transcript);
+        _ = self.store.updateCall(self.record_id, .{ .transcript = transcript });
+
+        if (transcript.len == 0) {
+            util.info("call ended (no speech detected)", .{});
+            return;
+        }
+
+        // Local transcription needs no key: the stored transcript is the whole
+        // result unless a summary endpoint is configured too.
+        if (!client.available()) {
+            util.info("call transcript saved (no ai.api_key, so no summary)", .{});
+            return;
+        }
+
+        util.info("summarizing call...", .{});
+        const summary = client.summarizeTranscript(transcript, self.peer, self.duration_s) catch |e| {
+            util.warn("summary failed: {s}", .{@errorName(e)});
+            return;
+        };
+        defer self.allocator.free(summary);
+        _ = self.store.updateCall(self.record_id, .{ .summary = summary });
+        util.info("call summary:\n{s}", .{summary});
+    }
+};
+
 pub const Endpoint = struct {
     allocator: std.mem.Allocator,
     cfg: *const config.Config,
     store: *store_mod.Store,
     ai_client: ai.Client,
+    /// Call transcriptions still running on their own threads; `deinit` waits
+    /// for it to reach zero. Counted before the thread starts, so a job that
+    /// finishes immediately is still seen.
+    ai_pending: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     sip_sock: ?posix.socket_t = null,
     stream: ?*transport.Stream = null,
@@ -1277,6 +1374,14 @@ pub const Endpoint = struct {
     }
 
     pub fn deinit(self: *Endpoint) void {
+        // A transcription job writes to the store and reads the config, both of
+        // which outlive the endpoint, so it has to finish before the process
+        // does. It is bounded by `ai.transcribe_timeout_secs`.
+        if (self.ai_pending.load(.acquire) > 0) {
+            util.info("waiting for call transcription to finish...", .{});
+            while (self.ai_pending.load(.acquire) > 0) std.Thread.sleep(20 * std.time.ns_per_ms);
+        }
+
         self.running.store(false, .release);
         if (self.rx_thread) |t| t.join();
         self.rx_thread = null;
@@ -2232,32 +2337,25 @@ pub const Endpoint = struct {
         self.resumeWaiting();
     }
 
+    /// Transcribe (and then summarise) the call that just ended, on its own
+    /// thread: the dialer goes back to answering while a local model works.
     fn summarizeCall(self: *Endpoint, duration: u32, recording: []const u8) void {
-        if (!self.ai_client.available() or !self.cfg.ai.auto_summarize) return;
+        if (!self.cfg.ai.auto_summarize or !self.ai_client.canTranscribe()) return;
         if (recording.len == 0 or self.call_record_id.len == 0) return;
 
-        util.info("transcribing call audio...", .{});
-        const transcript = self.ai_client.transcribeWav(recording) catch |e| {
-            util.warn("transcription failed: {s}", .{@errorName(e)});
-            return;
-        };
-        defer self.allocator.free(transcript);
-        _ = self.store.updateCall(self.call_record_id, .{ .transcript = transcript });
-
-        if (transcript.len == 0) {
-            util.info("call ended (no speech detected)", .{});
-            return;
-        }
-
-        util.info("summarizing call...", .{});
         const peer = if (self.call_peer.len > 0) self.call_peer else "unknown";
-        const summary = self.ai_client.summarizeTranscript(transcript, peer, duration) catch |e| {
-            util.warn("summary failed: {s}", .{@errorName(e)});
+        const job = AiJob.create(self.cfg, self.store, &self.ai_pending, recording, self.call_record_id, peer, duration) catch |e| {
+            util.warn("cannot queue transcription: {s}", .{@errorName(e)});
             return;
         };
-        defer self.allocator.free(summary);
-        _ = self.store.updateCall(self.call_record_id, .{ .summary = summary });
-        util.info("call summary:\n{s}", .{summary});
+        _ = self.ai_pending.fetchAdd(1, .monotonic);
+        const thread = std.Thread.spawn(.{}, AiJob.run, .{job}) catch |e| {
+            _ = self.ai_pending.fetchSub(1, .monotonic);
+            job.destroy();
+            util.warn("cannot start transcription: {s}", .{@errorName(e)});
+            return;
+        };
+        thread.detach();
     }
 
     pub fn mute(self: *Endpoint) bool {

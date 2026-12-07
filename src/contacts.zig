@@ -612,6 +612,15 @@ pub const Book = struct {
     }
 
     /// Look a name up: exact match first, then prefix, then substring.
+    /// The entry that owns `number`, comparing digits only, so `055 123-4567`
+    /// and `0551234567` are the same line. Used to label a thread with the name
+    /// the cached book knows instead of the bare number.
+    pub fn findByNumber(self: *const Book, number: []const u8) ?*const Entry {
+        if (number.len == 0) return null;
+        for (self.entries.items) |*e| if (sameDigits(e.number, number)) return e;
+        return null;
+    }
+
     pub fn find(self: *const Book, query: []const u8) ?*const Entry {
         const q = std.mem.trim(u8, query, " \t");
         if (q.len == 0) return null;
@@ -623,6 +632,21 @@ pub const Book = struct {
         return null;
     }
 };
+
+/// True when both strings carry the same digit sequence, whatever separators
+/// or `+`/`tel:` decoration surrounds them.
+fn sameDigits(a: []const u8, b: []const u8) bool {
+    var ia: usize = 0;
+    var ib: usize = 0;
+    while (true) {
+        while (ia < a.len and !std.ascii.isDigit(a[ia])) ia += 1;
+        while (ib < b.len and !std.ascii.isDigit(b[ib])) ib += 1;
+        if (ia == a.len or ib == b.len) return ia == a.len and ib == b.len;
+        if (a[ia] != b[ib]) return false;
+        ia += 1;
+        ib += 1;
+    }
+}
 
 /// Case-insensitive substring test used by `contacts find`.
 pub fn nameMatches(name: []const u8, query: []const u8) bool {
@@ -727,6 +751,29 @@ test "names are not mistaken for numbers" {
     try std.testing.expect(!plausibleNumber("Alice"));
     try std.testing.expect(!plausibleNumber("ext 102"));
     try std.testing.expect(!plausibleNumber(""));
+}
+
+test "a number finds its contact whatever the punctuation" {
+    const allocator = std.testing.allocator;
+    const dir = "zig-cache-test/contacts-number";
+    std.fs.cwd().deleteTree(dir) catch {};
+
+    var book = try Book.init(allocator, dir);
+    defer {
+        book.deinit();
+        std.fs.cwd().deleteTree(dir) catch {};
+    }
+
+    const entries = try parse(allocator,
+        \\[{"name":"Carol","number":"+1 (555) 010-0199"},{"name":"Alice","number":"101"}]
+    );
+    book.replace(entries);
+    allocator.free(entries);
+
+    try std.testing.expectEqualStrings("Carol", book.findByNumber("+15550100199").?.name);
+    try std.testing.expectEqualStrings("Alice", book.findByNumber("101").?.name);
+    try std.testing.expect(book.findByNumber("999") == null);
+    try std.testing.expect(book.findByNumber("") == null);
 }
 
 test "cache round trip and lookup" {

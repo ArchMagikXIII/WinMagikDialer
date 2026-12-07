@@ -72,6 +72,13 @@ pub const Config = struct {
         api_key: []const u8 = "",
         model: []const u8 = "gpt-4o-mini",
         transcribe_model: []const u8 = "whisper-1",
+        /// Local transcriber to run instead of the API, e.g.
+        /// `whisper-cli -m model.bin -f {wav}`. Empty means use the API.
+        transcribe_cmd: []const u8 = "",
+        /// Seconds a local transcriber may run before it is stopped; 0 waits
+        /// forever. Generous on purpose: it bounds a wedged process, it does
+        /// not race a slow model.
+        transcribe_timeout_secs: u32 = 900,
         language: []const u8 = "en",
         max_tokens: u32 = 400,
         auto_summarize: bool = true,
@@ -252,6 +259,8 @@ pub fn load(allocator: std.mem.Allocator, explicit_path: ?[]const u8) !Config {
         .api_key = t.getString("ai.api_key", ""),
         .model = t.getString("ai.model", "gpt-4o-mini"),
         .transcribe_model = t.getString("ai.transcribe_model", "whisper-1"),
+        .transcribe_cmd = t.getString("ai.transcribe_cmd", ""),
+        .transcribe_timeout_secs = clampU32(t.getInt("ai.transcribe_timeout_secs", 900)),
         .language = t.getString("ai.language", "en"),
         .max_tokens = clampU32(t.getInt("ai.max_tokens", 400)),
         .auto_summarize = t.getBool("ai.auto_summarize", true),
@@ -347,7 +356,8 @@ pub fn problems(cfg: *const Config, list: *std.ArrayList([]const u8)) !void {
     if (transport.Kind.fromName(cfg.server.transport) == null) {
         try Add(list, cfg.allocator, "server.transport = '{s}' is not supported (use udp, tcp or tls)", .{cfg.server.transport});
     }
-    if (cfg.ai.enabled and cfg.ai.api_key.len == 0) {
+    // A local transcriber needs no key: only the summary half does.
+    if (cfg.ai.enabled and cfg.ai.api_key.len == 0 and cfg.ai.transcribe_cmd.len == 0) {
         try Add(list, cfg.allocator, "ai.enabled is true but ai.api_key is empty", .{});
     }
     if (cfg.video.enabled and !cfg.audio.enabled) {

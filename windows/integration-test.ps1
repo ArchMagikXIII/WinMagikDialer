@@ -2,7 +2,8 @@
 # tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
-# recording, inbox and history, SRTP, an incoming call, video in both
+# recording (stereo, transcribed with ai.transcribe_cmd), inbox and history,
+# SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
 # waiting, the daemon, a busy `local_port` for every command that binds it, the
 # panel's video notice, and `doctor --json`. Each scenario gets its own temp
@@ -30,6 +31,7 @@ $bin = Join-Path $root 'zig-out\bin\voipdialer.exe'
 $serverScript = Join-Path $root 'tests\fake_sip_server.py'
 $tmp = Join-Path $env:TEMP 'voipdialer-integration'
 $rmsScript = Join-Path $tmp 'wav_rms.py'
+$stereoScript = Join-Path $tmp 'wav_stereo.py'
 
 $script:passed = 0
 $script:failed = 0
@@ -96,13 +98,15 @@ function New-DialerConfig {
         [bool]$VideoDisplay = $false,
         [string]$ServerHost = '127.0.0.1',
         [string]$Proxy = '',
-        [bool]$Register = $true
+        [bool]$Register = $true,
+        [string]$TranscribeCmd = ''
     )
 
     $data = $DataDir -replace '\\', '/'
     $registerText = if ($Register) { 'true' } else { 'false' }
     $autoText = if ($AutoAnswer) { 'true' } else { 'false' }
     $recordText = if ($Record) { 'true' } else { 'false' }
+    $aiText = if ($TranscribeCmd) { 'true' } else { 'false' }
 
     $lines = @(
         '[server]'
@@ -133,7 +137,10 @@ function New-DialerConfig {
     $lines += @(
         ''
         '[ai]'
-        'enabled = false'
+        "enabled = $aiText"
+    )
+    if ($TranscribeCmd) { $lines += "transcribe_cmd = `"$TranscribeCmd`"" }
+    $lines += @(
         ''
         '[dial]'
         "ring_timeout_secs = $RingTimeout"
@@ -341,13 +348,32 @@ sys.exit(0 if rms > 300 else 1)
 '@
 Set-Content -LiteralPath $rmsScript -Value $rms -Encoding ascii
 
+$stereo = @'
+import struct, sys, wave
+
+w = wave.open(sys.argv[1])
+frames = w.readframes(w.getnframes())
+samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+left = max((abs(s) for s in samples[0::2]), default=0)
+right = max((abs(s) for s in samples[1::2]), default=0)
+print("  channels=%d left peak=%d right peak=%d" % (w.getnchannels(), left, right))
+sys.exit(0 if w.getnchannels() == 2 and right > 300 else 1)
+'@
+Set-Content -LiteralPath $stereoScript -Value $stereo -Encoding ascii
+
 try {
     # --- registration, sms, call, recording, inbox, history -----------------
     if (Test-Scenario 'core') {
         $dir = New-ScenarioDir 'core'
         $cfg = Join-Path $dir 'dialer.toml'
         $data = Join-Path $dir 'data'
-        New-DialerConfig -Path $cfg -Port 25060 -LocalPort 25070 -DataDir $data -Record $true
+        # A stand-in local model: same shape as `whisper-cli ... {wav}`, but its
+        # stdout is fixed so the stored transcript is easy to check.
+        $transcriber = Join-Path $dir 'transcribe.py'
+        Set-Content -LiteralPath $transcriber -Value 'print("a recorded call")' -Encoding ascii
+        $transcriberPath = $transcriber.Replace('\', '/')
+        New-DialerConfig -Path $cfg -Port 25060 -LocalPort 25070 -DataDir $data -Record $true `
+            -TranscribeCmd "python $transcriberPath {wav}"
         $server = Start-FakeServer -Port 25060 -LogPath (Join-Path $dir 'server.log')
 
         Write-Host '-- register'
@@ -377,6 +403,21 @@ try {
 
         Start-Sleep -Milliseconds 800
         Test-RecordingTone (Get-FirstRecording $data) 'call recording'
+
+        Write-Host '-- stereo recording and local transcription'
+        $wav = Get-FirstRecording $data
+        $code = 1
+        try {
+            & (Get-Python) $stereoScript $wav
+            $code = $LASTEXITCODE
+        } catch {}
+        Check ($code -eq 0) 'the recording is stereo, with the peer on the right channel'
+        Check (Test-Log (Join-Path $data 'calls.jsonl') '"transcript":"a recorded call"') `
+            'hangup transcribed the recording with ai.transcribe_cmd'
+        Check (Test-Log $callLog 'call transcript saved (no ai.api_key') `
+            'no api key: transcript stored, summary skipped'
+        $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $data 'recordings') -File -ErrorAction SilentlyContinue).Count
+        Check ($leftovers -eq 1) 'the channel copies are cleaned up after transcription'
 
         Write-Host '-- inbox'
         $code = Invoke-Cli -LogPath (Join-Path $dir 'inbox.log') -Arguments @('--config', $cfg, 'inbox', '1002')

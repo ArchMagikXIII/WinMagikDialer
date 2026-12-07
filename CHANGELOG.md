@@ -36,9 +36,34 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Windows end-to-end suite exercises that stop with `CTRL_BREAK_EVENT`
   (`windows/daemon-stop.py`), and checks that `register` exits 1 with only the
   busy-port sentence.
+- `ai.transcribe_cmd` for local, offline transcription: the command is run with
+  `{wav}` replaced by the recording path and `{lang}` by `ai.language` (a
+  command with no `{wav}` gets the path appended), and its stdout is stored as
+  the call's transcript. No API key and no upload are involved, so
+  `whisper-cli -m ggml-base.en.bin -f {wav} -l {lang}` is enough for
+  transcripts; summaries still need the OpenAI-compatible endpoint.
+- `ai.transcribe_timeout_secs` (default 900, `0` waits forever): a local
+  transcriber that runs longer is sent `SIGTERM`, then `SIGKILL` a second
+  later, and the call keeps no transcript. `doctor` shows the limit.
+- `voipdialer redial`, and `redial` / `r` in the interactive shell: call the
+  peer of the most recent call record, incoming or missed included, the way a
+  desk phone's redial key works. With no history it says so and exits 1.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
+- Windows: the desktop app and the `daemon` transcribe calls with
+  `ai.transcribe_cmd` and keep recordings stereo (microphone left, peer right)
+  like the Linux build. `windows\integration-test.ps1` checks the stored
+  transcript, the channel split and that the scratch copies are removed.
+
+### Changed
+
+- Call recordings are now stereo: the microphone on the left, the far end on
+  the right. Transcriptions are made per side and say who spoke (`Me: ...`,
+  `Peer: ...`) when both sides had audio; a one-sided call keeps an unlabelled
+  transcript, and older mono recordings are still transcribed in one piece.
+  The single mono mix is gone, so `audio.record` files played back are the same
+  call heard with the two sides on separate channels.
 
 ### Fixed
 
@@ -48,6 +73,32 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A video call could lose its RTCP reports, and log `RTCP disabled, cannot
   bind port`, when the ephemeral RTP port chosen for video landed on the audio
   port + 1. RTCP is bound before the video socket now.
+- A local transcription ran inside `endCall`, so a model that took minutes
+  froze the dialer for that long: the `daemon` declined callers and stopped
+  reading its control channel. It now runs on its own thread (bounded by
+  `ai.transcribe_timeout_secs`), and `call`, `gui` and `daemon` wait for it
+  only when they exit, so the transcript is still stored first.
+- A recording whose two channels carry the same audio — a monitor or loopback
+  capture device, or an open speaker the microphone also hears — was
+  transcribed and labelled `Me`/`Peer` as if the sides were different voices.
+  The split now also correlates the channels (in `audio.splitStereo`, on one
+  frame in 64), and when both sides were audible and identical the dialer logs
+  `both sides of … carry the same audio: check audio.capture_device …` before
+  storing the transcript.
+- A transcriber that writes timed output beside its input (`whisper-cli -oj`)
+  left a `<copy>.json` next to each of the two scratch copies, and so in the
+  recordings directory after the copies were deleted. The sidecar is now
+  deleted with the copy it belongs to.
+- `voipdialer summarize` required an API key even when a local transcriber was
+  configured, and an empty transcript was still sent to the chat endpoint. The
+  transcript is now stored and printed on its own, and a silent recording says
+  so instead of summarizing nothing.
+- `doctor` reported `ai.enabled is true but ai.api_key is empty` as a failure
+  with `ai.transcribe_cmd` set, although that needs no key. It now reports the
+  local command and only notes that summaries are skipped.
+- `voipdialer inbox <peer>` marked every incoming message read, so reading one
+  conversation cleared the unread count of all the others in `inbox` and on the
+  panel's badge. It now marks only the thread that was shown.
 - `voipdialer daemon` on a pinned `server.local_port` that another instance
   holds failed with `cannot bind SIP port …: AddressInUse` followed by
   `fatal: AddressInUse`. The bind now prints the sentence the frontends print
@@ -78,6 +129,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   browser panel, the QML panel, `register` and the `daemon` all print it, also
   when the refusal happens at startup or right after a settings save. Before,
   the reason went to stderr only, which the Windows app never shows.
+- The `inbox` conversation list and the panel's `threads` command build their
+  rows in one pass over the message store (and copy one body per thread)
+  instead of rescanning the whole list once per conversation. On a
+  200-conversation, 200-message store `voipdialer inbox` went from about 1.42 s
+  to 0.78 s (Debug build, five runs each); the JSON shape is unchanged.
+- `inbox` rows and the thread header show the cached contact's name next to the
+  number (`Ada Lovelace <1001>`); the lookup compares digits only, so numbers
+  stored as `+1 (555) 010-0199` match `+15550100199`.
 - The shared-allocator fix no longer rests on the stress suite alone: a unit
   test holds the heap's lock and checks that an allocation from another thread
   waits for it, which a heap wired to the bare arena fails every time.

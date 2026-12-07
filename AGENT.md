@@ -79,7 +79,7 @@ update the Windows host and this document in the same change.
 | `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
-| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice, transfer, call waiting, the daemon, a busy `local_port` and `doctor --json`. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite, uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
@@ -190,6 +190,17 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   ignored with a warning.
 - Config precedence stays `--config`, `$VOIPDIALER_CONFIG`, `./dialer.toml`,
   then `%APPDATA%\voipdialer\dialer.toml`.
+- Recordings are stereo on Windows too: the WASAPI capture thread writes the
+  left channel and the decoded peer the right, through the same `WavWriter` as
+  Linux. A machine with no capture device records silence on the left, so the
+  recording still splits but the transcript is unlabelled.
+- `ai.transcribe_cmd` runs as a child process, and
+  `ai.transcribe_timeout_secs` is enforced by `signalChild`'s Windows branch:
+  Windows has no `SIGTERM`, so both the first and the forced signal call
+  `TerminateProcess`. Keep the deadline on its own thread - `ai.zig`'s
+  SIGTERM-ignoring test skips on Windows, and the deadline test uses `ping.exe`
+  as the sleeper so the killed process itself owns the pipes (killing a shell
+  wrapper leaves its child holding them).
 - A refused registration reaches the page: the `register_failed` event carries the sentence the endpoint kept in `registerFailure()` (a rejected status, no answer, credentials the server keeps challenging). Keep that field wired when porting registration code - the app hides the log, so a bare `registration failed` is a dead end.
 - The panel binds to `127.0.0.1` only. Do not change that to a public bind.
 - Winsock's `SO_RCVTIMEO`/`SO_SNDTIMEO` take a `DWORD` of milliseconds, not a
@@ -252,44 +263,6 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 - `build.zig` — `check-windows` and native Windows builds must keep working.
 - `README.md` — preserve the Windows section when upstream edits nearby text.
 
-## Work in progress (2026-12-07) — delete this section once pushed
-
-The "polish everything" pass is finished and verified but **not committed**.
-The tree has 11 modified files and no new ones:
-
-| File | Change |
-| --- | --- |
-| `src/endpoint.zig` | `register_failure: [192]u8` + `registerFailure()` / `setRegisterFailure()`. Set on every failure branch of `register()` (no answer, incomplete challenge, rejected status, three challenges in a row) and cleared on 200. Fixed buffer, no allocation. |
-| `src/cli.zig` | `registerFailedText()`; `doctor` prints `registration failed: <reason>`; `cmdIpc` remembers `registered_at_start` and emits `register_failed` **after** the video notice; the `register` command and a settings-save re-registration carry the reason too. `cmdRegister`/`daemon` keep short summaries. |
-| `gui/panel.html`, `gui/shell.qml` | the `register_failed` handler shows `registration failed: <reason>`. |
-| `windows/integration-test.ps1` | `ipc` scenario also runs a wrong-password config (local port 25471) and asserts a clean exit, the event, and that the message names the cause and the fix. |
-| `build-windows.ps1` | ffmpeg copy skipped when the source *is* the target; fixes `Cannot overwrite the item ...ffmpeg.exe with itself` when `dist\VoIPDialer` is on `PATH`. |
-| `windows/smoke-test.ps1` | polls up to 10 s for the backend process and the panel listener instead of checking once. |
-| `README.md` | CI badge points at `ArchMagikXIII/WinMagikDialer`, Windows-app badge, a one-line Windows pointer under the intro, the `.toolchain/zig` claim softened, test count 108 → 110, and the Windows tail now says only WASAPI mic/speaker are unverified. |
-| `.gitignore` | `__pycache__/` and `*.pyc`. |
-| `CHANGELOG.md`, `AGENT.md` | Unreleased entries for the above; the `registerFailure()` rule in "Windows-specific behaviour". |
-
-Verified this session, on this exact tree:
-
-- `zig fmt --check src build.zig`, `zig build`, `zig build check-windows` — clean.
-- `zig build test` — 107 passed, 3 skipped.
-- `windows/integration-test.ps1 -SkipBuild` — 88 passed / 0 failed / 0 skipped.
-- `build-windows.ps1 -SmokeTest` — green twice in a row.
-
-Next: review `git diff`, commit as one sentence prefixed `Windows: ` (no AI
-attribution, per `CONTRIBUTING.md`), push to `origin`, then watch the Windows
-CI job. The one thing never exercised is WASAPI microphone/speaker audio, and
-the panel was not inspected visually.
-
-Gotchas that cost time already:
-
-- Run the Windows suite **alone**. Next to `zig build test` or any build it
-  fails ~15 timing checks from CPU contention.
-- Run it with `dist\VoIPDialer` on `PATH`; piping its output through
-  `grep`/`tail` hides the exit code, so capture the status separately.
-- The fake SIP server never answers 403 — it re-challenges — so a wrong
-  password exercises the three-attempt message, not "the server rejected it".
-
 ## Committing
 
 - Use the repository's configured `user.name`/`user.email`; do not change
@@ -310,3 +283,4 @@ Gotchas that cost time already:
 | 2026-12-06 | `ff983d9` | Merged the busy-port message (`util.errPortInUse`, printed by the bind in `Endpoint.init`), the daemon's exit 1 on a taken port, and the AUR `.SRCINFO`/`PKGBUILD` metadata. No conflicts; the four merged Zig files came back CRLF and were normalised to LF again. `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. Checked on Windows: a second `daemon` on a busy `local_port` exits 1 with "SIP port 25673 is already in use - another voipdialer is probably running; stop it, or set server.local_port = 0 in <config>" and no `fatal:` line, while `register` prints the same sentence followed by `fatal: AddressInUse`. |
 | 2026-12-06 | `3146bec` | Merged the 0.1.1 release, `--log-level` and JSON `doctor`, the headless `daemon`, the release/AUR packaging and the shared-arena lock with its busy-port refusals. Only `.gitignore` conflicted and both sides were kept; `src/cli.zig`, `src/main.zig`, `src/panel.zig` and `src/util.zig` merged clean but needed LF line endings again. The host version metadata moved to 0.1.1, and `zig build test` (107 passed, 2 skipped) and `zig build check-windows` pass. The smoke test still fails its two `doctor` checks: a blocking `recvfrom` in the endpoint's RX thread blocks `sendto` from the calling thread on the same UDP socket, so `doctor` and `register` hang against a silent server. Reproduced on the pre-merge commit, so it is not caused by this sync; fixed afterwards by polling the sockets with `select` before each `recvfrom`, which turns all 13 smoke checks green. |
 | 2026-12-07 | `4fc8db7` | Merged the busy-port exits for `register`, `call`, `sms`, `shell` and `ipc` (`initEndpoint`) and the panel suite's shared-sentence checks - the same follow-up this fork had just done, so the fork's own copy of the helper was dropped in favour of upstream's. Only `src/cli.zig` and `CHANGELOG.md` conflicted; `NOTES.md`, `README.md` and `tests/panel_test.sh` came in. `zig build test`, `zig build check-windows` and the Windows suite pass, and the busy-port scenario still covers all five commands. |
+| 2026-12-07 | `210522d` | Merged local transcription (`ai.transcribe_cmd`, `ai.transcribe_timeout_secs`), the off-call-thread AI job, stereo recordings split into `Me`/`Peer`, the "both channels carry the same voice" warning, per-thread inbox reads with contact names, `redial`, and the single-pass inbox/perf work. `CHANGELOG.md` and `README.md` conflicted (both sides kept; upstream's 126-test count adopted). No `src/` conflict, but `WavWriter.close()` is a semantic one: the fork's `48ab492` returns header errors (`!void`) while upstream's new call sites assume `void`, so the new call sites in `audio.zig`/`ai.zig` handle the error. Two upstream timeout tests needed a Windows form: `ping.exe` as the sleeper and a skip for the untrappable-SIGTERM case. The Windows suite gained a stereo/local-transcription scenario (92 checks). Verified: `zig build test` (122 passed, 4 skipped on Windows), `zig build check-windows`, the full Windows suite green, `build-windows.ps1 -SmokeTest` green. |

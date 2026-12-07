@@ -41,8 +41,9 @@ $ voipdialer calls
   are acknowledged with PRACK (RFC 3262).
 - **Audio** — PCMU, PCMA, G.722 and Opus, negotiated in SDP with a G.711
   fallback, 20 ms packetisation, a jitter buffer with reordering and loss
-  tolerance, symmetric RTP latching, and call recording to WAV (microphone and
-  far end mixed into one mono track at the codec's sample rate).
+  tolerance, symmetric RTP latching, and call recording to WAV (the microphone
+  on the left channel and the far end on the right, at the codec's sample
+  rate).
 - **Media monitoring (RTCP)** — a compound sender/receiver report every 5 s
   (RFC 3550), so the peer learns our loss and jitter and `s` shows the loss,
   jitter and round trip time it reports back. On an SRTP call the reports
@@ -56,11 +57,12 @@ $ voipdialer calls
   (`a=crypto`, AES_CM_128_HMAC_SHA1_80) with replay protection, in both
   directions, for outbound and inbound calls.
 - **Text messages** — SIP MESSAGE send/receive, stored locally, per-peer
-  threads, unread counts, optional AI summary of a conversation.
+  threads labelled with contact names, unread counts, optional AI summary of a
+  conversation.
 - **AI call summaries** — each recorded call is transcribed
-  (`/audio/transcriptions`) and summarised (`/chat/completions`) as soon as it
-  ends. Works with OpenAI or any compatible endpoint (self-hosted gateways
-  included).
+  (`/audio/transcriptions`, or a local command such as `whisper-cli` with
+  `ai.transcribe_cmd`) and summarised (`/chat/completions`) as soon as it ends.
+  Works with OpenAI or any compatible endpoint (self-hosted gateways included).
 - **Panel GUI** — `voipdialer gui` (or the "VoIP Dialer" launcher) opens a
   Quickshell panel with a dial pad, contacts search and one-click sync,
   text-message threads with queued sending and an AI thread summary, call
@@ -85,6 +87,8 @@ $ voipdialer calls
 - Linux with PipeWire or PulseAudio (`parec`, `pacat`, and `pactl` to list
   devices).
 - `ffmpeg` and `ffplay` only if you enable video.
+- A local transcriber (`whisper-cli`, `vosk-transcriber`, ...) only if you set
+  `ai.transcribe_cmd`; nothing of it is built into the binary.
 - Optional: `libopus` and `libspandsp` (G.722). Both are loaded at runtime, so
   the build works without them; missing libraries just disable those codecs.
   `voipdialer doctor` shows what is available.
@@ -358,11 +362,12 @@ signalling.
 | `daemon` | Stay registered and take incoming calls with nobody at the keyboard |
 | `call <target> [--video]` | Place a call; interactive keys while connected |
 | `video <target>` | Call with H.264 video (requires `video.enabled`) |
+| `redial` | Call the peer of the most recent call again (also `redial` / `r` in the shell) |
 | `sms <target> [text]` | Send a SIP text message |
 | `contacts [list]` | Show the cached phone book |
 | `contacts sync` | Download the phone book from `contacts.url` and cache it |
 | `contacts find <name>` | Search names and numbers |
-| `inbox [peer] [--summarize]` | List conversations or one thread; AI summary optional |
+| `inbox [peer] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; AI summary optional |
 | `calls [--limit N]` | Call history, durations and one-line summaries |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
@@ -406,6 +411,8 @@ base_url = "https://api.openai.com/v1"
 api_key = "sk-..."
 model = "gpt-4o-mini"          # chat model
 transcribe_model = "whisper-1" # speech-to-text model
+transcribe_cmd = ""            # local transcriber instead (see below)
+transcribe_timeout_secs = 900  # stop a local transcriber after this long
 ```
 
 Each call is recorded to `storage.dir/recordings/*.wav`; when the call ends the
@@ -416,6 +423,52 @@ summaries, `voipdialer summarize last` regenerates one.
 
 The `base_url` must serve both endpoints. If you only have a chat provider, leave
 `ai.enabled = false` and the dialer still records and stores call history.
+
+To keep the audio on this machine, set `transcribe_cmd` instead. The command is
+run with `{wav}` replaced by the recording path and `{lang}` by `ai.language`
+(no `{wav}` appends the path), and its stdout becomes the transcript. It runs on
+its own thread, so the dialer keeps answering calls while a model works, and a
+command still running after `ai.transcribe_timeout_secs` (default 900, `0`
+waits forever) is sent `SIGTERM` and then `SIGKILL`.
+
+Calls are recorded as 16 kHz 16-bit stereo WAV, the microphone on the left and
+the peer on the right, so the command is run once per side on a mono copy and
+the transcript says who spoke:
+
+```
+Me: I will call you back
+
+Peer: can you hear me now
+```
+
+The blocks are per side, not per turn: the sides are transcribed one after the
+other, so who spoke first is not recovered. Segment timestamps look like they
+would fix that, but `whisper-cli` starts a side that opens with silence at 0:00
+and reports whole 30 s windows, so joining on them would invent turn changes.
+That is measured and written up in `NOTES.md` rather than promised here.
+
+A side that never rises above the silence floor is skipped, so a call with one
+voice in it gets an unlabelled transcript, and an older mono recording goes
+through in one piece. The mono copies are scratch files next to the recording
+and are deleted, with any JSON the transcriber wrote beside them, once the
+commands have run. When both channels carry the same audio - a monitor or
+loopback capture device, or an open speaker the microphone can hear - the
+labels would name the wrong side, so the dialer says so in its log rather than
+leaving the transcript to lie. Either way the audio is what `whisper-cli`
+reads:
+
+```toml
+[ai]
+enabled = true
+auto_summarize = true
+# no api_key: transcripts are stored, summaries are skipped
+transcribe_cmd = "whisper-cli -m /home/you/ggml-base.en.bin -f {wav} -l {lang} -nt"
+```
+
+`voipdialer summarize last` then prints the transcript even without a key. A
+small English model is enough: call audio is narrowband, so `ggml-base.en`
+(142 MB, or 57 MB quantised) transcribes a few seconds per call on a laptop CPU
+and larger models mostly add delay.
 
 ## Audio devices
 
@@ -492,8 +545,8 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 110 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 61 end-to-end checks against a fake UDP SIP server
+zig build test                 # 126 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 67 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 47 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
@@ -524,7 +577,12 @@ on hold with a `sendonly` re-INVITE, and hanging up resumes it with
 `sendrecv`). The PBX also echoes `Session-Expires`, so every call in these
 tests runs with a session timer armed. A final case points
 `server.outbound_proxy` at the fake server while `server.host` is unresolvable,
-so registration can only succeed through the proxy route.
+so registration can only succeed through the proxy route. A last case puts a
+stand-in `parec` on `PATH` so the microphone channel carries a tone, then
+asserts that the recording really is stereo with audio on both sides, that the
+transcript read back from `calls.jsonl` is labelled `Me:`/`Peer:` in the order
+the two sides were transcribed, and that the per-channel scratch copies are
+gone afterwards.
 
 The transport suite (`tests/fake_sip_tcp.py`) serves SIP over a plain TCP socket
 and over TLS with a throwaway self-signed certificate. It exercises REGISTER
@@ -580,7 +638,12 @@ as a console program:
   device mix format, so 8 kHz G.711 and 16 kHz Opus are handed to it as they
   are. The default microphone and speakers are used: `audio.capture_device`
   and `audio.playback_device` are PulseAudio names and are ignored with a
-  warning.
+  warning. Recordings are stereo here too, the WASAPI microphone on the left
+  and the peer on the right, so a transcript can label the two sides.
+- **Transcription** — `ai.transcribe_cmd` runs as an ordinary child process, so
+  a local model needs nothing Windows-specific. `ai.transcribe_timeout_secs`
+  still bounds it: Windows has no `SIGTERM`, so the watchdog ends the process
+  with `TerminateProcess` instead of the two-stage POSIX signal.
 - **Desktop app** — `build-windows.ps1` builds `dist\VoIPDialer\`: a native
   WinForms window (`windows/VoIPDialerHost.cs`) that starts `voipdialer panel`
   without a console and hosts the page in WebView2. The window owns the backend
@@ -604,9 +667,9 @@ installed. The config is looked up in `%APPDATA%/voipdialer/dialer.toml` when
 neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
 binary and the app window run on Windows, and `windows\integration-test.ps1`
 covers the media paths end to end there against the fake PBX (signalling,
-recorded audio, H.264 in both directions). Microphone and speaker audio
-through WASAPI still has not been checked on real hardware, so treat local
-audio as untested.
+stereo recording, local transcription through `ai.transcribe_cmd`, H.264 in
+both directions). Microphone and speaker audio through WASAPI still has not
+been checked on real hardware, so treat local audio as untested.
 
 ## How it is put together
 
@@ -632,7 +695,7 @@ src/
   endpoint.zig    registration, transactions, dialogs, media sessions/threads
   store.zig       JSON-lines history for calls and messages
   http.zig        JSON/multipart POST helper
-  ai.zig          transcription and summarisation prompts
+  ai.zig          local transcription, API transcription, summarisation prompts
   util.zig        logging, time, paths
 ```
 
@@ -653,7 +716,7 @@ RTP sockets and threads for capture, playback, recording, and optional video.
 | Call connects but no audio | NAT: set `server.local_ip` to your LAN IP and forward the RTP ports; symmetric RTP latching helps outbound but not inbound |
 | One-way audio | Microphone device missing (`pactl list short sources`) or the provider restricts RTP source ports |
 | `call failed: incompatible media (SDP)` | Far end offered no codec this build supports (PCMU/PCMA/G.722/Opus) |
-| No AI summary | `ai.enabled`/`ai.api_key`, or `storage.dir` not writable; check `voipdialer calls` for the recording path |
+| No AI summary | `ai.enabled`, `ai.api_key` (or `ai.transcribe_cmd` for the transcript alone), or `storage.dir` not writable; check `voipdialer calls` for the recording path |
 | Video window missing | `ffplay` not installed, or no display; set `video.display = false` to send only |
 
 ## Limitations (honest list)
@@ -677,13 +740,24 @@ RTP sockets and threads for capture, playback, recording, and optional video.
 - Opus is mono (stereo packets from the far end are rejected and played as
   silence); G.722 uses the 8 kHz interworking mode.
 - Video is H.264 only and experimental; received video needs `ffplay`.
-- The AI summary depends on an external transcription API; there is no local
-  speech-to-text.
-- Windows: the console binary has a WASAPI audio backend plus the `%APPDATA%`
-  config fallback, and `build-windows.ps1` gives the panel its own WebView2
-  window. It always uses the default audio devices. The app starts and the
-  panel works, but calls and audio have not been verified on real Windows
-  hardware.
+- Summaries still need an external chat API; only transcription can be local.
+  `ai.transcribe_cmd` is generic in the careless sense (whatever it prints on
+  stdout is the transcript). Speaker labels come from the two recording
+  channels, not from the model: the sides are transcribed one after the other
+  and joined as `Me` then `Peer`, with no word or turn timestamps, and with an
+  open microphone the peer's voice arrives on the local channel too, so
+  headphones or echo cancellation matter - the dialer warns when the two
+  channels ended up identical. Two runs mean two passes over a call's length
+  of audio, which on a laptop with `ggml-base.en` was about 6% slower than one
+  pass over the mixed file. A local transcription runs on its own thread and
+  is killed after `ai.transcribe_timeout_secs`, but a command still running
+  when the process exits (`call` after hangup, `gui` or `daemon` on SIGTERM)
+  is waited for, up to that timeout.
+- Windows: the app and the console binary run, and `windows\integration-test.ps1`
+  covers registration, calls, recorded audio and H.264 in both directions
+  against the fake PBX. Microphone and speaker audio through WASAPI still has
+  not been checked on real hardware and the default devices are always used,
+  so treat local audio as untested.
 - The browser panel is a local web page guarded by a per-launch token in the
   printed URL, not by a login: whoever can read that URL can drive the dialer
   for as long as the process runs, so treat it as a capability, keep it out of

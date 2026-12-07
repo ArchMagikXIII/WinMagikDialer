@@ -42,6 +42,23 @@ pub const MessageRecord = struct {
     }
 };
 
+/// One row per conversation, for listings that only need the counts and the
+/// last line. `peers()` followed by `messagesWith()` per peer walked the whole
+/// message list once per conversation and copied every body to show one; this
+/// counts in a single backward pass and copies only the last body.
+pub const ThreadSummary = struct {
+    peer: []u8,
+    count: usize,
+    unread: usize,
+    last_body: []u8,
+    last_ms: i64,
+
+    pub fn deinit(self: *ThreadSummary, allocator: std.mem.Allocator) void {
+        allocator.free(self.peer);
+        allocator.free(self.last_body);
+    }
+};
+
 pub const Store = struct {
     allocator: std.mem.Allocator,
     dir: []u8,
@@ -222,19 +239,6 @@ pub const Store = struct {
         return self.messages.items[self.messages.items.len - 1].id;
     }
 
-    pub fn markAllRead(self: *Store) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        var changed = false;
-        for (self.messages.items) |*rec| {
-            if (rec.direction.len > 0 and rec.direction[0] == 'i' and !rec.read) {
-                rec.read = true;
-                changed = true;
-            }
-        }
-        if (changed) self.writeMessagesLocked() catch {};
-    }
-
     /// Mark one conversation read. The GUI shows threads side by side, so
     /// opening a thread must not clear the unread count of the others.
     pub fn markRead(self: *Store, peer: []const u8) void {
@@ -248,6 +252,60 @@ pub const Store = struct {
             }
         }
         if (changed) self.writeMessagesLocked() catch {};
+    }
+
+    /// Conversations, newest first. The newest message of each peer decides the
+    /// position, and the summary carries the counts and that message's text, so
+    /// a listing does not need to copy every body.
+    pub fn threadSummaries(self: *Store, allocator: std.mem.Allocator) ![]ThreadSummary {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        var index = std.StringHashMap(usize).init(allocator);
+        defer index.deinit();
+        var list = std.ArrayList(ThreadSummary).init(allocator);
+        errdefer {
+            for (list.items) |*t| t.deinit(allocator);
+            list.deinit();
+        }
+
+        var i = self.messages.items.len;
+        while (i > 0) {
+            i -= 1;
+            const rec = self.messages.items[i];
+            const unread = rec.direction.len > 0 and rec.direction[0] == 'i' and !rec.read;
+            if (index.get(rec.peer)) |at| {
+                const summary = &list.items[at];
+                summary.count += 1;
+                if (unread) summary.unread += 1;
+                continue;
+            }
+            const peer = try allocator.dupe(u8, rec.peer);
+            const body = allocator.dupe(u8, rec.body) catch |e| {
+                allocator.free(peer);
+                return e;
+            };
+            list.append(.{
+                .peer = peer,
+                .count = 1,
+                .unread = if (unread) 1 else 0,
+                .last_body = body,
+                .last_ms = rec.ts_ms,
+            }) catch |e| {
+                allocator.free(peer);
+                allocator.free(body);
+                return e;
+            };
+            // The row owns `peer` and `body` now: on a failed insert it has to
+            // leave the list again, or the errdefer above would free them twice.
+            index.put(peer, list.items.len - 1) catch |e| {
+                list.items.len -= 1;
+                allocator.free(peer);
+                allocator.free(body);
+                return e;
+            };
+        }
+        return list.toOwnedSlice();
     }
 
     pub fn unreadCount(self: *Store) usize {
@@ -296,30 +354,6 @@ pub const Store = struct {
             }
         }
         return out.toOwnedSlice();
-    }
-
-    /// Distinct peers that have exchanged messages, most recent first.
-    pub fn peers(self: *Store, allocator: std.mem.Allocator) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        var seen = std.StringHashMap(void).init(allocator);
-        defer seen.deinit();
-        var list = std.ArrayList([]const u8).init(allocator);
-        errdefer {
-            for (list.items) |p| allocator.free(p);
-            list.deinit();
-        }
-        var i = self.messages.items.len;
-        while (i > 0) {
-            i -= 1;
-            const rec = self.messages.items[i];
-            if (seen.contains(rec.peer)) continue;
-            const key = try allocator.dupe(u8, rec.peer);
-            try seen.put(key, {});
-            try list.append(key);
-        }
-        return list.toOwnedSlice();
     }
 
     fn writeCallsLocked(self: *Store) !void {
@@ -482,7 +516,7 @@ test "store round trip" {
         .read = false,
     });
     try std.testing.expectEqual(@as(usize, 1), store.unreadCount());
-    store.markAllRead();
+    store.markRead("5551234");
     try std.testing.expectEqual(@as(usize, 0), store.unreadCount());
 
     const msgs = try store.messagesWith("5551234");
@@ -508,6 +542,60 @@ test "store round trip" {
 
     try std.testing.expect(again.updateCall(call_id, .{ .summary = "new summary" }));
     try std.testing.expectEqualStrings("new summary", again.calls.items[0].summary);
+}
+
+test "thread summaries are one row per peer, newest first" {
+    const allocator = std.testing.allocator;
+    const dir = "zig-cache-test/store-threads";
+    std.fs.cwd().deleteTree(dir) catch {};
+
+    var store = try Store.init(allocator, dir);
+    defer {
+        store.deinit();
+        std.fs.cwd().deleteTree(dir) catch {};
+    }
+
+    const rows = [_]struct {
+        peer: []const u8,
+        direction: []const u8,
+        body: []const u8,
+        ts: i64,
+        read: bool,
+    }{
+        .{ .peer = "1001", .direction = "in", .body = "first", .ts = 1000, .read = true },
+        .{ .peer = "1002", .direction = "in", .body = "other", .ts = 2000, .read = false },
+        .{ .peer = "1001", .direction = "out", .body = "latest", .ts = 3000, .read = true },
+    };
+    for (rows) |row| {
+        _ = try store.addMessage(.{
+            .id = try allocator.dupe(u8, ""),
+            .direction = try allocator.dupe(u8, row.direction),
+            .peer = try allocator.dupe(u8, row.peer),
+            .body = try allocator.dupe(u8, row.body),
+            .ts_ms = row.ts,
+            .read = row.read,
+        });
+    }
+
+    const threads = try store.threadSummaries(allocator);
+    defer {
+        for (threads) |*t| t.deinit(allocator);
+        allocator.free(threads);
+    }
+
+    try std.testing.expectEqual(@as(usize, 2), threads.len);
+    // 1001's newest message is the last one written, so its row comes first and
+    // its "last" line is that message, not the thread's first.
+    try std.testing.expectEqualStrings("1001", threads[0].peer);
+    try std.testing.expectEqual(@as(usize, 2), threads[0].count);
+    try std.testing.expectEqual(@as(usize, 0), threads[0].unread);
+    try std.testing.expectEqualStrings("latest", threads[0].last_body);
+    try std.testing.expectEqual(@as(i64, 3000), threads[0].last_ms);
+
+    try std.testing.expectEqualStrings("1002", threads[1].peer);
+    try std.testing.expectEqual(@as(usize, 1), threads[1].count);
+    try std.testing.expectEqual(@as(usize, 1), threads[1].unread);
+    try std.testing.expectEqualStrings("other", threads[1].last_body);
 }
 
 test "markRead clears only one conversation" {

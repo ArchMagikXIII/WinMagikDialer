@@ -116,6 +116,7 @@ pub fn run(allocator: std.mem.Allocator) !u8 {
         }
         return cmdCall(allocator, &cfg, &store, target, video);
     }
+    if (std.mem.eql(u8, command, "redial")) return cmdRedial(allocator, &cfg, &store);
     if (std.mem.eql(u8, command, "video")) {
         if (rest.len == 0) {
             util.err("usage: voipdialer video <number|sip:user@domain>", .{});
@@ -163,6 +164,7 @@ fn printUsage() !void {
         \\                        (what the systemd user unit runs)
         \\  call <target> [--video]
         \\                        place an audio (or video) call
+        \\  redial                call the peer of the most recent call
         \\  sms <target> [text]   send a SIP text message
         \\  contacts [list]       show the cached phone book
         \\  contacts sync         download it from contacts.url
@@ -293,6 +295,11 @@ fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const
         \\api_key = ""
         \\model = "gpt-4o-mini"
         \\transcribe_model = "whisper-1"
+        \\# Local transcriber run instead of the API, e.g.
+        \\# "whisper-cli -m ggml-base.bin -f {{wav}} -l {{lang}}". Empty = use the API.
+        \\transcribe_cmd = ""
+        \\# Seconds a local transcriber may run before it is stopped (0 = forever).
+        \\transcribe_timeout_secs = 900
         \\language = "en"
         \\max_tokens = 400
         \\auto_summarize = true
@@ -558,6 +565,18 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
     report.heading("AI");
     if (!cfg.ai.enabled) {
         report.missing("disabled (set ai.enabled = true to summarize calls)", .{});
+    } else if (cfg.ai.transcribe_cmd.len > 0) {
+        report.ok("local transcription: {s}", .{cfg.ai.transcribe_cmd});
+        if (cfg.ai.transcribe_timeout_secs > 0) {
+            report.ok("transcriber timeout: {d}s", .{cfg.ai.transcribe_timeout_secs});
+        } else {
+            report.missing("no transcriber timeout (a wedged command is never stopped)", .{});
+        }
+        if (cfg.ai.api_key.len == 0) {
+            report.missing("no ai.api_key - transcripts are stored, summaries are skipped", .{});
+        } else {
+            report.ok("summaries: {s} ({s})", .{ cfg.ai.base_url, cfg.ai.model });
+        }
     } else if (cfg.ai.api_key.len == 0) {
         report.failed("ai.enabled but ai.api_key is empty", .{});
     } else {
@@ -1065,6 +1084,22 @@ fn cmdCall(allocator: std.mem.Allocator, cfg: *Config, store: *Store, target: []
     return 0;
 }
 
+/// Call the peer of the most recent call, the way a desk phone's redial key
+/// works. A missed or received call counts too: redial after one is calling
+/// back, which is what the key means on a handset.
+fn cmdRedial(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
+    const rec = store.lastCall() orelse {
+        util.err("no calls yet, so there is nothing to redial", .{});
+        return 1;
+    };
+    if (rec.peer.len == 0) {
+        util.err("the last call has no number to redial", .{});
+        return 1;
+    }
+    util.info("redialling {s}", .{rec.peer});
+    return cmdCall(allocator, cfg, store, rec.peer, false);
+}
+
 fn errorText(e: anyerror) []const u8 {
     return switch (e) {
         error.Timeout => "no answer",
@@ -1127,6 +1162,17 @@ fn joinWords(allocator: std.mem.Allocator, words: []const []const u8) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// The label a listing shows for a peer: `Ada Lovelace <1001>` when the cached
+/// phone book owns the number, otherwise the number alone. Caller owns it.
+fn peerLabel(allocator: std.mem.Allocator, book: ?*contacts_mod.Book, peer: []const u8) ![]u8 {
+    if (book) |b| {
+        if (b.findByNumber(peer)) |entry| {
+            return std.fmt.allocPrint(allocator, "{s} <{s}>", .{ entry.name, peer });
+        }
+    }
+    return allocator.dupe(u8, peer);
+}
+
 fn peerOf(target: []const u8) []const u8 {
     const uri = sip.parseUri(target) catch return target;
     return uri.user orelse target;
@@ -1167,33 +1213,30 @@ fn cmdInbox(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
         if (std.mem.eql(u8, a, "--summarize")) summarize = true else if (!std.mem.startsWith(u8, a, "--")) peer = a;
     }
 
-    const peers = try store.peers(allocator);
+    // One pass over the message list for the whole listing; the phone book is
+    // opened once so each row can carry the name behind a number.
+    const threads = try store.threadSummaries(allocator);
     defer {
-        for (peers) |p| allocator.free(p);
-        allocator.free(peers);
+        for (threads) |*t| t.deinit(allocator);
+        allocator.free(threads);
     }
 
-    if (peers.len == 0) {
+    if (threads.len == 0) {
         std.debug.print("No messages yet.\n", .{});
         return 0;
     }
 
     if (peer == null) {
-        std.debug.print("\nConversations ({d}):\n", .{peers.len});
-        for (peers) |p| {
-            const msgs = try store.messagesWith(p);
-            defer {
-                for (msgs) |*m| m.deinit(allocator);
-                allocator.free(msgs);
-            }
-            var unread: usize = 0;
-            for (msgs) |m| {
-                if (m.direction.len > 0 and m.direction[0] == 'i' and !m.read) unread += 1;
-            }
-            std.debug.print("  {s:<20} {d} message(s)", .{ p, msgs.len });
-            if (unread > 0) std.debug.print(", {d} unread", .{unread});
-            if (msgs.len > 0) std.debug.print("   last: {s}", .{msgs[msgs.len - 1].body});
-            std.debug.print("\n", .{});
+        var book = contacts_mod.Book.init(allocator, cfg.storage.dir) catch null;
+        defer if (book) |*b| b.deinit();
+
+        std.debug.print("\nConversations ({d}):\n", .{threads.len});
+        for (threads) |t| {
+            const label = try peerLabel(allocator, if (book) |*b| b else null, t.peer);
+            std.debug.print("  {s:<20} {d} message(s)", .{ label, t.count });
+            if (t.unread > 0) std.debug.print(", {d} unread", .{t.unread});
+            std.debug.print("   last: {s}\n", .{t.last_body});
+            allocator.free(label);
         }
         std.debug.print("\nView one with: voipdialer inbox <number>\n", .{});
         return 0;
@@ -1209,14 +1252,20 @@ fn cmdInbox(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
         return 0;
     }
 
-    std.debug.print("\nMessages with {s}\n", .{peer.?});
+    var book = contacts_mod.Book.init(allocator, cfg.storage.dir) catch null;
+    defer if (book) |*b| b.deinit();
+    const label = try peerLabel(allocator, if (book) |*b| b else null, peer.?);
+    defer allocator.free(label);
+    std.debug.print("\nMessages with {s}\n", .{label});
     for (msgs) |m| {
         const when = try util.isoTime(allocator, m.ts_ms);
         defer allocator.free(when);
         const who = if (m.direction.len > 0 and m.direction[0] == 'i') "them" else "me  ";
         std.debug.print("{s} [{s}] {s}\n", .{ when, who, m.body });
     }
-    store.markAllRead();
+    // Only this conversation was read: the other threads keep their unread
+    // count, which is what the listing above and the panel's badge show.
+    store.markRead(peer.?);
 
     if (summarize) {
         var client = ai.Client.init(allocator, cfg);
@@ -1314,8 +1363,8 @@ fn cmdSummarize(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args:
     }
 
     var client = ai.Client.init(allocator, cfg);
-    if (!client.available()) {
-        util.err("AI is not configured (ai.enabled / ai.api_key)", .{});
+    if (!client.canTranscribe()) {
+        util.err("transcription is not configured (ai.transcribe_cmd, or ai.enabled and ai.api_key)", .{});
         return 1;
     }
     if (call.recording.len == 0) {
@@ -1330,6 +1379,18 @@ fn cmdSummarize(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args:
     };
     defer allocator.free(transcript);
     _ = store.updateCall(call.id, .{ .transcript = transcript });
+
+    if (transcript.len == 0) {
+        util.info("no speech detected in {s}", .{call.recording});
+        return 0;
+    }
+
+    // A local transcriber needs no key, so a transcript on its own is a
+    // complete result here: only the summary needs the chat endpoint.
+    if (!client.available()) {
+        std.debug.print("\nTranscript:\n{s}\n\nNo summary: ai.api_key is empty.\n", .{transcript});
+        return 0;
+    }
 
     util.info("summarizing...", .{});
     const summary = client.summarizeTranscript(transcript, call.peer, call.duration_s) catch |e| {
@@ -1604,18 +1665,30 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             };
             saveMessage(store, "out", peerOf(number), body, true);
             std.debug.print("sent\n", .{});
-        } else if (std.mem.eql(u8, cmd, "call") or std.mem.eql(u8, cmd, "video") or std.mem.eql(u8, cmd, "dial")) {
+        } else if (std.mem.eql(u8, cmd, "call") or std.mem.eql(u8, cmd, "video") or
+            std.mem.eql(u8, cmd, "dial") or std.mem.eql(u8, cmd, "redial") or std.mem.eql(u8, cmd, "r"))
+        {
             const with_video = std.mem.eql(u8, cmd, "video");
+            const redial = std.mem.eql(u8, cmd, "redial") or std.mem.eql(u8, cmd, "r");
             var target: ?[]const u8 = null;
-            while (words.next()) |w| {
-                if (std.mem.eql(u8, w, "--video")) continue;
-                target = w;
+            if (redial) {
+                if (store.lastCall()) |rec| {
+                    target = rec.peer;
+                } else {
+                    std.debug.print("no calls yet, so there is nothing to redial\n", .{});
+                    continue;
+                }
+            } else {
+                while (words.next()) |w| {
+                    if (std.mem.eql(u8, w, "--video")) continue;
+                    target = w;
+                }
             }
-            if (target == null) {
+            if (target == null or target.?.len == 0) {
                 std.debug.print("usage: call <number|sip:user@domain>\n", .{});
                 continue;
             }
-            std.debug.print("calling {s}...\n", .{target.?});
+            std.debug.print("{s} {s}...\n", .{ if (redial) "redialling" else "calling", target.? });
             const number = try resolveTarget(allocator, cfg, target.?);
             defer allocator.free(number);
             ep.placeCall(number, with_video) catch |e| {
@@ -2207,31 +2280,20 @@ fn ipcContacts(allocator: std.mem.Allocator, cfg: *Config, out: anytype, query: 
 
 /// One row per conversation, most recent first.
 fn ipcThreads(allocator: std.mem.Allocator, store: *Store, out: anytype) !void {
-    const peers = try store.peers(allocator);
+    const threads = try store.threadSummaries(allocator);
     defer {
-        for (peers) |p| allocator.free(p);
-        allocator.free(peers);
+        for (threads) |*t| t.deinit(allocator);
+        allocator.free(threads);
     }
 
     try out.writeAll("{\"type\":\"threads\",\"items\":[");
-    var first = true;
-    for (peers) |peer| {
-        const msgs = store.messagesWith(peer) catch continue;
-        defer {
-            for (msgs) |*m| m.deinit(allocator);
-            allocator.free(msgs);
-        }
-        var unread: usize = 0;
-        for (msgs) |m| {
-            if (m.direction.len > 0 and m.direction[0] == 'i' and !m.read) unread += 1;
-        }
-        if (!first) try out.writeByte(',');
-        first = false;
+    for (threads, 0..) |t, i| {
+        if (i > 0) try out.writeByte(',');
         try out.writeAll("{\"peer\":");
-        try writeJsonString(out, peer);
-        try out.print(",\"unread\":{d},\"count\":{d},\"last\":", .{ unread, msgs.len });
-        try writeJsonString(out, if (msgs.len > 0) msgs[msgs.len - 1].body else "");
-        try out.print(",\"at\":{d}}}", .{if (msgs.len > 0) msgs[msgs.len - 1].ts_ms else 0});
+        try writeJsonString(out, t.peer);
+        try out.print(",\"unread\":{d},\"count\":{d},\"last\":", .{ t.unread, t.count });
+        try writeJsonString(out, t.last_body);
+        try out.print(",\"at\":{d}}}", .{t.last_ms});
     }
     try out.writeAll("]}\n");
 }
@@ -2538,6 +2600,7 @@ fn printShellHelp() void {
         \\Commands:
         \\  call <number|uri>   place a call (add --video for H.264 video)
         \\  video <number>      call with video
+        \\  redial              call the most recent peer again
         \\  sms <number> <text> send a SIP text message
         \\  contacts [sync|find <name>]  show, refresh or search the phone book
         \\  inbox [peer]        read messages
