@@ -13,11 +13,11 @@ Last updated: 2026-12-07.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 128 tests passed"
-bash tests/integration_test.sh  # 68 checks, fake UDP SIP server
+zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
+bash tests/integration_test.sh  # 71 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 47 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 50 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -143,8 +143,26 @@ scratch copies rather than left in the recordings directory.
 
 The real fix is voice activity detection, not timestamps: split each side at
 the silences, transcribe the chunks, and place each chunk by the time it really
-started. That is a different pipeline (many short model runs, or a VAD pass
-first) and it is not in this build.
+started. That pipeline was measured before it was written into the dialer. A
+17 s stereo clip was built from the jfk sample with four alternating turns (me
+0-3.8 s, peer 5-8.4 s, me 10-11.6 s, peer 14-15.5 s), then split with the
+constants already in `audio.zig` - 20 ms blocks above the 200 RMS floor, an
+utterance ending after 400 ms of silence - and each chunk handed to
+`whisper-cli` with `ggml-base.en`. The segmentation found exactly four chunks,
+starting at 0.00, 4.86, 9.86 and 13.86 s, and every chunk transcribed to what
+that side actually said (`and so my fellow america`, `What your country can do
+for you.`, `Ask what you can do.`, `Do for your country.`). Sorted by start
+time, that is the turn order the call really had, which timestamps could not
+give.
+
+The cost is why it is not in the binary. whisper pads every input to 30 s, so
+each utterance is a full encode no matter how short it is: 0.90-0.94 s here,
+and the four runs took 3.65 s against 2.02 s for one run per side on the same
+clip. A twenty-utterance call would add about 18 s; an hour of conversation,
+minutes, all after the call has ended. Shipping it needs a budget (split the
+turns that fit and leave the rest as one block per side) and a judgement on
+chunk quality, which wants real call recordings rather than a newsreel sample.
+Both are open.
 
 Splitting costs one more pass over a call's length of audio per side. Measured
 here with `ggml-base.en` on a 55 s clip repeated from the jfk sample: two runs
@@ -184,7 +202,10 @@ speaking, the transcript also closes with `Talk time: Me 12s, Peer 9s`, rounded
 to the second (20 ms blocks do not deserve more digits) and written `2m 05s`
 past a minute. The stored transcript and the summary prompt therefore carry the
 durations without a new field in `calls.jsonl`, and a one-sided call keeps the
-short unlabelled text it had.
+short unlabelled text it had. `voipdialer calls` prints them back under each
+call (`talk time: Me 12s, Peer 9s`) by reading the line out of the stored
+transcript (`ai.transcriptTalkTime`), so the listing and the record cannot
+disagree and nothing is stored twice.
 
 `doctor` gained an `audio` section while this was open. It prints the capture
 and playback devices and flags a capture device whose name ends in `.monitor`:
@@ -192,10 +213,55 @@ that is exact for PulseAudio and PipeWire monitor sources, which record what the
 machine plays, and it is the same mistake the transcription warning catches
 after the call, named before it instead.
 
+That section then grew two checks, both about the same failure: a call whose
+microphone never opened, which only shows up afterwards as a transcript with
+one side. Device names are exact, so `pactl list sources|sinks` is asked for
+the names it knows and a configured name that is not among them fails the run -
+`checkDeviceName` stays quiet when the list is empty, since a machine without a
+sound server has nothing to compare and should not be told its config is wrong.
+Run against this machine with an old `capture_device`, that is how it reads:
+`alsa_output.pci-0000_00_1f.3.analog-stereo.monitor` is not in `pactl list
+sources`, because the card here is `pci-0000_05_00.6`.
+
+`doctor --capture` is the other half: it records one second from the configured
+source through the same `parec` command line the call uses and reports what
+arrived - rms and peak, `no audio` when nothing came back at all, a nudge when
+the second was silent (which usually means nobody spoke during it), and the
+same full-scale warning `audio-test` gives. It is behind a flag because opening
+the microphone is not something a diagnostic should do unasked; plain `doctor`
+still only looks at names. `audio-test` remains the full check, since it also
+plays a tone back.
+
+### The same answers in the two panels
+
+The panel could list calls and edit devices but never said who spoke or whether
+the microphone worked, so the two things `calls` and `doctor` had just learned
+stayed in a terminal. Each item of the `history` snapshot now carries `talk` -
+the same `ai.transcriptTalkTime` read-back, `null` until a transcript exists -
+and both GUIs print it under the row (`gui/shell.qml` adds a line and grows the
+row height, `gui/panel.html` a tail). Nothing new is stored: the transcript
+still owns the numbers.
+
+The Setup tab's `test mic` button is the doctor's probe behind the same one
+second of `parec`. The measurement moved into `probeCapture`, which answers a
+tagged union (`unavailable`, `failed`, `empty`, `level`) instead of printing,
+so `captureProbe` keeps doctor's wording and the new `probe` IPC command words
+it for the footer, and only one place opens the microphone. `probe` replies
+with one `{"type":"probe","state":...,"message":...}` line - `ok`, `silent`,
+`none` or `failed` - and each GUI shows that message beside the button. It is a
+command, not something the panel does when the tab opens, so the microphone
+still only opens because a user asked: the rule plain `doctor` already keeps.
+
+One difference from the doctor: this probe runs on the dialer's control loop,
+which also carries call state. A `parec` that connects and then delivers
+nothing would block that read forever, so each 20 ms frame is waited for with
+`poll` (100 ms, POSIX only) and the probe gives up instead. `doctor --capture`
+and `audio-test` run the same wait now, so a stuck device ends them too.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
-- `zig build test --summary all`: 128/128. Twelve more alongside the four
+- `zig build test --summary all`: 129/129. Thirteen more alongside the four
   below: a stereo WAV splits back into its two sides with the right peaks, a
   mono one is not split at all, a stereo call with both sides audible comes
   back as `Me:`/`Peer:` plus `Talk time`, a silent side is skipped and leaves
@@ -205,7 +271,10 @@ after the call, named before it instead.
   belongs to; speech time and first word are measured per side and silence
   measures zero; a side that starts 1.5 s late is printed second with
   `Talk time: Me 1s, Peer 2s`; durations read as `0s`, `59s`, `1m 00s` and
-  `2m 05s`; and a `.monitor` device name is recognised. Four from the first
+  `2m 05s`; a `.monitor` device name is recognised; and the `Talk time:` line
+  is read back out of a stored transcript (label stripped, `\r` tolerated, a
+  transcript without one and a mere mention of the words both answer null).
+  Four from the first
   cut: the
   command is split
   and quoted and `{wav}`/`{lang}` are substituted; a command without `{wav}`
@@ -216,8 +285,11 @@ after the call, named before it instead.
   `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
-- `tests/panel_test.sh` 47/47, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 68/0. Two of those checks are new: the suite's
+- `tests/panel_test.sh` 50/50, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 71/0. The panel's three new checks are the mic
+  button in the served page, a `probe` posted through the API answering with a
+  `probe` line, and that line carrying one of the four states plus a message.
+  Two of the older checks were new in this increment: the suite's
   config now sets `transcribe_cmd` to a `printf`, so the recorded call is
   transcribed at hangup and `calls.jsonl` holds the text, with the "summary
   skipped" line instead of a key error.
@@ -229,13 +301,29 @@ after the call, named before it instead.
   peak above the silence floor in both halves (`9000`/`11900` here), the
   stored transcript `Me: I will call you back` / `Peer: can you hear me now`,
   the closing `Talk time: Me …s, Peer …s` line, and that `recordings/` holds
-  only the WAV afterwards.
+  only the WAV afterwards. Three more run the two follow-ups through the same
+  binary and that same call's store: `calls --limit 1` prints `talk time: Me`
+  under the call, `doctor --capture` with the stand-in `parec` on `PATH`
+  prints `capture probe: rms …` (a level, not silence), and a plain `doctor`
+  prints no `capture probe` line at all, so the microphone is only opened when
+  the flag asks.
 - Observed by hand against a hand-written `calls.jsonl`: `summarize last` with
   `transcribe_cmd = "sh -c \"printf ' hello from the call ' \""` and no
   `api_key` printed `Transcript: hello from the call` and exited 0, the stored
   record gained `"transcript":"hello from the call"`, and `doctor` showed
   `[ok] local transcription: ...` next to `[ ] no ai.api_key - transcripts are
   stored, summaries are skipped`.
+- The history JSON test now adds a second call whose transcript ends in
+  `Talk time: Me 4s, Peer 2s` and asserts the snapshot's newest item carries
+  exactly that `talk` string while the older one without a transcript carries
+  `null`.
+- Observed by hand through `voipdialer ipc` on this machine, whose default
+  source is full-scale noise: `probe` answered
+  `{"type":"probe","state":"ok","message":"rms 25311, peak 32768 over 1s
+  from the default source - the input hits full scale, lower the microphone
+  level"}` (the rms moves run to run), which is the clipping nudge the panel
+  then shows under the button. The whole reply arrives in about a second, so
+  the control loop is free again for the next command.
 - Observed by hand with a transcriber that sleeps eight seconds, against the
   fake server in `daemon` mode: `daemon: the call is over after 4s` and
   `transcribing call audio...` are logged in the same second (the loop kept

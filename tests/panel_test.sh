@@ -234,6 +234,16 @@ await '"event":"settings_applied"' 32; check "saving settings reconnects in plac
 post "settings" > /dev/null
 await '"account.display_name":"Panel Two"' 32; check "the saved value is read back" "$?"
 
+echo "== microphone probe from the setup tab"
+grep -q 'id="probe"' "$tmp/page.html"; check "the setup tab has the mic test button" "$?"
+# The button records one second from the configured device. Whether this box
+# has a working one is not the point: every outcome has to come back as one
+# `probe` line with a state and a message, so the tab can show it.
+post "probe" > /dev/null
+await '"type":"probe"' 40; check "the mic test answers with a probe line" "$?"
+poll | grep -q '"type":"probe","state":"\(ok\|silent\|none\|failed\)","message":"[^"]'
+check "the probe line carries a state and a message" "$?"
+
 echo "== gui without quickshell =="
 # The fallback starts a second dialer, so it needs its own SIP port and storage:
 # sharing them with the panel above made its child die of AddressInUse, and the

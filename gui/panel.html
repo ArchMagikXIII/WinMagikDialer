@@ -395,8 +395,10 @@
     <section id="tab-setup" class="hidden">
       <div class="row">
         <span class="muted grow" id="configpath"></span>
+        <button id="probe" title="record one second from the configured microphone">test mic</button>
         <button id="rescan">rescan</button>
       </div>
+      <p class="muted hidden" id="probeline"></p>
       <div class="form" id="form"><p class="muted">loading settings…</p></div>
       <div class="row"><button id="save" class="primary grow">save and reconnect</button></div>
     </section>
@@ -475,7 +477,7 @@ const S = {
   settingsValues: {}, settingsLoaded: false, configPath: "",
   captureDevices: [], playbackDevices: [], settingsGeneration: -1,
   summarising: false, summaryText: "", syncing: false,
-  waiting: false, parked: "",
+  waiting: false, parked: "", probeText: "",
   seq: 0, failures: 0, started: false, stateAt: 0,
 };
 
@@ -646,6 +648,7 @@ function renderCalls() {
   setHTML("#calllist", S.history.map((c) =>
     '<li data-peer="' + esc(c.peer) + '">' +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
+      (c.talk ? '<span class="tail" title="who spoke for how long">' + esc(c.talk) + "</span>" : "") +
       (c.summary ? '<span class="tail">' + esc(String(c.summary).slice(0, 40)) + "</span>" : "") +
       '<span class="tail">' + esc(c.status || "") +
       (c.duration ? " · " + esc(fmtDuration(c.duration)) : "") + "</span>" +
@@ -782,6 +785,14 @@ function handleLine(msg) {
   }
   if (msg.type === "history") {
     S.history = msg.items || [];
+    return;
+  }
+  if (msg.type === "probe") {
+    S.probeText = String(msg.message || "");
+    $("#probeline").classList.toggle("hidden", !S.probeText);
+    $("#probeline").textContent = S.probeText;
+    notice(S.probeText, msg.state !== "ok");
+    $("#probe").textContent = "test mic";
     return;
   }
   if (msg.type === "thread") {
@@ -1072,6 +1083,13 @@ function wire() {
   $("#rescan").addEventListener("click", () => {
     notice("asking the dialer for the devices again…");
     send("settings");
+  });
+  $("#probe").addEventListener("click", () => {
+    // The dialer opens the configured microphone for one second and reports
+    // the level, so a silent or missing input shows up before the next call.
+    $("#probe").textContent = "recording…";
+    notice("recording one second from the microphone…");
+    send("probe");
   });
   $("#save").addEventListener("click", () => {
     const values = {};

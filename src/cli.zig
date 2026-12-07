@@ -464,13 +464,122 @@ fn isMonitorSource(device: []const u8) bool {
     return std.mem.endsWith(u8, device, ".monitor");
 }
 
+/// Device names are exact strings: a stale or mistyped `audio.capture_device`
+/// makes `parec` exit at once, so the call connects without a microphone and
+/// the transcript loses one side. When no sound server answers both lists come
+/// back empty, which is not a verdict either way.
+fn checkDeviceName(report: *DoctorReport, allocator: std.mem.Allocator, capture: bool, name: []const u8) void {
+    if (name.len == 0) return;
+    var list = devices.detect(allocator, capture);
+    defer list.deinit();
+    if (list.items.len == 0) return;
+    for (list.items) |d| {
+        if (std.mem.eql(u8, d.name, name)) return;
+    }
+    report.failed("{s} '{s}' is not in `pactl list {s}` - fix the name, or leave it empty for the default", .{
+        if (capture) "capture device" else "playback device",
+        name,
+        if (capture) "sources" else "sinks",
+    });
+}
+
+/// One second from the configured capture device, as numbers rather than
+/// words: `doctor --capture` and the panel's Setup tab both want the same
+/// measurement and disagree only on how to say it.
+const CaptureProbe = union(enum) {
+    /// No `parec` on this platform.
+    unavailable,
+    /// `parec` could not be started at all.
+    failed: anyerror,
+    /// The device answered but delivered no samples.
+    empty,
+    level: struct { rms: f64, peak: i32 },
+};
+
+/// True when `file` has data or reached EOF within `timeout_ms`. A device that
+/// accepts the connection but never delivers would otherwise block the read
+/// forever - and inside `ipc` the reader is the state loop, which owes a
+/// running call its timer. POSIX only; Windows never runs the probe.
+fn waitReadable(file: std.fs.File, timeout_ms: i32) bool {
+    if (comptime builtin.os.tag == .windows) return true;
+    var fds = [_]std.posix.pollfd{.{ .fd = file.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+    return (std.posix.poll(&fds, timeout_ms) catch 0) > 0;
+}
+
+/// Opens the microphone, so only a caller the user asked for may run it.
+fn probeCapture(allocator: std.mem.Allocator, cfg: *Config) !CaptureProbe {
+    if (comptime win_audio.enabled) return .unavailable;
+
+    const rate: u32 = 16000;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var argv = std.ArrayList([]const u8).init(a);
+    const rate_arg = try std.fmt.allocPrint(a, "--rate={d}", .{rate});
+    try argv.appendSlice(&.{ "parec", "--format=s16le", rate_arg, "--channels=1", "--latency-msec=20" });
+    if (cfg.audio.capture_device.len > 0) {
+        try argv.append(try std.fmt.allocPrint(a, "--device={s}", .{cfg.audio.capture_device}));
+    }
+
+    var child = std.process.Child.init(argv.items, a);
+    child.stdin_behavior = .Ignore;
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Ignore;
+    child.spawn() catch |e| return .{ .failed = e };
+
+    const frame_bytes = @as(usize, rate / 50) * 2; // 20 ms of 16-bit mono
+    var buf: [2048]u8 = undefined;
+    var level = Level{};
+    var frames: u32 = 0;
+    while (frames < 50) : (frames += 1) {
+        // One frame is 20 ms, so a 100 ms wait is already five frames late:
+        // that is a device that is not delivering, not a slow one.
+        if (!waitReadable(child.stdout.?, 100)) break;
+        readFully(child.stdout.?, buf[0..frame_bytes]) catch break;
+        level.add(buf[0..frame_bytes]);
+    }
+    _ = child.kill() catch {};
+    _ = child.wait() catch {};
+
+    if (level.samples == 0) return .empty;
+    return .{ .level = .{ .rms = level.rms(), .peak = level.peak } };
+}
+
+/// Record one second from the configured capture device and report what came
+/// back. Only `doctor --capture` does this: it opens the microphone, which a
+/// doctor run should not do unless asked. `audio-test` checks both directions.
+fn captureProbe(allocator: std.mem.Allocator, cfg: *Config, report: *DoctorReport) !void {
+    const where = if (cfg.audio.capture_device.len == 0) "the default source" else cfg.audio.capture_device;
+    switch (probeCapture(allocator, cfg) catch |e| CaptureProbe{ .failed = e }) {
+        .unavailable => report.missing("capture probe: needs `parec`; Windows audio is not checked here", .{}),
+        .failed => |e| report.failed("capture probe: cannot start parec ({s})", .{@errorName(e)}),
+        .empty => report.failed("capture probe: no audio from {s} (device busy, or the wrong name)", .{where}),
+        .level => |l| {
+            if (l.rms < 30) {
+                // One silent second is ordinary when nobody is talking, so
+                // this is a nudge rather than a failure.
+                report.missing("capture probe: 1s was silent (rms {d:.0}) - speak while it records, and check the input is unmuted", .{l.rms});
+            } else {
+                report.ok("capture probe: rms {d:.0}, peak {d} over 1s", .{ l.rms, l.peak });
+                if (l.peak >= 32760) {
+                    report.missing("capture probe: the input hits full scale - lower the microphone level for cleaner calls", .{});
+                }
+            }
+        },
+    }
+}
+
 fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
     var json = false;
+    var probe = false;
     for (args) |arg| {
         if (std.mem.eql(u8, arg, "--json")) {
             json = true;
+        } else if (std.mem.eql(u8, arg, "--capture")) {
+            probe = true;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            std.debug.print("usage: voipdialer doctor [--json]\n", .{});
+            std.debug.print("usage: voipdialer doctor [--json] [--capture]\n", .{});
             return 0;
         } else {
             util.warn("ignoring unknown option '{s}'", .{arg});
@@ -535,6 +644,9 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
         report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
             "so a call recording cannot tell the two sides apart", .{});
     }
+    checkDeviceName(&report, allocator, true, cfg.audio.capture_device);
+    checkDeviceName(&report, allocator, false, cfg.audio.playback_device);
+    if (probe) try captureProbe(allocator, cfg, &report);
 
     report.heading("codecs");
     const configured = codec.Kind.fromName(cfg.audio.codec);
@@ -1354,6 +1466,11 @@ fn cmdCalls(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
                 break;
             }
         }
+        // The transcript already carries the per-side numbers, so the listing
+        // shows them without a second copy in the call record.
+        if (ai.transcriptTalkTime(rec.transcript)) |talk| {
+            std.debug.print("        talk time: {s}\n", .{talk});
+        }
     }
     std.debug.print("\nFull summary: voipdialer summarize <id|last>\n", .{});
     return 0;
@@ -2167,6 +2284,8 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         } else if (std.mem.eql(u8, cmd, "history")) {
             const limit = std.fmt.parseInt(usize, ipcRest(line, cmd), 10) catch 20;
             try ipcHistory(store, out, limit);
+        } else if (std.mem.eql(u8, cmd, "probe")) {
+            try ipcProbe(allocator, cfg, out);
         } else if (std.mem.eql(u8, cmd, "sync")) {
             if (job != null) {
                 try ipcEventField(out, "error", "message", "a background job is already running");
@@ -2203,7 +2322,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try writeJsonString(out, peer);
             try out.writeAll(",\"state\":\"started\"}\n");
         } else {
-            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, sync, summary)");
+            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, probe, sync, summary)");
         }
     }
 
@@ -2361,9 +2480,52 @@ fn ipcHistory(store: *Store, out: anytype, limit: usize) !void {
         try writeJsonString(out, rec.status);
         try out.writeAll(",\"summary\":");
         try writeJsonString(out, rec.summary);
+        // Same read-back as `voipdialer calls`: the transcript owns the numbers.
+        try out.writeAll(",\"talk\":");
+        if (ai.transcriptTalkTime(rec.transcript)) |talk| {
+            try writeJsonString(out, talk);
+        } else {
+            try out.writeAll("null");
+        }
         try out.writeByte('}');
     }
     try out.writeAll("]}\n");
+}
+
+/// The panel's Setup tab "test microphone" button: one second from the
+/// configured device, in the same words the footer can show. The mic only
+/// opens because the user pressed it.
+fn ipcProbe(allocator: std.mem.Allocator, cfg: *Config, out: anytype) !void {
+    const where = if (cfg.audio.capture_device.len == 0) "the default source" else cfg.audio.capture_device;
+
+    var state: []const u8 = "failed";
+    var message = std.ArrayList(u8).init(allocator);
+    defer message.deinit();
+
+    switch (probeCapture(allocator, cfg) catch |e| CaptureProbe{ .failed = e }) {
+        .unavailable => {
+            message.appendSlice("the capture probe needs parec - no audio is checked on this platform") catch {};
+        },
+        .failed => |e| try message.writer().print("cannot start parec ({s})", .{@errorName(e)}),
+        .empty => {
+            state = "none";
+            try message.writer().print("no audio from {s} - device busy, or the wrong name", .{where});
+        },
+        .level => |l| {
+            if (l.rms < 30) {
+                state = "silent";
+                try message.writer().print("1s from {s} was silent (rms {d:.0}) - speak while it records, and check the input is unmuted", .{ where, l.rms });
+            } else {
+                state = "ok";
+                try message.writer().print("rms {d:.0}, peak {d} over 1s from {s}", .{ l.rms, l.peak, where });
+                if (l.peak >= 32760) try message.appendSlice(" - the input hits full scale, lower the microphone level");
+            }
+        },
+    }
+
+    try out.print("{{\"type\":\"probe\",\"state\":\"{s}\",\"message\":", .{state});
+    try writeJsonString(out, message.items);
+    try out.writeAll("}\n");
 }
 
 /// Join a conversation into the transcript the AI summariser expects.
@@ -2580,6 +2742,16 @@ test "ipc conversation and history lines are valid json" {
         .status = try std.testing.allocator.dupe(u8, "answered"),
         .duration_s = 42,
     });
+    // Newest first, and the talk time comes out of the transcript rather than
+    // a field of its own.
+    _ = try store.addCall(.{
+        .id = try std.testing.allocator.dupe(u8, ""),
+        .direction = try std.testing.allocator.dupe(u8, "in"),
+        .peer = try std.testing.allocator.dupe(u8, peer_ref),
+        .status = try std.testing.allocator.dupe(u8, "answered"),
+        .duration_s = 61,
+        .transcript = try std.testing.allocator.dupe(u8, "Me: hi\n\nPeer: hello\n\nTalk time: Me 4s, Peer 2s\n"),
+    });
 
     var buf = std.ArrayList(u8).init(std.testing.allocator);
     defer buf.deinit();
@@ -2596,12 +2768,15 @@ test "ipc conversation and history lines are valid json" {
         const obj = parsed.value.object;
         const kind = obj.get("type").?.string;
         const items = obj.get("items").?.array.items;
-        try std.testing.expect(items.len == 1);
         if (std.mem.eql(u8, kind, "thread")) {
+            try std.testing.expect(items.len == 1);
             try std.testing.expectEqualStrings("hi \"there\"", items[0].object.get("text").?.string);
         }
         if (std.mem.eql(u8, kind, "history")) {
-            try std.testing.expectEqual(@as(i64, 42), items[0].object.get("duration").?.integer);
+            try std.testing.expect(items.len == 2);
+            try std.testing.expectEqual(@as(i64, 61), items[0].object.get("duration").?.integer);
+            try std.testing.expectEqualStrings("Me 4s, Peer 2s", items[0].object.get("talk").?.string);
+            try std.testing.expect(items[1].object.get("talk").? == .null);
         }
         seen += 1;
     }

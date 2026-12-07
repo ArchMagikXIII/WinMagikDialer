@@ -90,6 +90,9 @@ ShellRoot {
   property bool syncing: false
   property bool summarising: false
   property string summaryText: ""
+  // Setup tab: the one-second microphone probe `doctor --capture` also runs.
+  property bool probing: false
+  property string probeText: ""
 
   readonly property bool inCall: callState === "active"
   readonly property bool dialing: callState === "dialing" || callState === "ringing_out"
@@ -215,6 +218,14 @@ ShellRoot {
     if (!settingsLoaded) return
     send("save-settings " + JSON.stringify(settingsValues))
     notice = "saving settings..."
+  }
+
+  function probeMicrophone() {
+    if (probing) return
+    probing = true
+    probeText = ""
+    notice = "recording one second from the microphone..."
+    send("probe")
   }
 
   function quitPanel() {
@@ -431,6 +442,12 @@ ShellRoot {
     }
     if (msg.type === "history") {
       history = msg.items || []
+      return
+    }
+    if (msg.type === "probe") {
+      probing = false
+      probeText = String(msg.message || "")
+      notice = probeText
       return
     }
     if (msg.type === "thread") {
@@ -1653,7 +1670,8 @@ ShellRoot {
 
               delegate: Rectangle {
                 width: ListView.view.width
-                height: modelData.summary.length > 0 ? 62 : 46
+                height: 46 + (modelData.summary.length > 0 ? 16 : 0)
+                  + ((modelData.talk || "").length > 0 ? 14 : 0)
                 radius: 10
                 color: root.surface
 
@@ -1705,6 +1723,17 @@ ShellRoot {
                     text: modelData.summary
                     color: root.subtext
                     font.pixelSize: 10
+                    elide: Text.ElideRight
+                  }
+
+                  // Who spoke for how long, read from the stored transcript.
+                  Text {
+                    Layout.fillWidth: true
+                    visible: (modelData.talk || "").length > 0
+                    text: "talk " + (modelData.talk || "")
+                    color: root.subtext
+                    font.pixelSize: 10
+                    font.family: "monospace"
                     elide: Text.ElideRight
                   }
                 }
@@ -1776,6 +1805,38 @@ ShellRoot {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.saveSettings()
                   }
+                }
+
+                // Records the configured microphone for a second and prints
+                // what came back, so a silent or wrong device is found here
+                // rather than in a transcript missing one side.
+                Rectangle {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 26
+                  radius: 8
+                  color: root.inset
+
+                  Text {
+                    anchors.centerIn: parent
+                    text: root.probing ? "recording..." : "test microphone"
+                    color: root.text
+                    font.pixelSize: 10
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.probeMicrophone()
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: root.probeText.length > 0
+                  text: root.probeText
+                  color: root.subtext
+                  font.pixelSize: 10
+                  wrapMode: Text.WordWrap
                 }
 
 

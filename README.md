@@ -217,13 +217,17 @@ wherever you like on the screen; the position is remembered for next time
   messages appear as a faded bubble until the server accepts them, and the
   composer stays usable while that is in flight. Opening a thread marks only
   that conversation read.
-- **Calls** — recent calls with direction, duration, status and the AI
-  summary when one exists, refreshed when a call ends.
+- **Calls** — recent calls with direction, duration, status, the AI summary
+  when one exists and, under it, `talk Me 12s, Peer 9s` from the stored
+  transcript, refreshed when a call ends.
 - **Setup** — the whole working configuration: SIP server, account, audio
   (codec, devices, recording, SRTP), video, AI summaries, dialling rules,
   phone-book URL and data directory. The audio device rows list what the sound
   server reports (`pactl`) with `system default` first, and clicking one fills
-  the field; without `pactl` they stay typable. `save and reconnect` writes
+  the field; without `pactl` they stay typable. `test mic` records one second
+  from the configured input and prints the level, the same check
+  `doctor --capture` runs, so a silent or wrong device is found here instead
+  of in a transcript missing one side. `save and reconnect` writes
   `dialer.toml` and rebuilds the dialer's session in place without restarting
   the process, so every change takes effect at once and a call in progress
   ends. It rewrites the file, which means hand-written comments are not
@@ -272,16 +276,18 @@ config its dialer uses; otherwise the normal lookup applies. The panel keeps one
 On that channel, stdin takes one command per line — `call <target>`, `answer`,
 `decline`, `hangup`, `mute`, `hold`, `swap`, `transfer <target>`, `record`,
 `dtmf <digits>`, `register`, `contacts [query]`, `threads`, `thread <peer>`,
-`sms <peer> <text>`, `history [n]`, `sync`, `summary <peer>`, `settings`,
-`save-settings <json>`, `status`, `quit` — and stdout carries
+`sms <peer> <text>`, `history [n]`, `probe`, `sync`, `summary <peer>`,
+`settings`, `save-settings <json>`, `status`, `quit` — and stdout carries
 `state` snapshots (written on change only, with `muted`, `held`,
 `recording`, `waiting` and the peer of the call on hold in `parked`), the
 `settings` reply (the editable configuration, its path and
 the detected audio devices), `settings_applied` with the new account/domain
-after a save, the `contacts`/`threads`/`thread`/`history` snapshots, one `sms`
-acknowledgement per queued message, `sync`/`summary` progress, and `event`
-lines for incoming calls, messages, delivery (`message_sent`,
-`message_failed`), registration and errors.
+after a save, the `contacts`/`threads`/`thread`/`history` snapshots (a call
+carries its `talk` line, or `null` before it has a transcript), the `probe`
+reply from the Setup tab's mic test (`ok`, `silent`, `none` or `failed`, and
+the message the tab shows), one `sms` acknowledgement per queued message,
+`sync`/`summary` progress, and `event` lines for incoming calls, messages,
+delivery (`message_sent`, `message_failed`), registration and errors.
 
 `sms` only queues the message: the MESSAGE transaction runs inside the dialer's
 idle loop with its own retransmissions and digest retry, so the panel keeps
@@ -356,7 +362,7 @@ signalling.
 | Command | What it does |
 | --- | --- |
 | `init` | Write a starter `dialer.toml` (`--host --port --user --password --domain --number --force`) |
-| `doctor [--json]` | Config problems, DNS, server ping, registration, tools, codecs, SRTP, AI settings; `--json` prints them on stdout |
+| `doctor [--json] [--capture]` | Config problems, DNS, server ping, registration, tools, codecs, SRTP, AI settings; `--json` prints them on stdout, `--capture` also records one second from the capture device |
 | `audio-test [--seconds N]` | Record from the microphone, report level/clipping, play a tone |
 | `register` | Register and exit (credential check) |
 | `daemon` | Stay registered and take incoming calls with nobody at the keyboard |
@@ -368,7 +374,7 @@ signalling.
 | `contacts sync` | Download the phone book from `contacts.url` and cache it |
 | `contacts find <name>` | Search names and numbers |
 | `inbox [peer] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; AI summary optional |
-| `calls [--limit N]` | Call history, durations and one-line summaries |
+| `calls [--limit N]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
 | `gui` | Open the Quickshell panel (the browser panel when `qs` is missing, and always on Windows) |
@@ -443,14 +449,21 @@ Peer: can you hear me now
 Talk time: Me 12s, Peer 9s
 ```
 
+`voipdialer calls` repeats those numbers under the call (`talk time: Me 12s,
+Peer 9s`), read back from the stored transcript rather than kept a second time
+in the call record.
+
 The blocks are per side, not per turn: each side is transcribed in one piece,
 so turns within a side are not separated. The side that clearly spoke first is
 printed first (the far end on an answered call, the local side when you dial),
 and the closing line says how long each side held speech, which a summary can
 weigh along with the words. Segment timestamps look like they would give real
 turns, but `whisper-cli` starts a side that opens with silence at 0:00 and
-reports whole 30 s windows, so joining on them would invent turn changes. That
-is measured and written up in `NOTES.md` rather than promised here.
+reports whole 30 s windows, so joining on them would invent turn changes.
+Splitting each side at its own silences and running the transcriber per
+utterance does recover the real turn order, but every utterance costs a model
+run of about a second, so it stays a measured next step (see `NOTES.md`)
+rather than a promise here.
 
 A side that never rises above the silence floor is skipped, so a call with one
 voice in it gets an unlabelled transcript, and an older mono recording goes
@@ -502,6 +515,16 @@ flags a capture device whose name ends in `.monitor`. Those PulseAudio and
 PipeWire sources record what the machine plays, not the microphone, so a call
 recorded through one has the far end on both channels and every line of the
 transcript says `Me`.
+
+Device names are exact strings, and a stale one (a card that moved to another
+slot, a typo from a copy-paste) makes `parec` exit at once, leaving a call with
+no microphone and a transcript with one side. So `doctor` also looks the
+configured names up in `pactl list sources` / `pactl list sinks` and fails the
+run when they are not there; when no sound server answers, the lists are empty
+and the check stays quiet. `doctor --capture` goes one step further and records
+one second from the configured source, reporting the level (or that nothing
+arrived, or that nobody spoke during it). Plain `doctor` never opens the
+microphone.
 
 ### Codecs
 
@@ -556,10 +579,10 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 128 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 68 end-to-end checks against a fake UDP SIP server
+zig build test                 # 129 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 71 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 47 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 50 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
@@ -675,8 +698,10 @@ as a console program:
 first (or installs the existing `dist\VoIPDialer` with `-SkipBuild`), copies it
 to `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps the installed `dialer.toml`
 across upgrades, adds a Start Menu entry (and a desktop one with
-`-DesktopShortcut`) next to an entry in Settings > Apps, and removes all of it
-again with `-Uninstall`.
+`-DesktopShortcut`) next to an entry in Settings > Apps, and removes the app,
+its shortcuts and its Apps entry again with `-Uninstall`. The installed
+`dialer.toml` stays behind, so reinstalling keeps your server settings; delete
+the folder to remove the credentials from the disk.
 
 G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are

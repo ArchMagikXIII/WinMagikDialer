@@ -306,6 +306,21 @@ fn appendTalkTime(out: *std.ArrayList(u8), peaks: audio.ChannelPeaks) !void {
     });
 }
 
+/// The numbers `appendTalkTime` wrote, without the label: `Me 12s, Peer 9s`.
+/// Null when the stored transcript has no such line, which is what a remote
+/// transcriber or a mono recording leaves behind. `calls` prints it rather than
+/// widening the call record for two numbers it already has.
+pub fn transcriptTalkTime(transcript: []const u8) ?[]const u8 {
+    const prefix = "Talk time: ";
+    var found: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, transcript, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.startsWith(u8, trimmed, prefix)) found = trimmed[prefix.len..];
+    }
+    return found;
+}
+
 /// `12s`, or `2m 05s` once a call is long: rounded to the nearest second, which
 /// is as honest as 20 ms blocks allow.
 fn formatDuration(buf: []u8, ms: u32) []const u8 {
@@ -909,4 +924,21 @@ test "durations read as seconds and as minutes plus seconds" {
     try std.testing.expectEqualStrings("59s", formatDuration(&buf, 59_400));
     try std.testing.expectEqualStrings("1m 00s", formatDuration(&buf, 59_700));
     try std.testing.expectEqualStrings("2m 05s", formatDuration(&buf, 125_000));
+}
+
+test "the talk time is read back out of a stored transcript" {
+    try std.testing.expectEqualStrings(
+        "Me 12s, Peer 9s",
+        transcriptTalkTime("Me: hi there\n\nPeer: hello\n\nTalk time: Me 12s, Peer 9s").?,
+    );
+    // A one-line transcript, and trailing whitespace from a JSON round trip.
+    try std.testing.expectEqualStrings(
+        "Me 2m 05s, Peer 1s",
+        transcriptTalkTime("Talk time: Me 2m 05s, Peer 1s\r\n").?,
+    );
+    // Nothing to find: a remote transcriber writes its text as it comes.
+    try std.testing.expect(transcriptTalkTime("hello there") == null);
+    try std.testing.expect(transcriptTalkTime("") == null);
+    // Only the line that starts with the label counts, not a mention of it.
+    try std.testing.expect(transcriptTalkTime("Peer: the Talk time: was wrong") == null);
 }

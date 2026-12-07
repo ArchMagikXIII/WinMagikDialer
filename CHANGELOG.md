@@ -24,6 +24,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that must log `video received (N NAL units)` after stripping the RTP and
   decoding through ffplay on SDL's dummy driver. Every call that receives
   video logs that count, so a one-way stream is visible.
+- The Windows suite uses the ffmpeg that `build-windows.ps1` bundles: it puts
+  `dist\VoIPDialer` on `PATH` for the run, so the video checks run on a machine
+  where ffmpeg was never installed system-wide.
 - Video that cannot run says why: the panel shows `video is enabled but ffmpeg
   was not found - install it, or copy it beside the dialer; calls still
   connect without video` on its notice line at startup, and an encoder that
@@ -56,7 +59,22 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `doctor` prints the capture and playback devices in an `audio` section and
   flags a `capture_device` that is a `.monitor` source, since those record what
   the machine plays rather than the microphone and make every transcript say
-  `Me`.
+  `Me`. It also checks the configured names against `pactl list sources|sinks`
+  and fails the run on a name the sound server does not have, which otherwise
+  leaves a call with no microphone, and `doctor --capture` records one second
+  from the configured source and reports its level (rms/peak, no audio, a
+  silent second, or clipping). Plain `doctor` still never opens the microphone.
+- `voipdialer calls` prints `talk time: Me 12s, Peer 9s` under a call once it
+  has a transcript, read back from the stored text rather than kept a second
+  time in the call record.
+- The GUI call list (`gui/shell.qml` and `gui/panel.html`) shows that talk
+  time under each call that has a transcript, from the same `talk` field the
+  `history` snapshot now carries.
+- The Setup tab has a `test microphone` button in both GUIs: it runs the
+  `doctor --capture` one-second probe through a new `probe` command on the
+  control channel and prints the level, the silence nudge, the missing device
+  or the clipping warning under the button. Nothing opens the microphone
+  unasked — the dialer records only because the button was pressed.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
@@ -68,7 +86,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mirrors `dist\VoIPDialer` into `%LOCALAPPDATA%\Programs\VoIPDialer`, keeps the
   installed `dialer.toml` across upgrades, adds a Start Menu entry (and a
   desktop one with `-DesktopShortcut`) plus an entry in Settings > Apps, and
-  removes all of it again with `-Uninstall`.
+  removes the app, shortcuts and Apps entry with `-Uninstall`, keeping the
+  installed `dialer.toml` so a later install starts from your server settings.
 
 ### Changed
 

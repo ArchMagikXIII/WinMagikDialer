@@ -11,6 +11,7 @@
 #   .\install-windows.ps1 -DesktopShortcut also put a shortcut on the desktop
 #   .\install-windows.ps1 -NoFfmpeg        build without the bundled ffmpeg tools
 #   .\install-windows.ps1 -Uninstall       remove the app, shortcuts and entry
+#                                          (keeps dialer.toml in the folder)
 #
 # Close the app first: a running VoIPDialer.exe locks the files being replaced.
 
@@ -61,8 +62,22 @@ if ($Uninstall) {
     Assert-NotRunning
     Remove-Shortcuts
     Remove-Item -LiteralPath $uninstallKey -Recurse -Force -ErrorAction SilentlyContinue
+    # The folder holds the server address and password the user filled in, so an
+    # uninstall keeps that one file: a later install picks it up again. Delete
+    # the folder yourself to remove the credentials from the disk too.
+    $keptConfig = Join-Path $target 'dialer.toml'
+    $savedConfig = $null
+    if (Test-Path -LiteralPath $keptConfig) {
+        $savedConfig = [System.IO.File]::ReadAllText($keptConfig)
+    }
     Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "Removed $target, its shortcuts and its Apps entry."
+    if ($null -ne $savedConfig) {
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        [System.IO.File]::WriteAllText($keptConfig, $savedConfig)
+        Write-Host "Removed VoIP Dialer from $target; kept your dialer.toml there."
+    } else {
+        Write-Host "Removed $target, its shortcuts and its Apps entry."
+    }
     return
 }
 

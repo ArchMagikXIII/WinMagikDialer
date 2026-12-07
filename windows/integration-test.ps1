@@ -12,9 +12,10 @@
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
 # which daemon-stop.py sends because the event has to go to a process group.
 #
-# The video checks need ffmpeg, on PATH or beside voipdialer.exe (a bundled copy
-# wins), and are skipped without one; the receive side decodes with ffplay on
-# SDL's dummy video driver, so no window opens.
+# The video checks need ffmpeg, on PATH or bundled in dist\VoIPDialer (which
+# this script puts on PATH, so the dialer under test finds it too), and are
+# skipped without one; the receive side decodes with ffplay on SDL's dummy video
+# driver, so no window opens.
 #
 # Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core]
 
@@ -330,6 +331,14 @@ if (-not $SkipBuild) {
 
 if (-not (Test-Path -LiteralPath $bin)) { throw "missing $bin - run build-windows.ps1 or drop -SkipBuild" }
 if (-not (Test-Path -LiteralPath $serverScript)) { throw "missing $serverScript" }
+
+# build-windows.ps1 copies ffmpeg.exe and ffplay.exe into the app folder, not
+# beside the backend this script runs, so put that folder on PATH: the dialer
+# then finds the bundled copies the same way it does when installed.
+$bundledTools = Join-Path $root 'dist\VoIPDialer'
+if (Test-Path -LiteralPath (Join-Path $bundledTools 'ffmpeg.exe')) {
+    $env:PATH = (Get-Item -LiteralPath $bundledTools).FullName + ';' + $env:PATH
+}
 
 Get-Process -Name 'voipdialer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 

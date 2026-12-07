@@ -563,6 +563,22 @@ check "the transcript says how long each side spoke" "$?"
 leftovers=$(ls "$tmp12"/data/recordings | wc -l)
 [ "${leftovers:-0}" -eq 1 ]; check "the channel copies are cleaned up after transcription" "$?"
 
+# The per-side numbers are in the stored transcript, so the listing can show
+# them without a second copy in the call record.
+"$bin" --config "$tmp12/dialer.toml" calls --limit 1 > "$tmp12/calls.log" 2>&1
+grep -q "talk time: Me " "$tmp12/calls.log"
+check "the call listing shows who spoke for how long" "$?"
+
+# `doctor --capture` records one second from the configured source. The same
+# stand-in `parec` answers, so the check has to see a level, not silence.
+PATH="$tmp12/bin:$PATH" "$bin" --config "$tmp12/dialer.toml" doctor --capture > "$tmp12/doctor.log" 2>&1
+grep -q "capture probe: rms " "$tmp12/doctor.log"
+check "doctor --capture reports the level of what it recorded" "$?"
+# Plain `doctor` leaves the microphone alone; only the flag opens it.
+PATH="$tmp12/bin:$PATH" "$bin" --config "$tmp12/dialer.toml" doctor > "$tmp12/doctor_plain.log" 2>&1
+grep -q "capture probe" "$tmp12/doctor_plain.log"
+[ "$?" -eq 1 ]; check "the capture probe runs only when asked" "$?"
+
 echo
 echo "total passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]
