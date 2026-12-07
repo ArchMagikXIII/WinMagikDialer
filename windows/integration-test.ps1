@@ -104,7 +104,8 @@ function New-DialerConfig {
         [string]$Proxy = '',
         [bool]$Register = $true,
         [string]$TranscribeCmd = '',
-        [string]$Transport = ''
+        [string]$Transport = '',
+        [bool]$SplitTurns = $false
     )
 
     $data = $DataDir -replace '\\', '/'
@@ -146,6 +147,7 @@ function New-DialerConfig {
         "enabled = $aiText"
     )
     if ($TranscribeCmd) { $lines += "transcribe_cmd = `"$TranscribeCmd`"" }
+    if ($SplitTurns) { $lines += 'split_turns = true' }
     $lines += @(
         ''
         '[dial]'
@@ -437,6 +439,40 @@ try {
             'no api key: transcript stored, summary skipped'
         $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $data 'recordings') -File -ErrorAction SilentlyContinue).Count
         Check ($leftovers -eq 1) 'the channel copies are cleaned up after transcription'
+
+        # Opt-in `ai.split_turns`: the recording is cut at each side's own
+        # silences and the transcriber runs once per turn. Windows has no
+        # stand-in capture source, so this call is one-sided: the turn path
+        # needs both sides and has to leave a one-sided call on the plain block
+        # transcript, with no turn files behind. The interleaving itself is in
+        # `zig build test` (`splitTurns`, and the AI test that reads turn 0/1/2).
+        Write-Host '-- turns interleaved by silence'
+        $turnModel = Join-Path $dir 'turns.py'
+        $turnScript = @'
+import os, sys
+name = os.path.basename(sys.argv[1])
+if ".turn." in name:
+    print("turn " + name.rsplit(".", 2)[1], end="")
+else:
+    print("one block", end="")
+'@
+        Set-Content -LiteralPath $turnModel -Value $turnScript -Encoding ascii
+        $turnCfg = Join-Path $dir 'dialer-turns.toml'
+        $turnModelPath = $turnModel.Replace('\', '/')
+        New-DialerConfig -Path $turnCfg -Port 25060 -LocalPort 25072 -DataDir (Join-Path $dir 'turns-data') `
+            -Record $true -SplitTurns $true -TranscribeCmd "python $turnModelPath {wav}"
+        $turnLog = Join-Path $dir 'call-turns.log'
+        $run = Invoke-Interactive -LogPath $turnLog -Arguments @('--config', $turnCfg, 'call', '1002') -Script @(
+            @{ DelayMs = 3000; Line = 's' },
+            @{ DelayMs = 1000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'the split-turns call exits cleanly'
+        Start-Sleep -Milliseconds 800
+        $turnCalls = Join-Path $dir 'turns-data\calls.jsonl'
+        Check (Test-Log $turnCalls '"transcript":"one block"') 'a one-sided call keeps the block transcript with split_turns on'
+        $turnDir = Join-Path $dir 'turns-data\recordings'
+        $turnWavs = @(Get-ChildItem -LiteralPath $turnDir -Filter '*.turn.*.wav' -File -ErrorAction SilentlyContinue).Count
+        Check ($turnWavs -eq 0) 'the turn WAVs are scratch, not recordings'
 
         # The conversation list shows one line per thread, so a word written
         # earlier is only findable through `--find`.
