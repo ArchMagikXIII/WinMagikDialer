@@ -666,8 +666,9 @@ contacts parser are plain Zig plus libc, so a Windows binary builds and starts
 as a console program:
 
 - **Audio** — capture and playback go through WASAPI in shared mode
-  (`src/win_audio.zig`) instead of `parec`/`pacat`, and `audio-test` and
-  `doctor` use the same path. The audio engine converts and resamples to the
+  (`src/win_audio.zig`) instead of `parec`/`pacat`, and `audio-test`, the
+  panel's `test microphone` button and `doctor --capture` use the same path
+  (one second from the default device). The audio engine converts and resamples to the
   device mix format, so 8 kHz G.711 and 16 kHz Opus are handed to it as they
   are. The default microphone and speakers are used: `audio.capture_device`
   and `audio.playback_device` are PulseAudio names and are ignored with a

@@ -235,6 +235,14 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   so the receive path can be read from a log; the Windows suite checks it.
   RTCP is bound before the video RTP socket in `Session.create`, because an
   ephemeral video port can land on the audio port + 1 and disable the reports.
+- The one-second microphone probe is shared: `doctor --capture` and the
+  panel's `test microphone` button both call `probeCapture`, which runs
+  `parec` upstream and `probeCaptureWasapi` on Windows (default device only,
+  so `audio.capture_device` is ignored there, as `audio-test` says). Keep the
+  `{"type":"probe","state":"ok|silent|none|failed","message":...}` shape when
+  porting the panel - `gui/panel.html` and `gui/shell.qml` both render it. The
+  suite's `probe` scenario drives it through `ipc` and `doctor --capture`, and
+  fails if the Windows build answers with the POSIX `parec` wording.
 - A taken `server.local_port` is explained once: `Endpoint.init` prints the
   busy-port sentence, and every command that starts a dialer (`daemon`,
   `register`, `call`, `sms`, `shell`, `ipc`) exits 1 on it without a generic

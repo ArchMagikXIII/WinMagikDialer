@@ -6,7 +6,8 @@
 # SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
 # waiting, the daemon, a busy `local_port` for every command that binds it, the
-# panel's video notice, and `doctor --json`. Each scenario gets its own temp
+# panel's video notice, the microphone probe behind the Setup tab's `test mic`
+# button, and `doctor --json`. Each scenario gets its own temp
 # directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
@@ -823,6 +824,43 @@ try {
         } finally {
             $holder.Close()
         }
+    }
+
+    # --- the Setup tab's test-microphone button -----------------------------
+    if (Test-Scenario 'probe') {
+        $dir = New-ScenarioDir 'probe'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25568 -LocalPort 25578 -DataDir (Join-Path $dir 'data') -Register $false
+        $server = Start-FakeServer -Port 25568 -LogPath (Join-Path $dir 'server.log')
+
+        # The panel's `test mic` button sends `probe`, and `doctor --capture`
+        # runs the same measurement. Windows has no parec, so both have to come
+        # back from WASAPI. Whether a microphone exists, and whether anyone is
+        # talking into it, decides the state - the checks are about the shape
+        # of the answer, and that it never asks for parec.
+        $probeLog = Join-Path $dir 'probe.log'
+        $run = Invoke-Interactive -LogPath $probeLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 1500; Line = 'probe' },
+            @{ DelayMs = 5000; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'ipc exits cleanly after the microphone probe'
+        $text = ''
+        if (Test-Path -LiteralPath $probeLog) { $text = Get-Content -LiteralPath $probeLog -Raw }
+        $state = ''
+        if ($text -match '"type":"probe","state":"([a-z]+)"') { $state = $Matches[1] }
+        Check ($state -ne '') 'the probe answers the page'
+        Check ($state -in @('ok', 'silent', 'none', 'failed')) "the probe state is one the page knows ($state)"
+        Check ($text -match '"type":"probe","state":"[a-z]+","message":"[^"]+') 'the probe answer carries a message for the notice line'
+        Check (-not ($text -match 'needs parec|cannot start parec')) 'the Windows probe does not ask for parec'
+
+        $doctorLog = Join-Path $dir 'doctor.log'
+        $null = Invoke-Cli -LogPath $doctorLog -Arguments @('--config', $cfg, 'doctor', '--capture')
+        Check (Test-Log $doctorLog 'capture probe: ') 'doctor --capture records a second from the microphone'
+        Check (-not (Test-Log $doctorLog 'needs `parec`')) 'doctor --capture does not ask for parec on Windows'
+        Check (-not (Test-Log $doctorLog 'cannot start parec')) 'doctor --capture does not start parec on Windows'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 300
     }
 
     # --- doctor --json ------------------------------------------------------

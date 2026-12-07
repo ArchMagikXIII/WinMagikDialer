@@ -88,6 +88,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   desktop one with `-DesktopShortcut`) plus an entry in Settings > Apps, and
   removes the app, shortcuts and Apps entry with `-Uninstall`, keeping the
   installed `dialer.toml` so a later install starts from your server settings.
+- The panel's `test microphone` button and `doctor --capture` work on Windows:
+  the one-second probe records through WASAPI (`src/win_audio.zig`) instead of
+  reporting that it needs `parec`. It opens the default device, so
+  `audio.capture_device` is ignored there as it is for calls, and the answer
+  names it that way. The Windows suite has a `probe` scenario that sends the
+  button's command through `ipc`, runs `doctor --capture`, and fails if either
+  answer still mentions `parec`.
 
 ### Changed
 
