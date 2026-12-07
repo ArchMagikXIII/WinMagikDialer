@@ -5,9 +5,11 @@
 # recording (stereo, transcribed with ai.transcribe_cmd), inbox and history,
 # SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
-# waiting, the daemon, a busy `local_port` for every command that binds it, the
-# panel's video notice, the microphone probe behind the Setup tab's `test mic`
-# button, and `doctor --json`. Each scenario gets its own temp
+# waiting, reading a stored transcript back (`transcript <id|last>`, and a piped
+# burst of `ipc` commands that used to be dropped), the daemon, a busy
+# `local_port` for every command that binds it, the panel's video notice, the
+# microphone probe behind the Setup tab's `test mic` button, and `doctor
+# --json`. Each scenario gets its own temp
 # directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
@@ -221,7 +223,10 @@ function Invoke-Interactive {
         [string]$LogPath,
         [string[]]$Arguments,
         [object[]]$Script,
-        [int]$TimeoutSeconds = 45
+        [int]$TimeoutSeconds = 45,
+        # Closes stdin after the script, like a pipe that is written at once:
+        # the run has to finish on EOF with nothing left queued.
+        [switch]$CloseStdin
     )
 
     $quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
@@ -245,6 +250,8 @@ function Invoke-Interactive {
             $process.StandardInput.Flush()
         }
     }
+
+    if ($CloseStdin) { $process.StandardInput.Close() }
 
     $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
     if ($timedOut) {
@@ -439,6 +446,57 @@ try {
         $code = Invoke-Cli -LogPath (Join-Path $dir 'calls.log') -Arguments @('--config', $cfg, 'calls')
         Check ($code -eq 0) 'calls lists history'
         Check (Test-Log (Join-Path $dir 'calls.log') '1002') 'call record has the peer'
+
+        # Reading the transcript back is a store lookup, not a transcription:
+        # the command prints what hangup already saved and needs no model.
+        Write-Host '-- reading a stored transcript back'
+        $readLog = Join-Path $dir 'transcript.log'
+        $code = Invoke-Cli -LogPath $readLog -Arguments @('--config', $cfg, 'transcript', 'last')
+        Check ($code -eq 0) 'transcript last exits 0'
+        $readText = ''
+        if (Test-Path -LiteralPath $readLog) {
+            $readText = (Get-Content -LiteralPath $readLog -Raw).Trim()
+        }
+        Check ($readText -eq 'a recorded call') 'it prints the text stored at hangup'
+
+        # The listing's six-character id names the same call again.
+        $callId = ''
+        $jsonl = Join-Path $data 'calls.jsonl'
+        if (Test-Path -LiteralPath $jsonl) {
+            $match = [regex]::Match((Get-Content -LiteralPath $jsonl -Raw), '"id":"([^"]+)"')
+            if ($match.Success) {
+                $fullId = $match.Groups[1].Value
+                $callId = $fullId.Substring(0, [Math]::Min(6, $fullId.Length))
+            }
+        }
+        Check ($callId -ne '') "each stored call carries an id ($callId)"
+        if ($callId -ne '') {
+            $idLog = Join-Path $dir 'transcript-id.log'
+            $code = Invoke-Cli -LogPath $idLog -Arguments @('--config', $cfg, 'transcript', $callId)
+            Check ($code -eq 0 -and (Test-Log $idLog 'a recorded call')) 'transcript <id> reads the call the listing names'
+        } else {
+            Check $false 'transcript <id> reads the call the listing names'
+        }
+        $badLog = Join-Path $dir 'transcript-bad.log'
+        $code = Invoke-Cli -LogPath $badLog -Arguments @('--config', $cfg, 'transcript', 'nosuchcall')
+        Check ($code -eq 1) 'an unknown call exits 1'
+        Check (Test-Log $badLog 'no such call') 'an unknown call is named'
+
+        # `ipc` registers before it reads stdin, so a piped script is already at
+        # EOF when the loop starts. It used to stop there and run only what it
+        # had dequeued; every queued command has to run first.
+        Write-Host '-- a piped burst of ipc commands'
+        $burstLog = Join-Path $dir 'burst.log'
+        $run = Invoke-Interactive -LogPath $burstLog -Arguments @('--config', $cfg, 'ipc') -CloseStdin -Script @(
+            @{ DelayMs = 0; Line = 'transcript last' },
+            @{ DelayMs = 0; Line = 'transcript last' },
+            @{ DelayMs = 0; Line = 'history 1' },
+            @{ DelayMs = 0; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'a piped ipc burst exits cleanly'
+        $burstAnswers = Get-LogCount $burstLog '"type":"transcript"'
+        Check ($burstAnswers -eq 2) "both piped transcript commands answer ($burstAnswers of 2)"
+        Check (Test-Log $burstLog '"type":"history"') 'the command after them runs too'
 
         Write-Host '-- encrypted call with SRTCP'
         $srtpCfg = Join-Path $dir 'dialer-srtp.toml'
@@ -901,6 +959,8 @@ try {
             try { $page = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 5).Content } catch {}
             Check ($page -match 'id="probe"') 'the served page has the test-mic button'
             Check ($page -match 'send\("probe"\)') 'the button sends the probe command'
+            Check ($page -match 'id="calltext"') 'the server page has the transcript pane'
+            Check ($page -match 'button\[data-read\]') 'a call row offers its stored transcript'
 
             try {
                 Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `

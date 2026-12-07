@@ -14,10 +14,10 @@ Last updated: 2026-12-07.
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # same tests, prints "All 129 tests passed"
-bash tests/integration_test.sh  # 71 checks, fake UDP SIP server
+bash tests/integration_test.sh  # 79 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 50 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 57 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
@@ -258,6 +258,38 @@ nothing would block that read forever, so each 20 ms frame is waited for with
 `poll` (100 ms, POSIX only) and the probe gives up instead. `doctor --capture`
 and `audio-test` run the same wait now, so a stuck device ends them too.
 
+### Reading a transcript back, and the queue the loop dropped
+
+The transcript was only readable by re-running the transcriber (`summarize`),
+which needs the model, so once a call was over the text sat in `calls.jsonl`
+with nothing that would print it. `voipdialer transcript <id|last>` prints what
+is stored - exact id, id prefix (the listing's six characters) or `last` - and
+runs no command at all; a call with no transcript is named and exits 1. Both
+panels use the same lookup through a `transcript <id>` command on the control
+channel, which answers `{type, id, peer, text}` with `text` null when the call
+was never transcribed. That is why the `history` snapshot now carries each
+call's `id`: a row is expanded by sending it back, and a reply that arrives for
+a row opened earlier is dropped by comparing the two.
+
+The browser panel puts a `text` button on each call row and prints the reply
+under the list; the Quickshell panel folds it out under the row, growing the
+delegate by the wrapped text's height. Neither asks the dialer when the tab
+opens - the same rule the mic probe keeps - so nothing is read until a row is
+clicked, and clicking it again closes it.
+
+Writing the test for the panel path turned up a bug that had nothing to do
+with transcripts: `ipc` registers before it reads stdin (about 8 s against a
+silent server), so a piped script has already reached EOF when the loop starts.
+The loop checked `reader.isClosed()` at the top of every iteration and broke on
+it, throwing away every line still queued in the `LineReader`, so
+`printf 'history\ntranscript last\nquit\n' | voipdialer ipc` ran only what it
+had already dequeued - a race, usually one command. EOF now ends the
+loop only when the queue is empty (`reader.next` returns null, which it only
+does when closed), so a piped burst runs all of it. The panel posts one command
+per request, which is why nothing noticed before; `strace -f -e trace=read` on
+the piped case is what showed the reader had queued the lines while the main
+loop had already walked away.
+
 ### Verification
 
 - `zig build`, `zig build check-windows`, `zig fmt --check build.zig src/`.
@@ -285,14 +317,26 @@ and `audio-test` run the same wait now, so a stuck device ends them too.
   `timed_out`, and a shell that ignores `SIGTERM` (`trap '' TERM; exec sleep
   30`) is stopped by the `SIGKILL` after the grace. The settings round-trip
   test now covers `ai.transcribe_cmd` through JSON, save and reload.
-- `tests/panel_test.sh` 50/50, `tests/tcp_test.sh` 49/0,
-  `tests/integration_test.sh` 71/0. The panel's three new checks are the mic
+- `tests/panel_test.sh` 57/57, `tests/tcp_test.sh` 49/0,
+  `tests/integration_test.sh` 79/0. Three of the panel's new checks are the mic
   button in the served page, a `probe` posted through the API answering with a
   `probe` line, and that line carrying one of the four states plus a message.
+  Four more cover the transcript pane: the `#calltext` element and its handler
+  are in the served page, every `history` item carries an `id`
+  (`c-1796639315840-244083` here), `transcript <id>` answers with a `text` of
+  `null` for a call that was never transcribed, and an id the store does not
+  know comes back as an `error` event instead of a hang.
   Two of the older checks were new in this increment: the suite's
   config now sets `transcribe_cmd` to a `printf`, so the recorded call is
   transcribed at hangup and `calls.jsonl` holds the text, with the "summary
   skipped" line instead of a key error.
+- Six more run the read-back through the real binary: `transcript last` prints
+  the text `hangup` stored, the six-character id read out of `calls.jsonl`
+  reads the same call, an unknown one is named and exits 1, and on the stereo
+  call `transcript last` prints both `Me:`/`Peer:` blocks with the `Talk time:`
+  line still in place. The other two are the piped burst - two `transcript`
+  replies and a `history` after them from one `printf | voipdialer ipc` - which
+  is the check that would have caught the dropped queue.
 - Four more checks cover the labels through the real binary rather than through
   a unit test: a stand-in `parec` on `PATH` (a 440 Hz tone at the requested
   rate) puts audio on the microphone channel while the fake PBX's tone fills

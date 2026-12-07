@@ -244,6 +244,30 @@ await '"type":"probe"' 40; check "the mic test answers with a probe line" "$?"
 poll | grep -q '"type":"probe","state":"\(ok\|silent\|none\|failed\)","message":"[^"]'
 check "the probe line carries a state and a message" "$?"
 
+echo "== the transcript behind a call =="
+# Both GUIs expand a call row by sending the id the history snapshot now
+# carries. The calls above were made with recording and AI off, so nothing was
+# transcribed: the answer has to say so rather than invent text.
+grep -q 'id="calltext"' "$tmp/page.html"; check "the calls tab has a transcript pane" "$?"
+grep -q 'button\[data-read\]' "$tmp/page.html"; check "a call row offers its stored transcript" "$?"
+post "history" > /dev/null
+await '"type":"history"' 32; check "the history snapshot arrives" "$?"
+call_id=$(poll | grep -o '"type":"history".*' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+[ -n "$call_id" ]; check "each call in the snapshot carries an id ($call_id)" "$?"
+if [ -n "$call_id" ]; then
+    post "transcript $call_id" > /dev/null
+    await '"type":"transcript"' 32; check "asking for one call's transcript is answered" "$?"
+    poll | grep -q '"type":"transcript","id":"'"$call_id"'","peer":"[0-9]*","text":null'
+    check "a call with no transcript answers null" "$?"
+else
+    check "asking for one call's transcript is answered" 1
+    check "a call with no transcript answers null" 1
+fi
+
+# An id the store does not know is an error line, not a crash or a hang.
+post "transcript nosuchcall" > /dev/null
+await '"event":"error".*no such call' 32; check "an unknown call id is reported" "$?"
+
 echo "== gui without quickshell =="
 # The fallback starts a second dialer, so it needs its own SIP port and storage:
 # sharing them with the panel above made its child die of AddressInUse, and the

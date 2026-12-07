@@ -136,6 +136,7 @@ pub fn run(allocator: std.mem.Allocator) !u8 {
     }
     if (std.mem.eql(u8, command, "inbox")) return cmdInbox(allocator, &cfg, &store, rest);
     if (std.mem.eql(u8, command, "calls")) return cmdCalls(allocator, &cfg, &store, rest);
+    if (std.mem.eql(u8, command, "transcript")) return cmdTranscript(allocator, &cfg, &store, rest);
     if (std.mem.eql(u8, command, "summarize")) return cmdSummarize(allocator, &cfg, &store, rest);
     if (std.mem.eql(u8, command, "shell")) return cmdShell(allocator, &cfg, &store);
     if (std.mem.eql(u8, command, "ipc")) return cmdIpc(allocator, &cfg, &store);
@@ -172,6 +173,7 @@ fn printUsage() !void {
         \\  inbox [--peer P] [--summarize]
         \\                        list text messages, optionally summarized by AI
         \\  calls [--limit N]     show call history with summaries
+        \\  transcript <id|last>  print the stored transcript of a call
         \\  summarize <id|last>   transcribe + summarize a recorded call
         \\  doctor [--json]         check config, tools, codecs, server and AI settings
         \\                        (--json prints the same checks on stdout)
@@ -1529,25 +1531,52 @@ fn cmdCalls(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []c
             std.debug.print("        talk time: {s}\n", .{talk});
         }
     }
-    std.debug.print("\nFull summary: voipdialer summarize <id|last>\n", .{});
+    std.debug.print("\nFull summary: voipdialer summarize <id|last>\nTranscript:   voipdialer transcript <id|last>\n", .{});
     return 0;
+}
+
+/// `voipdialer transcript <id|last>`: the text already in the store, so it
+/// needs no transcriber and no key, and it is the same text the panel shows.
+fn cmdTranscript(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
+    _ = allocator;
+    _ = cfg;
+    if (args.len == 0) {
+        util.err("usage: voipdialer transcript <id|last>", .{});
+        return 2;
+    }
+    const call = findCall(store, args[0]) orelse {
+        util.err("no such call '{s}'", .{args[0]});
+        return 1;
+    };
+    const short = call.id[0..@min(call.id.len, 6)];
+    if (call.transcript.len == 0) {
+        util.err("call {s} has no transcript - `voipdialer summarize {s}` makes one when a transcriber is configured", .{ short, short });
+        return 1;
+    }
+    std.debug.print("{s}", .{call.transcript});
+    if (call.transcript[call.transcript.len - 1] != '\n') std.debug.print("\n", .{});
+    return 0;
+}
+
+/// The call a transcript request means: `last`, an exact id, or the six
+/// characters the `calls` listing prints (a prefix match, newest first).
+fn findCall(store: *Store, which: []const u8) ?store_mod.CallRecord {
+    if (std.mem.eql(u8, which, "last")) return store.lastCall();
+    if (store.findCallById(which)) |rec| return rec;
+    if (which.len == 0) return null;
+    var i = store.calls.items.len;
+    while (i > 0) {
+        i -= 1;
+        const rec = store.calls.items[i];
+        if (std.mem.startsWith(u8, rec.id, which)) return rec;
+    }
+    return null;
 }
 
 fn cmdSummarize(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []const []const u8) !u8 {
     const which = if (args.len > 0) args[0] else "last";
 
-    var rec: ?store_mod.CallRecord = null;
-    if (std.mem.eql(u8, which, "last")) {
-        rec = store.lastCall();
-    } else {
-        for (store.calls.items) |r| {
-            if (std.mem.startsWith(u8, r.id, which)) {
-                rec = r;
-                break;
-            }
-        }
-    }
-    const call = rec orelse {
+    const call = findCall(store, which) orelse {
         util.err("no such call '{s}'", .{which});
         return 1;
     };
@@ -1808,6 +1837,9 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             printStatus(ep, store);
         } else if (std.mem.eql(u8, cmd, "calls")) {
             _ = try cmdCalls(allocator, cfg, store, &.{});
+        } else if (std.mem.eql(u8, cmd, "transcript")) {
+            const which = words.next() orelse "last";
+            _ = try cmdTranscript(allocator, cfg, store, &.{which});
         } else if (std.mem.eql(u8, cmd, "contacts") or std.mem.eql(u8, cmd, "phonebook")) {
             var rest_buf: [2][]const u8 = undefined;
             var n: usize = 0;
@@ -2083,7 +2115,6 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     var job: ?*Job = null;
 
     while (true) {
-        if (reader.isClosed()) break;
         ep.pump();
 
         // Queued messages finish inside pump(); tell the panel each verdict.
@@ -2169,7 +2200,15 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try out.writeByte('\n');
         }
 
-        const line = reader.next(50) orelse continue;
+        // EOF ends the loop only once the queue is empty: `ipc` registers
+        // before it starts reading, so `printf 'history\ntranscript last\n' |
+        // voipdialer ipc` puts both commands in the pipe and closes it long
+        // before the first one runs - checking `isClosed` at the top of the
+        // loop threw the rest away.
+        const line = reader.next(50) orelse {
+            if (reader.isClosed()) break;
+            continue;
+        };
         defer allocator.free(line);
 
         var words = std.mem.tokenizeAny(u8, line, " \t");
@@ -2341,6 +2380,12 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         } else if (std.mem.eql(u8, cmd, "history")) {
             const limit = std.fmt.parseInt(usize, ipcRest(line, cmd), 10) catch 20;
             try ipcHistory(store, out, limit);
+        } else if (std.mem.eql(u8, cmd, "transcript")) {
+            const which = words.next() orelse {
+                try ipcEventField(out, "error", "message", "usage: transcript <id|last>");
+                continue;
+            };
+            try ipcTranscript(store, out, which);
         } else if (std.mem.eql(u8, cmd, "probe")) {
             try ipcProbe(allocator, cfg, out);
         } else if (std.mem.eql(u8, cmd, "sync")) {
@@ -2379,7 +2424,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try writeJsonString(out, peer);
             try out.writeAll(",\"state\":\"started\"}\n");
         } else {
-            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, probe, sync, summary)");
+            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, transcript, probe, sync, summary)");
         }
     }
 
@@ -2529,7 +2574,11 @@ fn ipcHistory(store: *Store, out: anytype, limit: usize) !void {
         const rec = store.calls.items[i];
         if (shown > 0) try out.writeByte(',');
         shown += 1;
-        try out.writeAll("{\"peer\":");
+        // The id is what `transcript <id>` takes, so a row can be expanded
+        // without the GUI guessing which call it was looking at.
+        try out.writeAll("{\"id\":");
+        try writeJsonString(out, rec.id);
+        try out.writeAll(",\"peer\":");
         try writeJsonString(out, rec.peer);
         try out.writeAll(",\"dir\":");
         try writeJsonString(out, rec.direction);
@@ -2547,6 +2596,27 @@ fn ipcHistory(store: *Store, out: anytype, limit: usize) !void {
         try out.writeByte('}');
     }
     try out.writeAll("]}\n");
+}
+
+/// One stored transcript for the panel's call list, in the same words
+/// `calls` prints: `{type, id, peer, text}`, `text` null when the call was
+/// never transcribed.
+fn ipcTranscript(store: *Store, out: anytype, which: []const u8) !void {
+    const call = findCall(store, which) orelse {
+        try ipcEventField(out, "error", "message", "no such call");
+        return;
+    };
+    try out.writeAll("{\"type\":\"transcript\",\"id\":");
+    try writeJsonString(out, call.id);
+    try out.writeAll(",\"peer\":");
+    try writeJsonString(out, call.peer);
+    try out.writeAll(",\"text\":");
+    if (call.transcript.len > 0) {
+        try writeJsonString(out, call.transcript);
+    } else {
+        try out.writeAll("null");
+    }
+    try out.writeAll("}\n");
 }
 
 /// The panel's Setup tab "test microphone" button: one second from the
@@ -2817,6 +2887,9 @@ test "ipc conversation and history lines are valid json" {
         .transcript = try std.testing.allocator.dupe(u8, "Me: hi\n\nPeer: hello\n\nTalk time: Me 4s, Peer 2s\n"),
     });
 
+    // The newest call is the last one added: the one with the transcript.
+    const newest = store.calls.items[store.calls.items.len - 1];
+
     var buf = std.ArrayList(u8).init(std.testing.allocator);
     defer buf.deinit();
 
@@ -2841,10 +2914,33 @@ test "ipc conversation and history lines are valid json" {
             try std.testing.expectEqual(@as(i64, 61), items[0].object.get("duration").?.integer);
             try std.testing.expectEqualStrings("Me 4s, Peer 2s", items[0].object.get("talk").?.string);
             try std.testing.expect(items[1].object.get("talk").? == .null);
+            // `transcript <id>` takes what the row carries, so it has to name
+            // the call: the newest row is the one the store just made.
+            try std.testing.expectEqualStrings(newest.id, items[0].object.get("id").?.string);
         }
         seen += 1;
     }
     try std.testing.expectEqual(@as(usize, 3), seen);
+
+    // The panel expands a row by sending the id back; a six-character prefix
+    // is enough, as in the `calls` listing.
+    buf.clearRetainingCapacity();
+    try ipcTranscript(&store, buf.writer(), newest.id[0..6]);
+    var read = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
+    defer read.deinit();
+    const obj = read.value.object;
+    try std.testing.expectEqualStrings("transcript", obj.get("type").?.string);
+    try std.testing.expectEqualStrings(newest.id, obj.get("id").?.string);
+    try std.testing.expectEqualStrings(peer_ref, obj.get("peer").?.string);
+    try std.testing.expectEqualStrings(newest.transcript, obj.get("text").?.string);
+
+    // A call that has none answers null rather than an empty string, so the
+    // panel can tell "never transcribed" from "transcribed to nothing".
+    buf.clearRetainingCapacity();
+    try ipcTranscript(&store, buf.writer(), store.calls.items[0].id);
+    var empty = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
+    defer empty.deinit();
+    try std.testing.expect(empty.value.object.get("text").? == .null);
 }
 
 test "ipc json strings are escaped" {
@@ -2865,6 +2961,7 @@ fn printShellHelp() void {
         \\  contacts [sync|find <name>]  show, refresh or search the phone book
         \\  inbox [peer]        read messages
         \\  calls               call history with AI summaries
+        \\  transcript <id|last> print a call's stored transcript
         \\  summarize <id|last> summarize a recorded call
         \\  answer / decline    handle an incoming call
         \\  hangup              end the current call

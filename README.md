@@ -66,7 +66,8 @@ $ voipdialer calls
 - **Panel GUI** — `voipdialer gui` (or the "VoIP Dialer" launcher) opens a
   Quickshell panel with a dial pad, contacts search and one-click sync,
   text-message threads with queued sending and an AI thread summary, call
-  history, plus mute/hold/recording/DTMF, a transfer field, `swap` while a
+  history that opens each call's stored transcript, plus
+  mute/hold/recording/DTMF, a transfer field, `swap` while a
   call waits, keyboard dialling and automatic restart of the dialer, driven by
   `voipdialer ipc`, a JSON-lines control
   channel. `voipdialer panel` shows the same panel in a browser on any
@@ -276,16 +277,20 @@ config its dialer uses; otherwise the normal lookup applies. The panel keeps one
 On that channel, stdin takes one command per line — `call <target>`, `answer`,
 `decline`, `hangup`, `mute`, `hold`, `swap`, `transfer <target>`, `record`,
 `dtmf <digits>`, `register`, `contacts [query]`, `threads`, `thread <peer>`,
-`sms <peer> <text>`, `history [n]`, `probe`, `sync`, `summary <peer>`,
-`settings`, `save-settings <json>`, `status`, `quit` — and stdout carries
+`sms <peer> <text>`, `history [n]`, `transcript <id|last>`, `probe`, `sync`,
+`summary <peer>`, `settings`, `save-settings <json>`, `status`, `quit` — and
+stdout carries
 `state` snapshots (written on change only, with `muted`, `held`,
 `recording`, `waiting` and the peer of the call on hold in `parked`), the
 `settings` reply (the editable configuration, its path and
 the detected audio devices), `settings_applied` with the new account/domain
 after a save, the `contacts`/`threads`/`thread`/`history` snapshots (a call
-carries its `talk` line, or `null` before it has a transcript), the `probe`
-reply from the Setup tab's mic test (`ok`, `silent`, `none` or `failed`, and
-the message the tab shows), one `sms` acknowledgement per queued message,
+carries its `id`, its `talk` line - or `null` before it has a transcript - and
+its summary), the `transcript` reply the Calls tab gets for one of those ids
+(`text` is the stored transcript, or `null` when the call has none), the
+`probe` reply from the Setup tab's mic test (`ok`, `silent`, `none` or
+`failed`, and the message the tab shows), one `sms` acknowledgement per queued
+message,
 `sync`/`summary` progress, and `event` lines for incoming calls, messages,
 delivery (`message_sent`, `message_failed`), registration and errors.
 
@@ -375,6 +380,7 @@ signalling.
 | `contacts find <name>` | Search names and numbers |
 | `inbox [peer] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; AI summary optional |
 | `calls [--limit N]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript |
+| `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
 | `gui` | Open the Quickshell panel (the browser panel when `qs` is missing, and always on Windows) |
@@ -451,7 +457,10 @@ Talk time: Me 12s, Peer 9s
 
 `voipdialer calls` repeats those numbers under the call (`talk time: Me 12s,
 Peer 9s`), read back from the stored transcript rather than kept a second time
-in the call record.
+in the call record. `voipdialer transcript <id|last>` prints the whole stored
+text, and the Calls tab of both panels does the same: the id in the listing is
+what it asks for. Neither runs a model, so a transcript can be read on a
+machine with no transcriber installed.
 
 The blocks are per side, not per turn: each side is transcribed in one piece,
 so turns within a side are not separated. The side that clearly spoke first is
@@ -580,9 +589,9 @@ confirm the signalling and RTP path.
 
 ```bash
 zig build test                 # 129 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 71 end-to-end checks against a fake UDP SIP server
+bash tests/integration_test.sh # 79 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 50 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 57 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows

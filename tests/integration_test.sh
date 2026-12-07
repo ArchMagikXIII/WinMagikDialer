@@ -120,6 +120,38 @@ check "hangup transcribed the recording with ai.transcribe_cmd" "$?"
 grep -q "call transcript saved (no ai.api_key" "$tmp/call.log"
 check "no api key: transcript stored, summary skipped" "$?"
 
+# Reading the transcript back is a store lookup, not a transcription: the
+# command prints what hangup already saved and needs no model or key.
+echo "== reading a stored transcript back =="
+"$bin" --config "$tmp/dialer.toml" transcript last > "$tmp/read.log" 2>&1
+check "transcript last exits 0" "$?"
+grep -qx "a recorded call" "$tmp/read.log"
+check "it prints the text stored at hangup" "$?"
+# The listing's six-character id is enough to name the call again.
+call_id=$(grep -o '"id":"[^"]*"' /tmp/voipdialer-e2e/data/calls.jsonl 2>/dev/null | tail -1 | cut -d'"' -f4)
+call_id=${call_id:0:6}
+if [ -n "$call_id" ]; then
+    "$bin" --config "$tmp/dialer.toml" transcript "$call_id" > "$tmp/read_id.log" 2>&1
+    grep -qx "a recorded call" "$tmp/read_id.log"
+    check "transcript <id> reads the call the listing names" "$?"
+else
+    check "transcript <id> reads the call the listing names" 1
+fi
+"$bin" --config "$tmp/dialer.toml" transcript nosuchcall > "$tmp/read_bad.log" 2>&1
+[ "$?" -eq 1 ] && grep -q "no such call" "$tmp/read_bad.log"
+check "an unknown call is named and exits 1" "$?"
+
+# `ipc` registers before it reads stdin, so a piped script is already at EOF
+# when the loop starts. It used to stop at that point and run only what it had
+# read so far; every queued command has to run first.
+echo "== a piped burst of ipc commands =="
+(printf 'transcript last\ntranscript last\nhistory 1\nquit\n') |
+    "$bin" --config "$tmp/dialer.toml" ipc > "$tmp/burst.log" 2>/dev/null
+burst=$(grep -c '"type":"transcript"' "$tmp/burst.log")
+[ "$burst" -eq 2 ]; check "both piped transcript commands answer ($burst of 2)" "$?"
+grep -q '"type":"history"' "$tmp/burst.log"
+check "the command after them runs too" "$?"
+
 echo "== inbox (inbound message received mid-call) =="
 "$bin" --config "$tmp/dialer.toml" inbox 1002 > "$tmp/inbox.log" 2>&1
 check "inbox lists messages" "$?"
@@ -568,6 +600,14 @@ leftovers=$(ls "$tmp12"/data/recordings | wc -l)
 "$bin" --config "$tmp12/dialer.toml" calls --limit 1 > "$tmp12/calls.log" 2>&1
 grep -q "talk time: Me " "$tmp12/calls.log"
 check "the call listing shows who spoke for how long" "$?"
+
+# The same read-back on a labelled transcript: both blocks and the closing
+# talk-time line, straight out of calls.jsonl.
+"$bin" --config "$tmp12/dialer.toml" transcript last > "$tmp12/read.log" 2>&1
+grep -q "Me: I will call you back" "$tmp12/read.log" && grep -q "Peer: can you hear me now" "$tmp12/read.log"
+check "transcript last prints both labelled blocks" "$?"
+grep -q "Talk time: Me " "$tmp12/read.log"
+check "transcript last keeps the talk-time line" "$?"
 
 # `doctor --capture` records one second from the configured source. The same
 # stand-in `parec` answers, so the check has to see a level, not silence.

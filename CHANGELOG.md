@@ -82,6 +82,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   control channel and prints the level, the silence nudge, the missing device
   or the clipping warning under the button. Nothing opens the microphone
   unasked — the dialer records only because the button was pressed.
+- `voipdialer transcript <id|last>` prints the transcript stored for a call
+  without running a transcriber, and `transcript <id|last>` on the `ipc`
+  channel answers `{type, id, peer, text}` for the GUI (`text` is null when the
+  call has none). Each `history` item now carries the call's `id`, which the
+  Calls tab of both GUIs sends back to fold the stored text out under the row.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
@@ -128,6 +133,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A video call could lose its RTCP reports, and log `RTCP disabled, cannot
   bind port`, when the ephemeral RTP port chosen for video landed on the audio
   port + 1. RTCP is bound before the video socket now.
+- `voipdialer ipc` threw away queued commands when its stdin closed. It
+  registers before it reads, so a piped script is already at EOF by then, and
+  the loop stopped at the first check instead of running what the reader had
+  queued: `printf 'history\ntranscript last\n' | voipdialer ipc` printed only
+  the history. EOF now ends the loop once the queue is empty.
 - A local transcription ran inside `endCall`, so a model that took minutes
   froze the dialer for that long: the `daemon` declined callers and stopped
   reading its control channel. It now runs on its own thread (bounded by

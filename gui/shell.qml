@@ -93,6 +93,10 @@ ShellRoot {
   // Setup tab: the one-second microphone probe `doctor --capture` also runs.
   property bool probing: false
   property string probeText: ""
+  // Calls tab: the row whose stored transcript is open under it. The dialer
+  // reads the text back out of calls.jsonl, so opening one runs no model.
+  property string openCall: ""
+  property string callText: ""
 
   readonly property bool inCall: callState === "active"
   readonly property bool dialing: callState === "dialing" || callState === "ringing_out"
@@ -278,6 +282,19 @@ ShellRoot {
     transferTo = ""
   }
 
+  // A calls row toggles the transcript stored for that call.
+  function toggleCall(id) {
+    var callId = String(id || "")
+    if (openCall === callId) {
+      openCall = ""
+      callText = ""
+      return
+    }
+    openCall = callId
+    callText = "loading..."
+    send("transcript " + callId)
+  }
+
   function openThread(p) {
     openPeer = p
     composing = false
@@ -442,6 +459,15 @@ ShellRoot {
     }
     if (msg.type === "history") {
       history = msg.items || []
+      return
+    }
+    if (msg.type === "transcript") {
+      // Only the row that asked; a reply for a call opened earlier is dropped.
+      if (String(msg.id || "") !== openCall) return
+      var text = msg.text === null || msg.text === undefined ? "" : String(msg.text)
+      callText = text.length > 0 ? text
+        : "no transcript stored for this call - a recording is transcribed at " +
+          "hangup when ai.transcribe_cmd (or a key) is configured"
       return
     }
     if (msg.type === "probe") {
@@ -1670,17 +1696,22 @@ ShellRoot {
 
               delegate: Rectangle {
                 width: ListView.view.width
+                // The transcript folds out under the row, so the row grows by
+                // however tall the wrapped text is.
                 height: 46 + (modelData.summary.length > 0 ? 16 : 0)
                   + ((modelData.talk || "").length > 0 ? 14 : 0)
+                  + (callTranscript.visible ? callTranscript.implicitHeight + 6 : 0)
                 radius: 10
                 color: root.surface
 
                 ColumnLayout {
-                  anchors.fill: parent
+                  id: historyColumn
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
                   anchors.leftMargin: 10
                   anchors.rightMargin: 10
                   anchors.topMargin: 6
-                  anchors.bottomMargin: 6
                   spacing: 2
 
                   RowLayout {
@@ -1736,6 +1767,31 @@ ShellRoot {
                     font.family: "monospace"
                     elide: Text.ElideRight
                   }
+                }
+
+                // What was said, read back out of calls.jsonl by the dialer:
+                // opening a row never runs a model or asks for a key.
+                Text {
+                  id: callTranscript
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: historyColumn.bottom
+                  anchors.leftMargin: 10
+                  anchors.rightMargin: 10
+                  anchors.topMargin: 4
+                  visible: root.openCall.length > 0
+                    && String(modelData.id || "") === root.openCall
+                  text: root.callText
+                  color: root.subtext
+                  font.pixelSize: 10
+                  font.family: "monospace"
+                  wrapMode: Text.Wrap
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleCall(modelData.id)
                 }
               }
             }
