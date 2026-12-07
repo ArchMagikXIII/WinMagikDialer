@@ -243,6 +243,10 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   porting the panel - `gui/panel.html` and `gui/shell.qml` both render it. The
   suite's `probe` scenario drives it through `ipc` and `doctor --capture`, and
   fails if the Windows build answers with the POSIX `parec` wording.
+- `doctor`'s audio section names the default microphone and speakers on
+  Windows and says the two device settings are ignored, rather than printing a
+  PulseAudio name as though it were in use; keep that notice when porting the
+  doctor, or a configured setting looks applied.
 - A taken `server.local_port` is explained once: `Endpoint.init` prints the
   busy-port sentence, and every command that starts a dialer (`daemon`,
   `register`, `call`, `sms`, `shell`, `ipc`) exits 1 on it without a generic

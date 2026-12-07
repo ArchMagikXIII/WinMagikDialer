@@ -675,14 +675,24 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
     }
 
     report.heading("audio");
-    report.ok("capture: {s}", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
-    report.ok("playback: {s}", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
-    if (isMonitorSource(cfg.audio.capture_device)) {
-        report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
-            "so a call recording cannot tell the two sides apart", .{});
+    if (comptime win_audio.enabled) {
+        // WASAPI opens the system default, so a PulseAudio name cannot be
+        // honoured: say what is used, and that the names do nothing.
+        report.ok("capture: the default microphone (WASAPI shared mode)", .{});
+        report.ok("playback: the default speakers (WASAPI shared mode)", .{});
+        if (cfg.audio.capture_device.len > 0 or cfg.audio.playback_device.len > 0) {
+            report.missing("audio.capture_device/playback_device are ignored on Windows - the default devices are used", .{});
+        }
+    } else {
+        report.ok("capture: {s}", .{if (cfg.audio.capture_device.len == 0) "system default" else cfg.audio.capture_device});
+        report.ok("playback: {s}", .{if (cfg.audio.playback_device.len == 0) "system default" else cfg.audio.playback_device});
+        if (isMonitorSource(cfg.audio.capture_device)) {
+            report.missing("capture is a monitor source: it records what is played, not the microphone, " ++
+                "so a call recording cannot tell the two sides apart", .{});
+        }
+        checkDeviceName(&report, allocator, true, cfg.audio.capture_device);
+        checkDeviceName(&report, allocator, false, cfg.audio.playback_device);
     }
-    checkDeviceName(&report, allocator, true, cfg.audio.capture_device);
-    checkDeviceName(&report, allocator, false, cfg.audio.playback_device);
     if (probe) try captureProbe(allocator, cfg, &report);
 
     report.heading("codecs");
@@ -977,7 +987,7 @@ fn audioTestWasapi(cfg: *Config, seconds: u32) !u8 {
     std.debug.print("\nvoipdialer audio-test\n--------------------\n", .{});
     std.debug.print("backend:    WASAPI shared mode, default devices\n", .{});
     if (cfg.audio.capture_device.len > 0 or cfg.audio.playback_device.len > 0) {
-        std.debug.print("  [!] audio.capture_device/playback_device are ignored on Windows\n", .{});
+        std.debug.print("  [!] audio.capture_device/playback_device are ignored on Windows - the default devices are used\n", .{});
     }
 
     var ok = true;

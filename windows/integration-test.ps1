@@ -833,6 +833,12 @@ try {
         New-DialerConfig -Path $cfg -Port 25568 -LocalPort 25578 -DataDir (Join-Path $dir 'data') -Register $false
         $server = Start-FakeServer -Port 25568 -LogPath (Join-Path $dir 'server.log')
 
+        # A PulseAudio device name has no effect on Windows, so the config
+        # carries one: `doctor` is where a user finds out why it does nothing.
+        $raw = Get-Content -LiteralPath $cfg -Raw
+        ($raw -replace '\[audio\]', "[audio]`ncapture_device = `"alsa_input.fake`"") |
+            Set-Content -LiteralPath $cfg -NoNewline
+
         # The panel's `test mic` button sends `probe`, and `doctor --capture`
         # runs the same measurement. Windows has no parec, so both have to come
         # back from WASAPI. Whether a microphone exists, and whether anyone is
@@ -858,6 +864,7 @@ try {
         Check (Test-Log $doctorLog 'capture probe: ') 'doctor --capture records a second from the microphone'
         Check (-not (Test-Log $doctorLog 'needs `parec`')) 'doctor --capture does not ask for parec on Windows'
         Check (-not (Test-Log $doctorLog 'cannot start parec')) 'doctor --capture does not start parec on Windows'
+        Check (Test-Log $doctorLog 'audio.capture_device/playback_device are ignored on Windows') 'doctor says the configured device is not used on Windows'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 300
