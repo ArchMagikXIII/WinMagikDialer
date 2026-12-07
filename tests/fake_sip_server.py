@@ -34,6 +34,9 @@ INVITE_AFTER_REGISTER = os.environ.get("INVITE_AFTER_REGISTER") == "1"
 # A second INVITE while the first call is up: call waiting.
 SECOND_INCOMING = os.environ.get("SECOND_INCOMING") == "1"
 VIDEO = os.environ.get("VIDEO") == "1"
+# Path to an Annex-B H.264 file to stream to the client's video port, so the
+# dialer's receive path is exercised by a real peer, not only its sender.
+VIDEO_SEND = os.environ.get("VIDEO_SEND", "")
 RETRANSMIT = os.environ.get("RETRANSMIT") == "1"
 incoming_started = {"value": False}
 waiting_started = {"value": False}
@@ -338,6 +341,78 @@ def video_receiver(stop):
     log("video packets:", video_count["packets"])
 
 
+def parse_video_target(body):
+    """(ip, port, payload type) the client offered for its video stream."""
+    text = body.decode("utf-8", "replace")
+    ip = re.search(r"c=IN IP4 ([\d.]+)", text)
+    port = re.search(r"m=video (\d+) RTP/AVP (\d+)", text)
+    if not ip or not port:
+        return None
+    return (ip.group(1), int(port.group(1)), int(port.group(2)))
+
+
+def rtp_packet(seq, timestamp, ssrc, payload_type, payload, marker):
+    header = struct.pack(
+        "!BBHII",
+        0x80,
+        (0x80 if marker else 0) | payload_type,
+        seq & 0xFFFF,
+        timestamp & 0xFFFFFFFF,
+        ssrc,
+    )
+    return header + payload
+
+
+def send_video(target, stop):
+    """Stream the H.264 file to the client's video port at 10 frames a second."""
+    try:
+        with open(VIDEO_SEND, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        log("video send skipped:", exc)
+        return
+    nals = [nal for nal in re.split(b"\x00\x00\x00\x01|\x00\x00\x01", data) if nal]
+    if not nals:
+        log("video send skipped: no NAL units in", VIDEO_SEND)
+        return
+
+    ip, port, payload_type = target
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ssrc = 0x51500001
+    seq = 0
+    timestamp = 0
+    sent = 0
+    # Give the client's receive loop a moment to start after its 200 OK.
+    time.sleep(0.3)
+    for nal in nals:
+        if stop.is_set():
+            break
+        packets = []
+        if len(nal) <= 1200:
+            packets.append((nal, True))
+        else:
+            # FU-A fragmentation, the same shape the dialer sends.
+            indicator = (nal[0] & 0xE0) | 28
+            kind = nal[0] & 0x1F
+            offset = 1
+            while offset < len(nal):
+                chunk = nal[offset : offset + 1198]
+                end = offset + len(chunk) >= len(nal)
+                fu = kind | (0x80 if offset == 1 else 0) | (0x40 if end else 0)
+                packets.append((bytes([indicator, fu]) + chunk, end))
+                offset += len(chunk)
+        for payload, marker in packets:
+            send(sock, rtp_packet(seq, timestamp, ssrc, payload_type, payload, marker), (ip, port))
+            seq = (seq + 1) & 0xFFFF
+            sent += 1
+            time.sleep(0.004)
+        if nal[0] & 0x1F in (1, 5):
+            timestamp = (timestamp + 900) & 0xFFFFFFFF  # 10 fps at 90 kHz
+        time.sleep(0.03)
+    sock.close()
+    log("video sent:", sent, "packets to", (ip, port))
+
+
 def place_incoming_call():
     time.sleep(0.8)
     with lock:
@@ -530,6 +605,11 @@ def handle_invite(req, addr):
         if VIDEO:
             threading.Thread(
                 target=video_receiver, args=(call_state["stop"],), daemon=True
+            ).start()
+        video_target = parse_video_target(req.body)
+        if video_target and VIDEO_SEND:
+            threading.Thread(
+                target=send_video, args=(video_target, call_state["stop"]), daemon=True
             ).start()
 
     # Send a text message mid-call to prove inbound MESSAGE handling.

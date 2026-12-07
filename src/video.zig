@@ -229,6 +229,14 @@ fn toolArg(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     return allocator.dupe(u8, name);
 }
 
+/// The video tool that cannot be run, or null when video can work: ffmpeg
+/// always, ffplay only when received video is displayed.
+pub fn missingTool(allocator: std.mem.Allocator, display: bool) ?[]const u8 {
+    if (!util.commandExists(allocator, "ffmpeg")) return "ffmpeg";
+    if (display and !util.commandExists(allocator, "ffplay")) return "ffplay";
+    return null;
+}
+
 /// Runs ffmpeg to produce an H.264 Annex-B stream from the configured source.
 pub const Encoder = struct {
     child: std.process.Child,
@@ -382,6 +390,9 @@ pub const Decoder = struct {
 
     pub fn stop(self: *Decoder) void {
         self.stdin.close();
+        // The child holds a copy of that pipe. Closing it again from
+        // `cleanupStreams` is an invalid handle on Windows, which panics.
+        self.child.stdin = null;
         _ = self.child.kill() catch {};
         _ = self.child.wait() catch {};
     }

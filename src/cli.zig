@@ -15,6 +15,7 @@ const contacts_mod = @import("contacts.zig");
 const http = @import("http.zig");
 const util = @import("util.zig");
 const sip = @import("sip.zig");
+const video_mod = @import("video.zig");
 const win_audio = @import("win_audio.zig");
 
 const Endpoint = endpoint.Endpoint;
@@ -323,24 +324,6 @@ fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const
 
 // --- doctor -----------------------------------------------------------------
 
-fn commandExists(allocator: std.mem.Allocator, name: []const u8) bool {
-    // A copy beside the dialer counts: that is where a bundled ffmpeg lives.
-    if (util.toolBesideExe(allocator, name)) |path| {
-        defer allocator.free(path);
-        return true;
-    }
-    const path_env = util.envVar(allocator, "PATH") orelse return false;
-    // ':' on POSIX, ';' on Windows.
-    var it = std.mem.splitScalar(u8, path_env, std.fs.path.delimiter);
-    while (it.next()) |dir| {
-        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir, name }) catch continue;
-        defer allocator.free(candidate);
-        std.fs.cwd().access(candidate, .{}) catch continue;
-        return true;
-    }
-    return false;
-}
-
 /// One doctor check: the section it belongs to, its verdict and the text
 /// either renderer shows.
 const DoctorStatus = enum {
@@ -515,7 +498,7 @@ fn cmdDoctor(allocator: std.mem.Allocator, cfg: *Config, store: *Store, args: []
         report.ok("audio: WASAPI shared mode (built in, default devices)", .{});
     }
     for (tools) |tool| {
-        const present = commandExists(allocator, tool);
+        const present = util.commandExists(allocator, tool);
         const required = std.mem.eql(u8, tool, "parec") or std.mem.eql(u8, tool, "pacat");
         // Windows gets its audio from WASAPI, so the PulseAudio tools are not
         // part of the picture there.
@@ -1724,7 +1707,7 @@ fn cmdGui(allocator: std.mem.Allocator, cfg: *Config) !u8 {
     // `spawn` does not report a missing executable on every platform - the
     // exec failure arrives from `wait` - so look for `qs` first: without it
     // there is nothing to start and the browser panel is the fallback.
-    if (!commandExists(allocator, "qs")) {
+    if (!util.commandExists(allocator, "qs")) {
         util.info("quickshell (qs) is not installed - opening the browser panel instead", .{});
         return panel.run(allocator, cfg);
     }
@@ -1796,6 +1779,20 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
     const out = std.io.getStdOut().writer();
     try ipcEvent2(out, "ready", "account", cfg.localNumber(), "domain", cfg.sipDomain());
+
+    // The panel has no terminal, so a video setup this machine cannot run is
+    // said on the page instead of only in the log the host hides.
+    if (cfg.video.enabled) {
+        if (video_mod.missingTool(allocator, cfg.video.display)) |tool| {
+            const text = try std.fmt.allocPrint(
+                allocator,
+                "video is enabled but {s} was not found - install it, or copy it beside the dialer; calls still connect without video",
+                .{tool},
+            );
+            defer allocator.free(text);
+            try ipcEventField(out, "video_unavailable", "message", text);
+        }
+    }
 
     // Only state changes are written, so the GUI repaints instead of polling.
     var last_state: []u8 = try allocator.dupe(u8, "");

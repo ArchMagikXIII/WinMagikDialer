@@ -2,16 +2,17 @@
 # tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
-# recording, inbox and history, SRTP, an incoming call, video, CANCEL,
-# outbound-proxy routing, IPC save-settings, transfer, call waiting, the daemon,
-# a busy `local_port` for every command that binds it, and `doctor --json`. Each
-# scenario gets its own temp directory and port.
+# recording, inbox and history, SRTP, an incoming call, video in both
+# directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
+# waiting, the daemon, a busy `local_port` for every command that binds it, and
+# `doctor --json`. Each scenario gets its own temp directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
 # which daemon-stop.py sends because the event has to go to a process group.
 #
-# The video check needs ffmpeg, on PATH or beside voipdialer.exe (a bundled copy
-# wins), and is skipped without one.
+# The video checks need ffmpeg, on PATH or beside voipdialer.exe (a bundled copy
+# wins), and are skipped without one; the receive side decodes with ffplay on
+# SDL's dummy video driver, so no window opens.
 #
 # Usage: .\windows\integration-test.ps1 [-SkipBuild] [-Only core]
 
@@ -91,6 +92,7 @@ function New-DialerConfig {
         [bool]$AutoAnswer = $false,
         [int]$RingTimeout = 8,
         [bool]$Video = $false,
+        [bool]$VideoDisplay = $false,
         [string]$ServerHost = '127.0.0.1',
         [string]$Proxy = '',
         [bool]$Register = $true
@@ -137,12 +139,13 @@ function New-DialerConfig {
         "auto_answer = $autoText"
     )
     if ($Video) {
+        $display = if ($VideoDisplay) { 'true' } else { 'false' }
         $lines += @(
             ''
             '[video]'
             'enabled = true'
             'source = "testsrc"'
-            'display = false'
+            "display = $display"
             'width = 320'
             'height = 240'
             'fps = 10'
@@ -453,6 +456,57 @@ try {
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
+    }
+
+    # --- video receive ------------------------------------------------------
+    if (Test-Scenario 'recv-video') {
+        $dir = New-ScenarioDir 'recv-video'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25566 -LocalPort 25576 -DataDir (Join-Path $dir 'data') `
+            -Video $true -VideoDisplay $true
+
+        # Here the fake server is the sender: it streams a real H.264 file at
+        # the video port the dialer offered, so the receive path - depacketize,
+        # decode with ffplay - runs against a peer, not a mock.
+        $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+        if (-not $ffmpeg) {
+            Skip 'the server streamed H.264 to the dialer (ffmpeg is not installed)'
+            Skip 'the dialer received the H.264 stream (ffmpeg is not installed)'
+        } else {
+            $stream = Join-Path $dir 'testsrc.h264'
+            & $ffmpeg.Source -hide_banner -loglevel error -nostdin -f lavfi `
+                -i 'testsrc=size=160x120:rate=10' -frames:v 10 -c:v libx264 `
+                -preset ultrafast -tune zerolatency -profile:v baseline -pix_fmt yuv420p `
+                -f h264 $stream
+            $encoded = (Test-Path -LiteralPath $stream) -and ((Get-Item -LiteralPath $stream).Length -gt 0)
+            if (-not $encoded) {
+                Skip 'the server streamed H.264 to the dialer (ffmpeg has no libx264)'
+                Skip 'the dialer received the H.264 stream (ffmpeg has no libx264)'
+            } else {
+                $server = Start-FakeServer -Port 25566 -LogPath (Join-Path $dir 'server.log') `
+                    -Environment @{ VIDEO = '1'; VIDEO_SEND = $stream }
+
+                # Displaying remote video starts ffplay; the dummy SDL driver
+                # decodes it without opening a window on the runner.
+                $savedDriver = $env:SDL_VIDEODRIVER
+                $env:SDL_VIDEODRIVER = 'dummy'
+                try {
+                    $callLog = Join-Path $dir 'call.log'
+                    $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'video', '1002') -Script @(
+                        @{ DelayMs = 4000; Line = 'h' }
+                    )
+                } finally {
+                    $env:SDL_VIDEODRIVER = $savedDriver
+                }
+                Check ($run.ExitCode -eq 0) 'video receive call exits cleanly'
+                Start-Sleep -Milliseconds 1000
+                Check (Test-LogRegex (Join-Path $dir 'server.log') 'video sent: [1-9][0-9]* packets') 'the server streamed H.264 to the dialer'
+                Check (Test-LogRegex $callLog 'video received \([1-9][0-9]* NAL units\)') 'the dialer received the H.264 stream'
+
+                Stop-FakeServer $server
+                Start-Sleep -Milliseconds 500
+            }
+        }
     }
 
     # --- invite retransmission + CANCEL -------------------------------------

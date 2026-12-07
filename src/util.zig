@@ -166,6 +166,33 @@ pub fn toolBesideExe(allocator: std.mem.Allocator, name: []const u8) ?[]const u8
     return path;
 }
 
+/// Whether `name` can be run: a copy beside the dialer first, then `PATH`.
+/// `doctor` reports the tools with it, and the dialer uses it to explain a
+/// video setup it cannot run before a call fails to start one.
+pub fn commandExists(allocator: std.mem.Allocator, name: []const u8) bool {
+    if (toolBesideExe(allocator, name)) |path| {
+        defer allocator.free(path);
+        return true;
+    }
+    const path_env = envVar(allocator, "PATH") orelse return false;
+    // The executable is named with the extension on Windows, so a bare name
+    // never matches there.
+    const file = if (builtin.os.tag == .windows)
+        std.fmt.allocPrint(allocator, "{s}.exe", .{name}) catch return false
+    else
+        allocator.dupe(u8, name) catch return false;
+    defer allocator.free(file);
+    // ':' on POSIX, ';' on Windows.
+    var it = std.mem.splitScalar(u8, path_env, std.fs.path.delimiter);
+    while (it.next()) |dir| {
+        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir, file }) catch continue;
+        defer allocator.free(candidate);
+        std.fs.cwd().access(candidate, .{}) catch continue;
+        return true;
+    }
+    return false;
+}
+
 pub fn randomHex(allocator: std.mem.Allocator, byte_count: usize) ![]u8 {
     const bytes = try allocator.alloc(u8, byte_count);
     defer allocator.free(bytes);

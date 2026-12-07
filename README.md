@@ -588,7 +588,8 @@ as a console program:
   build refuses while the app is open so `dist\` is never half-updated. When
   ffmpeg is on `PATH` or `%FFMPEG_DIR%` names its folder, `ffmpeg.exe` and
   `ffplay.exe` are copied into the folder, so video works without installing
-  them; `-NoFfmpeg` leaves them out for a smaller artifact. Plain
+  them; `-NoFfmpeg` leaves them out for a smaller artifact, and the panel says
+  on its notice line when video is enabled but ffmpeg cannot be found. Plain
   `voipdialer gui` still falls back to a browser tab when the app host is not
   used.
 

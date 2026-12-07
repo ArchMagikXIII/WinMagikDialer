@@ -18,6 +18,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   SDL's dummy video driver, so no window opens) and expects a clean exit. It
   skips where ffmpeg and ffplay are not installed; the Windows CI job now runs
   `zig build test`, so it exercises that check with the ffmpeg it installs.
+- The video receive path is checked against a peer, not only by its own test:
+  `tests/fake_sip_server.py` streams a real H.264 file (`VIDEO_SEND=<file>`)
+  at the video port the dialer offers, and the Windows suite runs a video call
+  that must log `video received (N NAL units)` after stripping the RTP and
+  decoding through ffplay on SDL's dummy driver. Every call that receives
+  video logs that count, so a one-way stream is visible.
+- Video that cannot run says why: the panel shows `video is enabled but ffmpeg
+  was not found - install it, or copy it beside the dialer; calls still
+  connect without video` on its notice line at startup, and an encoder that
+  cannot start names ffmpeg instead of `video send disabled: FileNotFound`.
 - `voipdialer daemon` stops gracefully on Windows: Ctrl+C, Ctrl+Break or a
   closing console take the `SIGTERM` path, so the call is hung up, the
   registration dropped, `daemon: stopped` logged and the exit code is 0.
@@ -30,6 +40,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Hanging up a call that received video panicked on Windows: the decoder
+  closed ffplay's stdin and the child's cleanup closed the same pipe again.
+  A video call now ends cleanly.
+- A video call could lose its RTCP reports, and log `RTCP disabled, cannot
+  bind port`, when the ephemeral RTP port chosen for video landed on the audio
+  port + 1. RTCP is bound before the video socket now.
 - `voipdialer daemon` on a pinned `server.local_port` that another instance
   holds failed with `cannot bind SIP port …: AddressInUse` followed by
   `fatal: AddressInUse`. The bind now prints the sentence the frontends print

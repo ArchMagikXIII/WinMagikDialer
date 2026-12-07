@@ -110,11 +110,12 @@ WebView2 runtime (ships with Edge). The build script also looks for Zig in
 `%LOCALAPPDATA%\Programs\zig-x86_64-windows-0.14.1\zig.exe`.
 
 `zig build test` builds the unit tests in `ReleaseSafe`: safety checks stay on,
-but std does not print its Debug-only `error.Unexpected` stack dumps. Pass
-`-Dtest-debug` when that trace is the thing you are chasing. On Windows the
+but std does not print its Debug-only `error.Unexpected` stack dumps. Pass `-Dtest-debug` when that trace is the thing you are chasing. On Windows the
 suite also decodes a generated H.264 stream through ffplay, with SDL's dummy
 video driver so no window opens; it skips when ffmpeg and ffplay are not on
-`PATH`.
+`PATH`. The Windows integration suite covers the same path end to end: the fake
+server streams H.264 at the port the dialer offers (`VIDEO_SEND`) and the
+dialer must log `video received (N NAL units)`.
 
 ```powershell
 zig build test                     # core unit tests (ReleaseSafe)
@@ -151,7 +152,9 @@ keeping the upstream file means no merge churn.
 
 On Windows it needs `python` (there is no `python3` alias) and a config that
 registers `1001` with password `secret`. Python is only needed for this
-optional check.
+optional check. `VIDEO=1` makes the server answer with an `m=video` line and
+count the H.264 it receives; `VIDEO_SEND=<file.h264>` also streams that file
+to the video port the dialer offers, which exercises the receive path.
 
 ```powershell
 python tests\fake_sip_server.py 25060
@@ -210,8 +213,13 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   when it finds them, so video works on a machine that never installed ffmpeg.
   `-NoFfmpeg` skips that copy (and removes an older one) to keep the artifact
   small. Without a copy or a system install, a `[video] enabled` call still
-  runs, logs `video send disabled: FileNotFound`, and the suite skips its
-  H.264 check.
+  runs, logs `video send disabled: ffmpeg was not found ...`, and the suite
+  skips its H.264 checks. The panel repeats that sentence on its notice line
+  at startup (`video_unavailable`), because the app hides the backend log.
+- A call that receives video logs `video received (N NAL units)` when it ends,
+  so the receive path can be read from a log; the Windows suite checks it.
+  RTCP is bound before the video RTP socket in `Session.create`, because an
+  ephemeral video port can land on the audio port + 1 and disable the reports.
 - A taken `server.local_port` is explained once: `Endpoint.init` prints the
   busy-port sentence, and every command that starts a dialer (`daemon`,
   `register`, `call`, `sms`, `shell`, `ipc`) exits 1 on it without a generic

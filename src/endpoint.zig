@@ -241,6 +241,7 @@ pub const Session = struct {
     has_local: bool = false,
     rtp_in_count: u64 = 0,
     rtp_out_count: u64 = 0,
+    video_in_count: u64 = 0,
 
     pub fn create(
         allocator: std.mem.Allocator,
@@ -257,6 +258,21 @@ pub const Session = struct {
         try bindRtpSocket(&audio_sock, &audio_port);
         errdefer posix.close(audio_sock);
 
+        // RTCP goes on the audio port + 1, so it is bound before the video
+        // socket: an ephemeral video port can land on that number, and then
+        // reports would be disabled for the whole call.
+        var rtcp_sock: ?posix.socket_t = null;
+        var rtcp_port: ?u16 = null;
+        if (audio_port < std.math.maxInt(u16)) {
+            if (bindRtcpSocket(audio_port + rtcp.port_offset)) |sock| {
+                rtcp_sock = sock;
+                rtcp_port = audio_port + rtcp.port_offset;
+            } else |e| {
+                util.warn("RTCP disabled, cannot bind port {d}: {s}", .{ audio_port + rtcp.port_offset, @errorName(e) });
+            }
+        }
+        errdefer if (rtcp_sock) |s| posix.close(s);
+
         var video_sock: ?posix.socket_t = null;
         var video_port: ?u16 = null;
         if (with_video) {
@@ -269,18 +285,6 @@ pub const Session = struct {
                 util.warn("video disabled, could not bind RTP socket: {s}", .{@errorName(e)});
             }
         }
-
-        var rtcp_sock: ?posix.socket_t = null;
-        var rtcp_port: ?u16 = null;
-        if (audio_port < std.math.maxInt(u16)) {
-            if (bindRtcpSocket(audio_port + rtcp.port_offset)) |sock| {
-                rtcp_sock = sock;
-                rtcp_port = audio_port + rtcp.port_offset;
-            } else |e| {
-                util.warn("RTCP disabled, cannot bind port {d}: {s}", .{ audio_port + rtcp.port_offset, @errorName(e) });
-            }
-        }
-        errdefer if (rtcp_sock) |s| posix.close(s);
 
         const ssrc = util.randomU32();
         self.* = .{
@@ -506,7 +510,11 @@ pub const Session = struct {
             .height = self.ep.cfg.video.height,
             .fps = self.ep.cfg.video.fps,
         }) catch |e| blk: {
-            util.warn("video send disabled: {s}", .{@errorName(e)});
+            if (e == error.FileNotFound) {
+                util.warn("video send disabled: ffmpeg was not found - install it, or copy it beside the dialer; the call goes on without video", .{});
+            } else {
+                util.warn("video send disabled: {s}", .{@errorName(e)});
+            }
             break :blk null;
         };
         if (self.encoder) |*enc| {
@@ -755,6 +763,7 @@ pub const Session = struct {
             }
             if (depack.push(packet.payload) catch null) |nal| {
                 decoder.write(nal);
+                self.video_in_count += 1;
             }
         }
     }
@@ -948,6 +957,10 @@ pub const Session = struct {
         self.recv_thread = null;
         self.video_rx_thread = null;
         self.video_tx_thread = null;
+
+        if (self.video_in_count > 0) {
+            util.info("video received ({d} NAL units)", .{self.video_in_count});
+        }
 
         // The WASAPI streams are closed only after the threads above have left
         // them, so no thread can be inside a COM call when the refs go.
