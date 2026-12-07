@@ -484,6 +484,17 @@ try {
         Check ($code -eq 1) 'an unknown call exits 1'
         Check (Test-Log $badLog 'no such call') 'an unknown call is named'
 
+        # `calls <words>` keeps the calls whose peer, status, summary or stored
+        # transcript holds every word, so a word that was said finds its call.
+        $searchLog = Join-Path $dir 'calls-search.log'
+        $code = Invoke-Cli -LogPath $searchLog -Arguments @('--config', $cfg, 'calls', 'recorded')
+        Check ($code -eq 0) 'calls <words> exits 0'
+        Check (Test-Log $searchLog "1 of 1 calls match 'recorded'") 'a word from the transcript finds the call'
+        $missLog = Join-Path $dir 'calls-miss.log'
+        $code = Invoke-Cli -LogPath $missLog -Arguments @('--config', $cfg, 'calls', 'nosuchword')
+        Check ($code -eq 0) 'a search with no match still exits 0'
+        Check (Test-Log $missLog "No calls match 'nosuchword'") 'and says that nothing matched'
+
         # `ipc` registers before it reads stdin, so a piped script is already at
         # EOF when the loop starts. It used to stop there and run only what it
         # had dequeued; every queued command has to run first.
@@ -492,13 +503,17 @@ try {
         $run = Invoke-Interactive -LogPath $burstLog -Arguments @('--config', $cfg, 'ipc') -CloseStdin -Script @(
             @{ DelayMs = 0; Line = 'transcript last' },
             @{ DelayMs = 0; Line = 'transcript last' },
-            @{ DelayMs = 0; Line = 'history 1' },
+            @{ DelayMs = 0; Line = 'history 20 nosuchword' },
+            @{ DelayMs = 0; Line = 'history 20 recorded' },
             @{ DelayMs = 0; Line = 'quit' }
         )
         Check ($run.ExitCode -eq 0) 'a piped ipc burst exits cleanly'
         $burstAnswers = Get-LogCount $burstLog '"type":"transcript"'
         Check ($burstAnswers -eq 2) "both piped transcript commands answer ($burstAnswers of 2)"
-        Check (Test-Log $burstLog '"type":"history"') 'the command after them runs too'
+        $historyAnswers = Get-LogCount $burstLog '"type":"history"'
+        Check ($historyAnswers -eq 2) "both filtered history commands answer ($historyAnswers of 2)"
+        Check (Test-Log $burstLog '"type":"history","items":[]}') 'a word nobody said matches nothing'
+        Check (Test-Log $burstLog '"type":"history","items":[{"id"') 'a word from the transcript finds the call'
 
         Write-Host '-- encrypted call with SRTCP'
         $srtpCfg = Join-Path $dir 'dialer-srtp.toml'
@@ -990,6 +1005,7 @@ try {
             Check ($page -match 'send\("probe"\)') 'the button sends the probe command'
             Check ($page -match 'id="calltext"') 'the server page has the transcript pane'
             Check ($page -match 'button\[data-read\]') 'a call row offers its stored transcript'
+            Check ($page -match 'id="callfind"') 'the calls tab has the find box'
 
             try {
                 Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
