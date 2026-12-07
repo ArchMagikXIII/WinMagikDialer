@@ -4,8 +4,9 @@
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
 # recording, inbox and history, SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
-# waiting, the daemon, a busy `local_port` for every command that binds it, and
-# `doctor --json`. Each scenario gets its own temp directory and port.
+# waiting, the daemon, a busy `local_port` for every command that binds it, the
+# panel's video notice, and `doctor --json`. Each scenario gets its own temp
+# directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
 # which daemon-stop.py sends because the event has to go to a process group.
@@ -507,6 +508,71 @@ try {
                 Start-Sleep -Milliseconds 500
             }
         }
+    }
+
+    # --- the panel says video is unavailable --------------------------------
+    if (Test-Scenario 'panel-notice') {
+        $dir = New-ScenarioDir 'panel-notice'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25567 -LocalPort 25577 -DataDir (Join-Path $dir 'data') `
+            -Video $true -Register $false
+
+        # The app hides the backend log, so the notice the page renders is the
+        # only place a user learns that video cannot run. Start the panel with
+        # no ffmpeg reachable and read what it serves and sends the page.
+        $savedPath = $env:PATH
+        $savedNoBrowser = $env:VOIPDIALER_NO_BROWSER
+        $outLog = Join-Path $dir 'panel.out'
+        $errLog = Join-Path $dir 'panel.err'
+        $panel = $null
+        try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            $env:VOIPDIALER_NO_BROWSER = '1'
+            $panel = Start-Process -FilePath $bin -ArgumentList @('--config', $cfg, 'panel') `
+                -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        } finally {
+            $env:PATH = $savedPath
+            $env:VOIPDIALER_NO_BROWSER = $savedNoBrowser
+        }
+
+        $url = ''
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $text = ''
+            if (Test-Path -LiteralPath $errLog) { $text += Get-Content -LiteralPath $errLog -Raw }
+            if (Test-Path -LiteralPath $outLog) { $text += Get-Content -LiteralPath $outLog -Raw }
+        } while ($text -notmatch 'panel: (http://127\.0\.0\.1:\d+/[0-9a-f]{32}/)' -and
+                 (Get-Date) -lt $deadline)
+        if ($text -match 'panel: (http://127\.0\.0\.1:\d+/[0-9a-f]{32}/)') { $url = $Matches[1] }
+        Check ($url -ne '') 'the panel prints its tokenised URL'
+
+        $page = ''
+        $poll = ''
+        if ($url) {
+            try { $page = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 5).Content } catch {}
+            $deadline = (Get-Date).AddSeconds(5)
+            do {
+                try {
+                    $poll = (Invoke-WebRequest -UseBasicParsing -Uri ($url + 'api/poll?since=0') -TimeoutSec 5).Content
+                } catch { $poll = '' }
+                if ($poll -match 'video_unavailable') { break }
+                Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+
+            Check ($page -match 'case "video_unavailable"') 'the served page renders the video notice'
+            Check ($poll -match '"event":"video_unavailable"') 'the dialer hands the video notice to the page'
+            try {
+                Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($url + 'api/command') `
+                    -Body 'quit' -TimeoutSec 5 | Out-Null
+            } catch {}
+        }
+
+        if ($panel) {
+            Check ($panel.WaitForExit(10000) -or $panel.HasExited) 'the panel exits after quit'
+            if (-not $panel.HasExited) { try { $panel.Kill() } catch {} }
+        }
+        Start-Sleep -Milliseconds 500
     }
 
     # --- invite retransmission + CANCEL -------------------------------------

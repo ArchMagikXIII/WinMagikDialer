@@ -28,6 +28,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was not found - install it, or copy it beside the dialer; calls still
   connect without video` on its notice line at startup, and an encoder that
   cannot start names ffmpeg instead of `video send disabled: FileNotFound`.
+  The Windows suite starts the panel with no ffmpeg reachable and reads the
+  notice from both the page it serves and its poll output.
 - `voipdialer daemon` stops gracefully on Windows: Ctrl+C, Ctrl+Break or a
   closing console take the `SIGTERM` path, so the call is hung up, the
   registration dropped, `daemon: stopped` logged and the exit code is 0.

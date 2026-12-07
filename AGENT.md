@@ -215,7 +215,9 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   small. Without a copy or a system install, a `[video] enabled` call still
   runs, logs `video send disabled: ffmpeg was not found ...`, and the suite
   skips its H.264 checks. The panel repeats that sentence on its notice line
-  at startup (`video_unavailable`), because the app hides the backend log.
+  at startup (`video_unavailable`), because the app hides the backend log;
+  the suite's `panel-notice` scenario starts the panel with no ffmpeg reachable
+  and reads the event from the poll body and the handler from the served page.
 - A call that receives video logs `video received (N NAL units)` when it ends,
   so the receive path can be read from a log; the Windows suite checks it.
   RTCP is bound before the video RTP socket in `Session.create`, because an
