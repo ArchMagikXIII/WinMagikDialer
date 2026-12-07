@@ -3,8 +3,9 @@
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
 # recording, inbox and history, SRTP, an incoming call, video, CANCEL,
-# outbound-proxy routing, IPC save-settings, transfer, call waiting, the daemon
-# and `doctor --json`. Each scenario gets its own temp directory and port.
+# outbound-proxy routing, IPC save-settings, transfer, call waiting, the daemon,
+# a busy `local_port` for every command that binds it, and `doctor --json`. Each
+# scenario gets its own temp directory and port.
 #
 # Windows has no SIGTERM for a native process: the daemon stops on Ctrl+Break,
 # which daemon-stop.py sends because the event has to go to a process group.
@@ -613,14 +614,26 @@ try {
         $cfg = Join-Path $dir 'dialer.toml'
         New-DialerConfig -Path $cfg -Port 25565 -LocalPort 25575 -DataDir (Join-Path $dir 'data')
 
-        # Hold the pinned port the way a second dialer would, then register.
+        # Hold the pinned port the way a second dialer would, then run every
+        # command that binds it: each names the port and exits 1, without a
+        # trailing `fatal: AddressInUse` that only repeats the sentence.
         $holder = New-Object System.Net.Sockets.UdpClient 25575
         try {
-            $log = Join-Path $dir 'register.log'
-            $code = Invoke-Cli -LogPath $log -Arguments @('--config', $cfg, 'register')
-            Check ($code -eq 1) 'register exits 1 on a busy local_port'
-            Check (Test-Log $log 'SIP port 25575 is already in use') 'register names the busy port'
-            Check (-not (Test-Log $log 'fatal: AddressInUse')) 'register does not end on fatal: AddressInUse'
+            $commands = @(
+                @('register'),
+                @('call', '1002'),
+                @('sms', '1002', 'hello'),
+                @('shell'),
+                @('ipc')
+            )
+            foreach ($command in $commands) {
+                $name = $command[0]
+                $log = Join-Path $dir ($name + '.log')
+                $code = Invoke-Cli -LogPath $log -Arguments (@('--config', $cfg) + $command)
+                Check ($code -eq 1) "$name exits 1 on a busy local_port"
+                Check (Test-Log $log 'SIP port 25575 is already in use') "$name names the busy port"
+                Check (-not (Test-Log $log 'fatal: AddressInUse')) "$name does not end on fatal: AddressInUse"
+            }
         } finally {
             $holder.Close()
         }

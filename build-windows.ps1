@@ -8,15 +8,19 @@
 #   .\build-windows.ps1            build only
 #   .\build-windows.ps1 -Run       build and launch
 #   .\build-windows.ps1 -SmokeTest build, launch, verify and close the app
+#   .\build-windows.ps1 -NoFfmpeg  build without the bundled ffmpeg tools
 #
 # When ffmpeg is on PATH, or %FFMPEG_DIR% names the folder holding it, ffmpeg.exe
 # and ffplay.exe are copied beside the backend. Video then works on a machine
 # that never installed ffmpeg: the dialer runs a copy next to itself first.
+# -NoFfmpeg skips that copy (and removes one an earlier build left) to keep the
+# artifact small; video then needs ffmpeg and ffplay on PATH.
 
 [CmdletBinding()]
 param(
     [switch]$Run,
-    [switch]$SmokeTest
+    [switch]$SmokeTest,
+    [switch]$NoFfmpeg
 )
 
 $ErrorActionPreference = 'Stop'
@@ -130,24 +134,32 @@ Write-Host 'Assembling the app folder...'
 Copy-Item (Join-Path $root 'zig-out\bin\voipdialer.exe') (Join-Path $dist 'voipdialer-backend.exe') -Force
 
 $ffmpegSource = $env:FFMPEG_DIR
-if (-not $ffmpegSource) {
-    $ffmpeg = Get-Command 'ffmpeg.exe' -ErrorAction SilentlyContinue
-    if ($ffmpeg) { $ffmpegSource = Split-Path -Parent $ffmpeg.Source }
-}
-$bundled = 0
-if ($ffmpegSource) {
+if ($NoFfmpeg) {
+    # A build asked not to bundle must not keep the copies the last one made.
     foreach ($tool in @('ffmpeg.exe', 'ffplay.exe')) {
-        $candidate = Join-Path $ffmpegSource $tool
-        if (Test-Path -LiteralPath $candidate) {
-            Copy-Item -LiteralPath $candidate -Destination (Join-Path $dist $tool) -Force
-            $bundled++
+        Remove-Item -LiteralPath (Join-Path $dist $tool) -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'ffmpeg not bundled (-NoFfmpeg); video needs it on PATH.'
+} else {
+    if (-not $ffmpegSource) {
+        $ffmpeg = Get-Command 'ffmpeg.exe' -ErrorAction SilentlyContinue
+        if ($ffmpeg) { $ffmpegSource = Split-Path -Parent $ffmpeg.Source }
+    }
+    $bundled = 0
+    if ($ffmpegSource) {
+        foreach ($tool in @('ffmpeg.exe', 'ffplay.exe')) {
+            $candidate = Join-Path $ffmpegSource $tool
+            if (Test-Path -LiteralPath $candidate) {
+                Copy-Item -LiteralPath $candidate -Destination (Join-Path $dist $tool) -Force
+                $bundled++
+            }
         }
     }
-}
-if ($bundled -gt 0) {
-    Write-Host ('Bundled ' + $bundled + ' ffmpeg tool(s) from ' + $ffmpegSource)
-} else {
-    Write-Host 'ffmpeg not found on PATH or in %FFMPEG_DIR%; video needs it at runtime.'
+    if ($bundled -gt 0) {
+        Write-Host ('Bundled ' + $bundled + ' ffmpeg tool(s) from ' + $ffmpegSource)
+    } else {
+        Write-Host 'ffmpeg not found on PATH or in %FFMPEG_DIR%; video needs it at runtime.'
+    }
 }
 Copy-Item $coreDll $dist -Force
 Copy-Item $winFormsDll $dist -Force

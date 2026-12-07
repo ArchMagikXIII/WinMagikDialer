@@ -111,7 +111,10 @@ WebView2 runtime (ships with Edge). The build script also looks for Zig in
 
 `zig build test` builds the unit tests in `ReleaseSafe`: safety checks stay on,
 but std does not print its Debug-only `error.Unexpected` stack dumps. Pass
-`-Dtest-debug` when that trace is the thing you are chasing.
+`-Dtest-debug` when that trace is the thing you are chasing. On Windows the
+suite also decodes a generated H.264 stream through ffplay, with SDL's dummy
+video driver so no window opens; it skips when ffmpeg and ffplay are not on
+`PATH`.
 
 ```powershell
 zig build test                     # core unit tests (ReleaseSafe)
@@ -205,8 +208,15 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   (`util.toolBesideExe`, which `doctor` asks too): `build-windows.ps1` copies
   `ffmpeg.exe`/`ffplay.exe` from `PATH` or `%FFMPEG_DIR%` into `dist\VoIPDialer\`
   when it finds them, so video works on a machine that never installed ffmpeg.
-  Without either, a `[video] enabled` call still runs, logs `video send
-  disabled: FileNotFound`, and the suite skips its H.264 check.
+  `-NoFfmpeg` skips that copy (and removes an older one) to keep the artifact
+  small. Without a copy or a system install, a `[video] enabled` call still
+  runs, logs `video send disabled: FileNotFound`, and the suite skips its
+  H.264 check.
+- A taken `server.local_port` is explained once: `Endpoint.init` prints the
+  busy-port sentence, and every command that starts a dialer (`daemon`,
+  `register`, `call`, `sms`, `shell`, `ipc`) exits 1 on it without a generic
+  `fatal: AddressInUse` line after it. `panel` and `gui` refuse before
+  spawning anything.
 - Windows cannot deliver `SIGTERM` to a native process. `daemon` installs a
   console control handler instead, so Ctrl+C, Ctrl+Break or a closing console
   take the SIGTERM path: hang up, unregister, `daemon: stopped`, exit 0. The

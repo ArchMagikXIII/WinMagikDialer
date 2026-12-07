@@ -4,6 +4,7 @@
 //! video works wherever ffmpeg does. Video is experimental and off by default.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const util = @import("util.zig");
 
 pub const clock_rate: u32 = 90000;
@@ -441,6 +442,87 @@ test "large nal is fragmented with fu-a" {
     try packetize(&nal, .{ .ctx = &sink, .send = TestSink.send }, 0, true);
     try std.testing.expect(sink.packets >= 3);
     try std.testing.expect(sink.last_marker);
+}
+
+/// Point SDL at its dummy video driver: ffplay still decodes, but it renders
+/// nowhere, so the test does not open a window.
+fn headlessFfplay() void {
+    if (builtin.os.tag != .windows) return;
+    _ = std.os.windows.kernel32.SetEnvironmentVariableW(
+        std.unicode.utf8ToUtf16LeStringLiteral("SDL_VIDEODRIVER"),
+        std.unicode.utf8ToUtf16LeStringLiteral("dummy"),
+    );
+}
+
+/// Kill the child if it has not finished after 20 s, so a decoder that never
+/// returns fails the test instead of hanging the suite.
+const KillAfter = struct {
+    child: *std.process.Child,
+    done: *std.atomic.Value(bool),
+
+    fn run(self: *KillAfter) void {
+        var waited_ms: u32 = 0;
+        while (waited_ms < 20_000) : (waited_ms += 100) {
+            if (self.done.load(.acquire)) return;
+            std.Thread.sleep(100 * std.time.ns_per_ms);
+        }
+        _ = self.child.kill() catch {};
+    }
+};
+
+// The receive path ends in an ffplay window fed over stdin, which the suite
+// otherwise never starts. This hands ffplay a real H.264 stream and expects it
+// to decode it and exit cleanly; the Windows app bundles both tools, and CI
+// installs them, so without either there is nothing to decode with.
+test "ffplay decodes what the video receive path writes" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    headlessFfplay();
+
+    const allocator = std.testing.allocator;
+
+    // Eight frames of the same synthetic source the encoder uses, baseline
+    // profile and Annex-B, which is what ffplay is handed during a call.
+    var encode = std.process.Child.init(&.{
+        "ffmpeg",                      "-hide_banner", "-loglevel", "error",
+        "-nostdin",                    "-f",           "lavfi",     "-i",
+        "testsrc=size=160x120:rate=5", "-frames:v",    "8",         "-c:v",
+        "libx264",                     "-preset",      "ultrafast", "-tune",
+        "zerolatency",                 "-pix_fmt",     "yuv420p",   "-f",
+        "h264",                        "pipe:1",
+    }, allocator);
+    encode.stdin_behavior = .Ignore;
+    encode.stdout_behavior = .Pipe;
+    encode.stderr_behavior = .Ignore;
+    encode.spawn() catch return error.SkipZigTest; // no ffmpeg here
+    const stream = encode.stdout.?.readToEndAlloc(allocator, 4 * 1024 * 1024) catch
+        return error.SkipZigTest;
+    defer allocator.free(stream);
+    _ = encode.wait() catch return error.SkipZigTest;
+    if (stream.len == 0) return error.SkipZigTest; // no libx264 here
+
+    var decoder = Decoder.spawn(allocator, "test") catch return error.SkipZigTest; // no ffplay here
+
+    var done = std.atomic.Value(bool).init(false);
+    var timeout = KillAfter{ .child = &decoder.child, .done = &done };
+    const watchdog = try std.Thread.spawn(.{}, KillAfter.run, .{&timeout});
+
+    decoder.write(stream);
+    decoder.stdin.close();
+    // `wait` closes the pipes it owns, and this one is closed above already.
+    decoder.child.stdin = null;
+    const term = decoder.child.wait() catch |e| {
+        done.store(true, .release);
+        watchdog.join();
+        return e;
+    };
+    done.store(true, .release);
+    watchdog.join();
+
+    const code: ?u8 = switch (term) {
+        .Exited => |c| c,
+        else => null,
+    };
+    try std.testing.expectEqual(@as(?u8, 0), code);
 }
 
 test "depacketizer reassembles fu-a" {

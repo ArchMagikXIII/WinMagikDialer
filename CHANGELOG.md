@@ -11,7 +11,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to
-  `PATH` (`doctor` reports the same file).
+  `PATH` (`doctor` reports the same file). `build-windows.ps1 -NoFfmpeg`
+  skips that copy, and removes one an earlier build left, when the artifact
+  should stay small; video then needs ffmpeg on `PATH`.
+- The video receive path has a test: one hands ffplay a real H.264 stream (on
+  SDL's dummy video driver, so no window opens) and expects a clean exit. It
+  skips where ffmpeg and ffplay are not installed.
 - `voipdialer daemon` stops gracefully on Windows: Ctrl+C, Ctrl+Break or a
   closing console take the `SIGTERM` path, so the call is hung up, the
   registration dropped, `daemon: stopped` logged and the exit code is 0.
@@ -28,9 +33,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   holds failed with `cannot bind SIP port …: AddressInUse` followed by
   `fatal: AddressInUse`. The bind now prints the sentence the frontends print
   (`… already in use - another voipdialer is probably running; stop it, or set
-  server.local_port = 0 in <config>`) and the daemon exits 1 on it. `register`
-  now exits 1 on it without the trailing `fatal:` line; `call`, `sms` and the
-  shell still end on the generic line.
+  server.local_port = 0 in <config>`) and the daemon exits 1 on it. Every
+  command that binds the port - `daemon`, `register`, `call`, `sms`, `shell`
+  and `ipc` - now exits 1 with just that sentence, instead of a generic line
+  after it.
 - `voipdialer gui` started quickshell on a pinned `server.local_port` that
   another instance already held, so the panel appeared with a dialer that had
   died of `AddressInUse`. It now names the busy port and exits 1 before

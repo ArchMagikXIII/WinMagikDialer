@@ -580,7 +580,10 @@ as a console program:
   across rebuilds, and the Setup tab edits it. `build-windows.ps1 -SmokeTest`
   launches the packaged app, checks the window, token refusal and clean
   shutdown, and closes it. The host carries product/version metadata, and the
-  build refuses while the app is open so `dist\` is never half-updated. Plain
+  build refuses while the app is open so `dist\` is never half-updated. When
+  ffmpeg is on `PATH` or `%FFMPEG_DIR%` names its folder, `ffmpeg.exe` and
+  `ffplay.exe` are copied into the folder, so video works without installing
+  them; `-NoFfmpeg` leaves them out for a smaller artifact. Plain
   `voipdialer gui` still falls back to a browser tab when the app host is not
   used.
 
