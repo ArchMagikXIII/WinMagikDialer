@@ -76,6 +76,32 @@ jobs:
           }
           $version | Format-List FileVersion, ProductName, ProductVersion
 
+      # The tracked MagikDialer.exe is a build artifact, so CI builds it too:
+      # that proves windows/make-installer.ps1 still runs against the app folder,
+      # and that the copy in the repository was not built from an older app.
+      # csc output is not byte-for-byte reproducible, so the committed file is
+      # compared by the version it reports rather than by hash.
+      - name: Build the single-file installer
+        shell: pwsh
+        run: |
+          $built = Join-Path $env:RUNNER_TEMP 'MagikDialer.exe'
+          ./windows/make-installer.ps1 -SkipBuild -Out $built
+          if (-not (Test-Path $built)) { throw 'make-installer.ps1 wrote no file' }
+          $size = (Get-Item $built).Length
+          if ($size -lt 500KB) { throw "the installer is only $size bytes: the payload is missing" }
+          "built installer: $([math]::Round($size / 1MB, 1)) MB"
+
+      - name: Check the committed installer
+        shell: pwsh
+        run: |
+          $app = (Get-Item 'dist/VoIPDialer/VoIPDialer.exe').VersionInfo
+          $shipped = (Get-Item 'MagikDialer.exe').VersionInfo
+          "committed MagikDialer.exe: $($shipped.ProductName) $($shipped.ProductVersion)"
+          if ($shipped.ProductName -ne 'VoIP Dialer') { throw "unexpected product name: $($shipped.ProductName)" }
+          if ($shipped.ProductVersion -ne $app.ProductVersion) {
+            throw "MagikDialer.exe reports $($shipped.ProductVersion) but the app is $($app.ProductVersion) - rebuild it with ./windows/make-installer.ps1"
+          }
+
       - name: Integration test
         shell: pwsh
         run: ./windows/integration-test.ps1 -SkipBuild
