@@ -6,8 +6,27 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `voipdialer init --from-microsip` imports the SIP account from a local
+  `MicroSIP.ini` instead of asking for the server and credentials again: the
+  server (with any explicit port), domain, transport, SRTP, dial prefix,
+  contacts URL and display name come across. MicroSIP writes that file as
+  UTF-16LE and stores the SIP password encrypted, so the file is decoded and
+  the password is left blank with a warning to set `[account].password`
+  before registering; `import-microsip` is the same command.
+
 ### Fixed
 
+- Windows sent SIP slower than its transactions could wait: a `sendto` from the
+  calling thread waited for the receive loop's `select` to release the socket,
+  measured at 8 to 36 seconds under load, so a REGISTER, INVITE or BYE could
+  miss its deadline and hanging up could take half a minute. The signalling
+  socket now has one owner there, as call audio already did: the calling thread
+  queues its datagram and the receive loop sends it. Linux is unchanged.
+- `util.monoMs` used `std.time.nanoTimestamp`, which reads the system clock on
+  Windows, so an NTP correction or a resuming VM could move a deadline and make
+  a timeout expire early or late. Timeouts now follow a monotonic clock.
 - A large PBX phone book now syncs and loads in linear time. `contacts sync`
   refused any response over 4 MiB and the directory this was tried against is
   41010 entries, 5.3 MB of JSON, so the sync failed outright; the contacts

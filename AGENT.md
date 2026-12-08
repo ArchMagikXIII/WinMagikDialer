@@ -232,6 +232,14 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   and the receive loop - the socket's only user - sends it on each pass, with a
   5 ms wait so a frame moves while the peer is quiet. Keep the audio socket to
   that one thread, and copy the pattern if video ever needs the frame rate.
+- The signalling socket has the same single owner on Windows: `sendRaw` hands
+  a datagram to the receive loop (`queueSignalling`) and that loop sends it
+  (`flushSignalling`), because a `sendto` from the caller waited 8 to 36
+  seconds for the loop's `select` to release the socket under load. That
+  stalled REGISTER, INVITE and BYE past their transaction deadlines, and a
+  hangup could take half a minute. Requests the loop answers itself (a 200 OK
+  to an inbound request) are sent directly, since the socket is free then.
+  Linux still sends from the calling thread.
 - `windows/dialer.toml` is the tracked starter config despite the general
   `dialer.toml` ignore rule. It must stay placeholder-only (no credentials);
   the build copies it to `dist\` only when no config exists yet.
@@ -334,6 +342,36 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
+State as of 2026-12-08, at the sync of upstream `b53d87f` (the 0.2.1 release
+plus its phone-book fix): the fork is up to date with upstream, `zig fmt
+--check`, `zig build test`, `zig build check-windows` and the full Windows
+suite pass (161 passed / 3 skipped locally), `windows/smoke-test.ps1` passes,
+and the tracked `MagikDialer.exe` is rebuilt. Keep this section
+current - a new session reads it before anything else, and a stale copy is
+worse than none.
+
+What landed last (on top of the `b53d87f` sync):
+
+- SIP datagrams are queued to the receive loop on Windows. A `sendto` from
+  the calling thread waited for that loop's `select` to release the socket -
+  8 to 36 seconds under load - which delayed REGISTERs, INVITEs and BYEs past
+  their transaction deadlines and made a hangup take half a minute. The core
+  suite's call checks now run in seconds instead of timing out.
+- `util.monoMs` follows a monotonic clock based at the wall clock's first
+  reading. It used `std.time.nanoTimestamp`, which is the system clock on
+  Windows, so an NTP correction could expire a timeout early or late.
+- `voipdialer init --from-microsip` imports a MicroSIP account (UTF-16LE INI)
+  into a starter config; MicroSIP's encrypted password is left blank with a
+  warning.
+
+Next:
+
+1. Give video the same treatment as audio and signalling: the encoder thread
+   still sends on the socket its receive loop selects on.
+2. Re-watch CI for flakiness now that signalling sends no longer race the
+   socket owner; the failures seen on `48c5116` had the same shape.
+3. Check upstream again and port anything after `b53d87f`.
+
 State as of 2026-12-07, at `48c5116` (`origin/main` == `HEAD`, upstream
 `29a95b2` with nothing newer): the tracked `MagikDialer.exe` is rebuilt and the
 app reinstalled, `zig fmt --check`, `zig build test`, `zig build check-windows`
@@ -386,3 +424,4 @@ Next, in the order they were suggested:
 | 2026-12-07 | `8e2c734` | Merged `ce8d099` (`inbox --find <words>`, which prints the messages holding every word above `N of M messages match '<words>'`; the find box above the conversation list in both panels, sending `threads <words>`; and a filtered thread row showing the message that matched) and `8e2c734` (`match: <line>` under a filtered row in `calls`, the `match` field on a filtered `history` item, and the line drawn under the row in both panels). `gui/panel.html` conflicted in its style block only: the fork's restyled panel stays and gains upstream's `.list li.wrap` and `.list li .hit` rules for the matched line, and the fork's video notice and `get video` button stay where they were. `src/cli.zig` and `src/store.zig` merged clean but came back CRLF, normalised with `zig fmt`. `windows/integration-test.ps1` gained what the Linux suite checks: `inbox --find` with a match and with none, `match:` in the `calls` listing, `match` on a filtered `history` row in the piped `ipc` burst, a filtered `threads` row whose `last` is the message that matched, and the messages tab's find box plus the matched line in the served page. `zig fmt --check`, `zig build test`, `zig build check-windows` and the Windows suite (146 checks, 1 skipped: the installer round trip skips while the app is installed) pass, and `MagikDialer.exe` was rebuilt. |
 | 2026-12-07 | `9c934af` | Merged `ai.split_turns` (off by default): `audio.splitTurns` cuts each side at its own silences (a turn ends after 350 ms of quiet, anything under 250 ms is dropped, and more than 60 turns is refused rather than run), each turn becomes a mono WAV beside the recording, and the transcriber runs once per turn in start order so the `Me:`/`Peer:` labels alternate. `src/settings.zig` carries the key and both panels expose it. Nothing conflicted, but the fork's `WavWriter.close()` returns `!void` while upstream's new call sites assume `void`: `writeTurn` propagates the error, its `errdefer` and the four new test call sites handle it. `windows/integration-test.ps1` gained `-SplitTurns` on `New-DialerConfig` and a second call with the setting on - Windows has no stand-in capture source, so that call is one-sided and has to keep the block transcript with no `*.turn.N.wav` left; the interleaving itself is pinned by the unit tests. `zig fmt --check`, `zig build test` (133 tests), `zig build check-windows` and the Windows suite (149 checks, 1 skipped) pass, and `MagikDialer.exe` was rebuilt. |
 | 2026-12-07 | `29a95b2` | Merged `calls` printing `turns: N` under a labelled transcript (the number of transcriber runs it cost) with `summarize` logging the same count, the searched-for words marked inside a `match:` line in both panels, and `doctor --transcribe`: one timed run of `ai.transcribe_cmd` on a scratch WAV in `%TEMP%`, a per-call estimate when `ai.split_turns` is on, and a `turn splitting` line in every doctor run. `gui/panel.html` conflicted in its style block only, so the fork's black panel stays and gains `.list li .hit mark`; the fork's download notice now also counts the seconds while `get video` runs. The fork's `WavWriter.close()` returns `!void`, so `writeProbeWav` uses `try`, and the probe's unit test runs `cmd.exe /C "echo ..."` on Windows instead of `sh -c`. `windows/integration-test.ps1` gained the `doctor --transcribe` checks, a plain `doctor` run that must not start the model, and `-Installer <exe>`; the `turns:` line needs a labelled transcript, which Windows cannot record without a capture stand-in, so that count stays pinned by the unit test. CI now runs the suite's `installer` scenario against the exe it just built instead of keeping its own copy of the ffmpeg round trip. Verified: `zig fmt --check`, `zig build test`, `zig build check-windows`, the Windows suite, and `MagikDialer.exe` rebuilt. |
+| 2026-12-08 | `b53d87f` | Merged the 0.2.0 and 0.2.1 releases: hold audio coverage, RFC 4028 session refreshes with the `491`/glare paths, in-dialog re-INVITEs applied to the addressed call, ACKs for refused INVITEs, the linear-time phone-book sync and the `socket_error` ordering fix. Only `CHANGELOG.md` conflicted (both sides kept). `zig fmt --check`, `zig build test` and `zig build check-windows` pass. Two fork fixes came out of the Windows suite: SIP datagrams are queued to the receive loop on Windows (a `sendto` from another thread waited 8-36 s for its `select`, delaying a BYE by up to half a minute), and `util.monoMs` now reads a monotonic clock instead of the system clock. Also added `init --from-microsip`. |

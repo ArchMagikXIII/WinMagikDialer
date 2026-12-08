@@ -114,6 +114,7 @@ zig build                  # binary at zig-out/bin/voipdialer
 
 voipdialer init --host sip.myprovider.com --user 1001 --password 'secret'
 # or: cp dialer.toml.example dialer.toml  and edit it
+# or, moving off MicroSIP on Windows: voipdialer init --from-microsip
 
 voipdialer doctor          # checks config, tools, codecs, DNS, server reachability, login
 voipdialer audio-test      # record 3s from the mic and play a test tone
@@ -387,7 +388,7 @@ signalling.
 
 | Command | What it does |
 | --- | --- |
-| `init` | Write a starter `dialer.toml` (`--host --port --user --password --domain --number --force`) |
+| `init` | Write a starter `dialer.toml` (`--host --port --user --password --domain --number --force`); `--from-microsip [PATH]` imports the account from `%APPDATA%\MicroSIP\MicroSIP.ini` (`import-microsip` does the same) |
 | `doctor [--json] [--capture] [--transcribe]` | Config problems, DNS, server ping, registration, tools, codecs, SRTP, AI settings; `--json` prints them on stdout, `--capture` also records one second from the capture device, `--transcribe` also times one run of `ai.transcribe_cmd` |
 | `audio-test [--seconds N]` | Record from the microphone, report level/clipping, play a tone |
 | `register` | Register and exit (credential check) |

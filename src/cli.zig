@@ -392,7 +392,11 @@ fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, arg
         }
     }
 
-    const ini_path = microsip_path orelse try defaultMicroSipIniPath(allocator);
+    const ini_path = microsip_path orelse (defaultMicroSipIniPath(allocator) catch {
+        util.err("could not find MicroSIP.ini in %APPDATA%\\MicroSIP", .{});
+        util.err("pass the file explicitly: voipdialer init --from-microsip --microsip PATH", .{});
+        return 1;
+    });
     defer if (microsip_path == null) allocator.free(ini_path);
 
     const raw = util.readFileAlloc(allocator, ini_path, 1 << 20) catch |e| {
@@ -454,17 +458,30 @@ fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, arg
     }
 
     const number = username;
+    // MicroSIP values are user data - a plaintext password can hold a quote or
+    // a backslash - so each is escaped as a TOML basic string, not pasted raw.
+    const host_q = try tomlString(allocator, host);
+    const domain_q = try tomlString(allocator, domain);
+    const proxy_q = try tomlString(allocator, proxy);
+    const username_q = try tomlString(allocator, username);
+    const auth_id_q = try tomlString(allocator, auth_id);
+    const password_q = try tomlString(allocator, password);
+    const display_name_q = try tomlString(allocator, display_name);
+    const number_q = try tomlString(allocator, number);
+    const dialing_prefix_q = try tomlString(allocator, dialing_prefix);
+    const contacts_url_q = try tomlString(allocator, contacts_url);
+
     const text_out = try std.fmt.allocPrint(allocator,
         \\# voipdialer configuration (imported from MicroSIP)
         \\# Source: {s} [{s}]
         \\
         \\[server]
-        \\host = "{s}"
+        \\host = {s}
         \\port = {d}
-        \\domain = "{s}"
+        \\domain = {s}
         \\transport = "{s}"        # udp | tcp | tls
         \\tls_verify = true
-        \\outbound_proxy = "{s}"
+        \\outbound_proxy = {s}
         \\local_ip = ""
         \\local_port = 0
         \\register = true
@@ -472,11 +489,11 @@ fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, arg
         \\keepalive_secs = {d}
         \\
         \\[account]
-        \\username = "{s}"
-        \\auth_id = "{s}"
-        \\password = "{s}"
-        \\display_name = "{s}"
-        \\number = "{s}"
+        \\username = {s}
+        \\auth_id = {s}
+        \\password = {s}
+        \\display_name = {s}
+        \\number = {s}
         \\
         \\[audio]
         \\enabled = true
@@ -513,10 +530,10 @@ fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, arg
         \\auto_answer = false
         \\ring_timeout_secs = 45
         \\strip_prefix = ""
-        \\dial_prefix = "{s}"
+        \\dial_prefix = {s}
         \\
         \\[contacts]
-        \\url = "{s}"
+        \\url = {s}
         \\tls_verify = true
         \\
         \\[storage]
@@ -525,21 +542,21 @@ fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, arg
     , .{
         ini_path,
         section,
-        host,
+        host_q,
         port,
-        domain,
+        domain_q,
         transport_name,
-        proxy,
+        proxy_q,
         reg_refresh,
         keepalive,
-        username,
-        auth_id,
-        password,
-        display_name,
-        number,
+        username_q,
+        auth_id_q,
+        password_q,
+        display_name_q,
+        number_q,
         if (srtp_enabled) "true" else "false",
-        dialing_prefix,
-        contacts_url,
+        dialing_prefix_q,
+        contacts_url_q,
     });
 
     util.writeFileAtomic(out_path, text_out) catch |e| {
@@ -624,9 +641,29 @@ fn parseHostPortSimple(raw: []const u8) HostPort {
 
 fn normalizeTransport(raw: []const u8) []const u8 {
     const s = std.mem.trim(u8, raw, " \t\r\n");
-    if (std.ascii.eqlIgnoreCase(s, "tcp")) return "tcp";
-    if (std.ascii.eqlIgnoreCase(s, "tls")) return "tls";
+    // MicroSIP writes either the name or pjsua's transport id
+    // (0 = UDP, 1 = TCP, 2 = TLS), so both spellings are understood.
+    if (std.ascii.eqlIgnoreCase(s, "tcp") or std.mem.eql(u8, s, "1")) return "tcp";
+    if (std.ascii.eqlIgnoreCase(s, "tls") or std.mem.eql(u8, s, "2")) return "tls";
     return "udp";
+}
+
+/// Quote a value as a TOML basic string, so a quote or backslash in a
+/// MicroSIP display name or password cannot break the generated config.
+fn tomlString(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
+    var out = std.ArrayList(u8).init(allocator);
+    errdefer out.deinit();
+    try out.append('"');
+    for (value) |c| switch (c) {
+        '"' => try out.appendSlice("\\\""),
+        '\\' => try out.appendSlice("\\\\"),
+        '\n' => try out.appendSlice("\\n"),
+        '\r' => try out.appendSlice("\\r"),
+        '\t' => try out.appendSlice("\\t"),
+        else => try out.append(c),
+    };
+    try out.append('"');
+    return out.toOwnedSlice();
 }
 
 fn looksEncryptedMicroSipPassword(value: []const u8) bool {
@@ -4019,4 +4056,51 @@ fn readLine(allocator: std.mem.Allocator, max: usize) ![]u8 {
     const out = try allocator.dupe(u8, trimmed);
     allocator.free(line);
     return out;
+}
+
+test "MicroSIP ini sections and values are read" {
+    const text = "[Settings]\r\naccountId=1\r\n[Account1]\r\nserver=10.0.0.145\r\nusername=102\r\npassword=secret\r\n";
+    var ini = Ini.parse(std.testing.allocator, text);
+    defer ini.deinit();
+    try std.testing.expectEqualStrings("1", ini.get("Settings", "accountId", ""));
+    try std.testing.expectEqualStrings("10.0.0.145", ini.get("Account1", "server", ""));
+    try std.testing.expectEqualStrings("secret", ini.get("Account1", "password", ""));
+    try std.testing.expectEqualStrings("fallback", ini.get("Account1", "missing", "fallback"));
+}
+
+test "a MicroSIP password stored as a long hex blob is detected" {
+    const encrypted = "d1d2943743b23005eb595432af2499d5839b735941dbfb43482117fe6520fb60" ++
+        "9f82819dea8a229868fd520cccbd11f6e5bf12bb7883c993ba57232515b684ae";
+    try std.testing.expect(looksEncryptedMicroSipPassword(encrypted));
+    try std.testing.expect(!looksEncryptedMicroSipPassword("secret"));
+    try std.testing.expect(!looksEncryptedMicroSipPassword("abc123"));
+}
+
+test "a MicroSIP server address keeps its port" {
+    const with_port = parseHostPortSimple("pbx.example.com:5070");
+    try std.testing.expectEqualStrings("pbx.example.com", with_port.host);
+    try std.testing.expectEqual(@as(u16, 5070), with_port.port);
+    const plain = parseHostPortSimple("10.0.0.145");
+    try std.testing.expectEqualStrings("10.0.0.145", plain.host);
+    try std.testing.expectEqual(@as(u16, 5060), plain.port);
+}
+
+test "MicroSIP transports map to the dialer's names" {
+    try std.testing.expectEqualStrings("tcp", normalizeTransport("TCP"));
+    try std.testing.expectEqualStrings("tls", normalizeTransport("2"));
+    try std.testing.expectEqualStrings("udp", normalizeTransport("0"));
+    try std.testing.expectEqualStrings("udp", normalizeTransport(""));
+}
+
+test "UTF-16LE MicroSIP text is decoded" {
+    const raw = "\xFF\xFE" ++ "a\x00=\x00b\x00\r\x00\n\x00";
+    const out = try decodeTextAlloc(std.testing.allocator, raw);
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("a=b\r\n", out);
+}
+
+test "TOML strings are escaped" {
+    const quoted = try tomlString(std.testing.allocator, "pa\"ss\\word");
+    defer std.testing.allocator.free(quoted);
+    try std.testing.expectEqualStrings("\"pa\\\"ss\\\\word\"", quoted);
 }
