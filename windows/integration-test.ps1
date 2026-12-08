@@ -1183,7 +1183,11 @@ else:
             }
             $recorded = $null
             try { $recorded = (Get-ItemProperty -LiteralPath $entry).InstallLocation } catch {}
-            Check ($recorded -eq $target) 'the Apps entry records the chosen folder'
+            # The installer records the folder as its own GetFullPath resolves it,
+            # which expands an 8.3 name - and a CI runner's %TEMP% is one
+            # (C:\Users\RUNNER~1\...). Compare the resolved forms, not the text.
+            $recordedFull = if ($recorded) { [System.IO.Path]::GetFullPath($recorded) } else { '' }
+            Check ($recordedFull -eq [System.IO.Path]::GetFullPath($target)) 'the Apps entry records the chosen folder'
 
             Start-Process -FilePath $installer -Wait -ArgumentList @('-Uninstall')
             Check (-not (Test-Path -LiteralPath $entry)) 'the uninstall removes the Apps entry'
