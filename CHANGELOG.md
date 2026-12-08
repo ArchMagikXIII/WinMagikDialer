@@ -187,6 +187,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Windows sent call audio at half speed: Winsock gives a socket one lock, and the
+  receive loop's `select` on it made every `sendto` from the capture thread wait
+  20 to 45 ms for a 20 ms frame. The capture thread now leaves its packet in the
+  session and the receive loop, which owns the socket, sends it on each pass, so
+  a call puts its audio out in real time.
 - Hanging up a call that received video panicked on Windows: the decoder
   closed ffplay's stdin and the child's cleanup closed the same pipe again.
   A video call now ends cleanly.

@@ -225,6 +225,13 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   `recvfrom` once a datagram is waiting. Never add a bare blocking `recvfrom`
   to a socket that other threads send on, or `doctor`, `register` and outgoing
   audio freeze on the first packet.
+- `select` alone holds that lock too: measured on a Windows call, a 20 ms audio
+  frame cost 20 to 45 ms in `sendto` while the receive loop was polling the
+  same socket, so the call went out at half speed. Audio is the only socket
+  busy enough to care, so `sendAudio` leaves its packet in `Session.tx_frame`
+  and the receive loop - the socket's only user - sends it on each pass, with a
+  5 ms wait so a frame moves while the peer is quiet. Keep the audio socket to
+  that one thread, and copy the pattern if video ever needs the frame rate.
 - `windows/dialer.toml` is the tracked starter config despite the general
   `dialer.toml` ignore rule. It must stay placeholder-only (no credentials);
   the build copies it to `dist\` only when no config exists yet.

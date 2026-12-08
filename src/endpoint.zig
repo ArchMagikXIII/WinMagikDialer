@@ -241,6 +241,12 @@ pub const Session = struct {
     has_local: bool = false,
     rtp_in_count: u64 = 0,
     rtp_out_count: u64 = 0,
+    /// One audio packet waiting for the receive loop to send it (Windows).
+    tx_mutex: std.Thread.Mutex = .{},
+    tx_frame: [rtp.header_len + audio.max_payload]u8 = undefined,
+    tx_len: usize = 0,
+    tx_remote: ?net.Address = null,
+    tx_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     video_in_count: u64 = 0,
 
     pub fn create(
@@ -671,13 +677,23 @@ pub const Session = struct {
     fn recvLoop(self: *Session) void {
         var buf: [2048]u8 = undefined;
         while (self.running.load(.acquire)) {
-            if (!util.waitSocketReadable(self.audio_sock, 200)) continue;
+            // Windows sends the queued audio frame from here too: this thread
+            // owns the socket, and a second sender made every `sendto` wait on
+            // this loop's `select` (20 to 45 ms a frame - see `sendAudio`). The
+            // short wait keeps a frame moving when the peer is quiet; Windows
+            // rounds it up to its timer tick, so it is a few tens of a second.
+            const wait_ms: u32 = if (comptime win_audio.enabled) 5 else 200;
+            if (!util.waitSocketReadable(self.audio_sock, wait_ms)) {
+                if (comptime win_audio.enabled) self.flushAudio();
+                continue;
+            }
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
             const n = posix.recvfrom(self.audio_sock, &buf, 0, &src.any, &src_len) catch |e| switch (e) {
                 error.WouldBlock => continue,
                 else => break,
             };
+            if (comptime win_audio.enabled) self.flushAudio();
             var len = n;
             if (self.srtp_rx) |*ctx| {
                 len = ctx.unprotect(buf[0..n], n) catch continue;
@@ -775,11 +791,36 @@ pub const Session = struct {
         };
         var n = rtp.write(&buf, h, payload) orelse return;
         if (self.srtp_tx) |*ctx| n = ctx.protect(&buf, n) catch return;
-        _ = posix.sendto(self.audio_sock, buf[0..n], 0, &remote.any, remote.getOsSockLen()) catch return;
+        if (comptime win_audio.enabled) {
+            // The receive loop owns this socket on Windows, and sending from
+            // here waits on its `select`: 20 to 45 ms per 20 ms frame, measured
+            // on a call, which put the audio out at half speed. The packet is
+            // handed to that loop instead. One slot is enough - a newer frame
+            // replaces an older one rather than queueing behind it.
+            self.tx_mutex.lock();
+            defer self.tx_mutex.unlock();
+            @memcpy(self.tx_frame[0..n], buf[0..n]);
+            self.tx_len = n;
+            self.tx_remote = remote;
+            self.tx_pending.store(true, .release);
+        } else {
+            _ = posix.sendto(self.audio_sock, buf[0..n], 0, &remote.any, remote.getOsSockLen()) catch return;
+        }
         self.rtcp_tx.note(payload.len, h.timestamp);
         self.seq +%= 1;
         self.ts +%= self.kind.rtpClock() / 50;
         self.rtp_out_count += 1;
+    }
+
+    /// Send the frame the capture thread left, if there is one. Only the receive
+    /// loop calls this: it owns the socket, so the two never contend for it.
+    fn flushAudio(self: *Session) void {
+        if (!self.tx_pending.swap(false, .acquire)) return;
+        self.tx_mutex.lock();
+        defer self.tx_mutex.unlock();
+        const remote = self.tx_remote orelse return;
+        if (self.tx_len == 0) return;
+        _ = posix.sendto(self.audio_sock, self.tx_frame[0..self.tx_len], 0, &remote.any, remote.getOsSockLen()) catch return;
     }
 
     /// RTCP: collect the peer's reports and send one every few seconds.

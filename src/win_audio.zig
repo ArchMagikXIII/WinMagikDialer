@@ -521,6 +521,8 @@ const FileCapture = struct {
     /// When the file was opened, so each frame can be taken from the point in
     /// the file the call has reached.
     started_ms: u64,
+    /// When the next frame is due, in monotonic milliseconds.
+    next_ms: u64,
 
     fn open(path: []const u8, rate: u32) !FileCapture {
         const file = try std.fs.cwd().openFile(path, .{});
@@ -536,19 +538,31 @@ const FileCapture = struct {
             .data_len = info.data_len,
             .rate = rate,
             .started_ms = util.monoMs(),
+            .next_ms = util.monoMs(),
         };
     }
 
-    /// Fill `buf` with the audio the call should hear now. The file is clocked
-    /// by the wall clock, the way a device hands frames over: a consumer that
-    /// falls behind skips ahead instead of stretching the call's timeline, and
-    /// silence follows the end of the file. Sleeping for each frame's length
-    /// instead would not work - Windows rounds Sleep up to its timer tick, and
-    /// the audio would run at half speed, closing the silences a turn is cut at.
+    /// Fill `buf` with the audio the call should hear now, taken from the place
+    /// in the file the call's own clock has reached. That keeps the timeline
+    /// right however fast or slow the consumer runs - a busy one repeats a few
+    /// milliseconds, a slow one skips - where a fixed count of reads would play
+    /// the file at whatever speed the loop happened to run at. Waiting for the
+    /// next frame keeps the loop from spinning; Windows rounds the sleep up to
+    /// its timer tick, which at worst repeats a frame.
     fn read(self: *FileCapture, buf: []u8) !void {
+        self.next_ms += frameMs(buf.len, self.rate);
+        const now = util.monoMs();
+        if (now < self.next_ms) {
+            std.Thread.sleep((self.next_ms - now) * std.time.ns_per_ms);
+        } else {
+            // Fell behind: restart the schedule instead of bursting the frames
+            // that are late.
+            self.next_ms = now;
+        }
+
         const bytes_per_ms: u64 = @as(u64, self.rate) * 2 / 1000;
         const due = @min((util.monoMs() - self.started_ms) * bytes_per_ms, self.data_len);
-        if (due > self.pos) {
+        if (due != self.pos) {
             self.pos = due;
             try self.file.seekTo(self.data_offset + due);
         }
@@ -576,6 +590,14 @@ const FileCapture = struct {
         self.* = undefined;
     }
 };
+
+/// How long 16-bit mono samples take, in milliseconds, rounded up: one 20 ms
+/// frame at 8 kHz is 320 bytes.
+fn frameMs(bytes: usize, rate: u32) u64 {
+    const samples: u64 = bytes / 2;
+    const hz: u64 = rate;
+    return @max(1, (samples * 1000 + hz - 1) / hz);
+}
 
 const PcmWav = struct {
     data_offset: u64,
