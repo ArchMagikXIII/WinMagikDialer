@@ -332,6 +332,40 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 - Keep `dist/`, `.zig-cache/`, `zig-out/`, `dialer.toml`, recordings and API
   keys out of commits.
 
+## Where things stand
+
+State as of 2026-12-07, at `48c5116` (`origin/main` == `HEAD`, upstream
+`29a95b2` with nothing newer): the tracked `MagikDialer.exe` is rebuilt and the
+app reinstalled, `zig fmt --check`, `zig build test`, `zig build check-windows`
+and the full Windows suite pass (162 passed / 1 skipped locally, 168 / 2
+skipped on CI), and CI is green. Keep this section current - a new session
+reads it before anything else, and a stale copy is worse than none.
+
+What landed last (fork-only, on top of the `29a95b2` sync):
+
+- Call audio on Windows went out at half speed: Winsock's per-socket lock is
+  held by `select` as well as by `recvfrom`, so every frame's `sendto` waited
+  20 to 45 ms. The capture thread now leaves its packet in `Session.tx_frame`
+  and the receive loop - the socket's only user - sends it, waiting 5 ms
+  instead of 200 ms so a frame still moves while the peer is quiet.
+- `VOIPDIALER_CAPTURE_WAV` stands in for the microphone, so the suite records a
+  two-sided call on a runner with no audio endpoint and checks `turns: N`. Its
+  frames come from the point in the file the call's clock has reached.
+- The video-tools download reports `progress`, and the panel draws a percentage
+  beside the seconds on its notice line.
+
+Next, in the order they were suggested:
+
+1. Give video the same treatment as audio: the encoder thread still sends on
+   the socket its receive loop selects on, so a video call pays the same lock
+   (survivable at 10 fps, not at 30).
+2. Chase the CI flakiness seen on `48c5116`: the first `Windows app` run failed
+   `dialer sends RTCP receiver reports`, `inbound message stored`, `shell exits
+   cleanly` and `call waiting exits cleanly`, and a rerun with no code change
+   passed 168 / 0 / 2 - something is timing-dependent on a loaded runner.
+3. Check upstream again and port anything after `29a95b2` (nothing was there
+   when this was written), recording it in the [Sync log](#sync-log).
+
 ## Sync log
 
 | Date | Upstream commit | Notes |
