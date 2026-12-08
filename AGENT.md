@@ -83,7 +83,7 @@ update the Windows host and this document in the same change.
 | `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
-| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs) and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, a two-sided call whose microphone is a WAV (`VOIPDIALER_CAPTURE_WAV`) for the turn-splitting and `turns: N` checks, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs) and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite (including the suite's own installer/ffmpeg round trip against the exe it just built), uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
@@ -198,6 +198,13 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   left channel and the decoded peer the right, through the same `WavWriter` as
   Linux. A machine with no capture device records silence on the left, so the
   recording still splits but the transcript is unlabelled.
+- `VOIPDIALER_CAPTURE_WAV` stands in for the microphone: the capture side reads
+  that 16-bit mono PCM WAV at the call's rate in place of a device, hands it
+  over in real time and sends silence after its end, and a bad header, format
+  or rate fails the open with the reason in the log. It exists because a
+  Windows runner has no audio endpoint: the suite uses it to record a real left
+  channel and to check `ai.split_turns` and the `turns: N` line in `calls`. The
+  app and the installer never set it.
 - `ai.transcribe_cmd` runs as a child process, and
   `ai.transcribe_timeout_secs` is enforced by `signalChild`'s Windows branch:
   Windows has no `SIGTERM`, so both the first and the forced signal call
@@ -254,7 +261,10 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
   `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, because the
   PATH may hold nothing) and takes only `bin\ffmpeg.exe` and `bin\ffplay.exe`
   out of the zip, into the folder `toolBesideExe` reads. It runs on the panel's
-  job thread and answers `{type: video_tools, state: started|done|failed}`;
+  job thread and answers `{type: video_tools, state: started|progress|done|failed}`:
+  the download reads the response a chunk at a time and reports `progress` with
+  the bytes written and the announced total, which the page draws as
+  `45% - 12s so far` (the clock alone when the total is unknown).
   `VOIPDIALER_FFMPEG_URL` overrides the URL, which is how the suite's
   `panel-notice` scenario fetches from a stand-in zip and then deletes what it
   fetched.

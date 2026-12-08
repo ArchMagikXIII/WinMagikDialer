@@ -17,7 +17,7 @@ const util = @import("util.zig");
 
 pub const enabled = builtin.os.tag == .windows;
 
-pub const Capture = if (enabled) WinCapture else NoCapture;
+pub const Capture = if (enabled) CaptureSource else NoCapture;
 pub const Render = if (enabled) WinRender else NoRender;
 
 const NoCapture = struct {
@@ -502,6 +502,187 @@ const WinCapture = struct {
         self.* = undefined;
     }
 };
+
+// --- a WAV file as the microphone --------------------------------------------
+
+/// Names a WAV file to read in place of the microphone. A Windows runner has no
+/// audio endpoint, so this is how the suite records a real left channel and
+/// checks turn splitting (`ai.split_turns`) and the `turns: N` count in `calls`:
+/// the file is 16-bit mono PCM at the call's own rate, handed over at the call's
+/// pace, with silence after its end.
+pub const capture_wav_var = "VOIPDIALER_CAPTURE_WAV";
+
+const FileCapture = struct {
+    file: std.fs.File,
+    data_offset: u64,
+    data_len: u64,
+    rate: u32,
+    pos: u64 = 0,
+    /// When the file was opened, so each frame can be taken from the point in
+    /// the file the call has reached.
+    started_ms: u64,
+
+    fn open(path: []const u8, rate: u32) !FileCapture {
+        const file = try std.fs.cwd().openFile(path, .{});
+        errdefer file.close();
+        const size = (try file.stat()).size;
+        var head: [4096]u8 = undefined;
+        const got = try file.read(&head);
+        const info = try parsePcmWav(head[0..got], size, rate);
+        try file.seekTo(info.data_offset);
+        return .{
+            .file = file,
+            .data_offset = info.data_offset,
+            .data_len = info.data_len,
+            .rate = rate,
+            .started_ms = util.monoMs(),
+        };
+    }
+
+    /// Fill `buf` with the audio the call should hear now. The file is clocked
+    /// by the wall clock, the way a device hands frames over: a consumer that
+    /// falls behind skips ahead instead of stretching the call's timeline, and
+    /// silence follows the end of the file. Sleeping for each frame's length
+    /// instead would not work - Windows rounds Sleep up to its timer tick, and
+    /// the audio would run at half speed, closing the silences a turn is cut at.
+    fn read(self: *FileCapture, buf: []u8) !void {
+        const bytes_per_ms: u64 = @as(u64, self.rate) * 2 / 1000;
+        const due = @min((util.monoMs() - self.started_ms) * bytes_per_ms, self.data_len);
+        if (due > self.pos) {
+            self.pos = due;
+            try self.file.seekTo(self.data_offset + due);
+        }
+
+        var off: usize = 0;
+        while (off < buf.len) {
+            if (self.pos >= self.data_len) {
+                @memset(buf[off..], 0);
+                return;
+            }
+            const want: usize = @intCast(@min(self.data_len - self.pos, @as(u64, buf.len - off)));
+            const n = try self.file.read(buf[off..][0..want]);
+            if (n == 0) {
+                // A short or truncated file: silence rather than a stall.
+                @memset(buf[off..], 0);
+                return;
+            }
+            off += n;
+            self.pos += n;
+        }
+    }
+
+    fn close(self: *FileCapture) void {
+        self.file.close();
+        self.* = undefined;
+    }
+};
+
+const PcmWav = struct {
+    data_offset: u64,
+    data_len: u64,
+};
+
+/// The `fmt ` and `data` chunks of a canonical PCM WAV: 16-bit mono at `rate`,
+/// which is what the capture loop sends. The announced data length is trusted
+/// only as far as the file goes - a streamed WAV claims 0 or 0xffffffff - and
+/// is rounded down to whole samples.
+fn parsePcmWav(bytes: []const u8, file_size: u64, rate: u32) !PcmWav {
+    if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "RIFF") or !std.mem.eql(u8, bytes[8..12], "WAVE"))
+        return error.NotAWavFile;
+
+    var fmt_ok = false;
+    var at: usize = 12;
+    while (at + 8 <= bytes.len) {
+        const id = bytes[at..][0..4];
+        const size: usize = std.mem.readInt(u32, bytes[at + 4 ..][0..4], .little);
+        const body = at + 8;
+        if (std.mem.eql(u8, id, "fmt ")) {
+            if (size < 16 or body + 16 > bytes.len) return error.NotAWavFile;
+            const tag = std.mem.readInt(u16, bytes[body..][0..2], .little);
+            const channels = std.mem.readInt(u16, bytes[body + 2 ..][0..2], .little);
+            const samples_per_sec = std.mem.readInt(u32, bytes[body + 4 ..][0..4], .little);
+            const bits = std.mem.readInt(u16, bytes[body + 14 ..][0..2], .little);
+            if (tag != 1 or channels != 1 or bits != 16) return error.UnsupportedFormat;
+            if (samples_per_sec != rate) return error.SampleRateMismatch;
+            fmt_ok = true;
+        } else if (std.mem.eql(u8, id, "data")) {
+            if (!fmt_ok) return error.NotAWavFile;
+            const rest = if (file_size > body) file_size - body else 0;
+            const announced: u64 = size;
+            const len = if (announced == 0 or size == std.math.maxInt(u32))
+                rest
+            else
+                @min(announced, rest);
+            return .{ .data_offset = body, .data_len = len - (len & 1) };
+        }
+        at = body + size + (size & 1);
+    }
+    return error.NotAWavFile;
+}
+
+/// The capture side of a call: the microphone, or a WAV file standing in for it
+/// when `VOIPDIALER_CAPTURE_WAV` names one.
+const CaptureSource = union(enum) {
+    device: WinCapture,
+    file: FileCapture,
+
+    pub fn open(rate: u32, wanted: []const u8) !CaptureSource {
+        if (util.envVar(std.heap.page_allocator, capture_wav_var)) |path| {
+            defer if (builtin.os.tag == .windows) std.heap.page_allocator.free(path);
+            const file = FileCapture.open(path, rate) catch |e| {
+                util.err("capture WAV {s}: {s}", .{ path, @errorName(e) });
+                return e;
+            };
+            util.info("microphone: reading {s} instead of a device", .{path});
+            return .{ .file = file };
+        }
+        return .{ .device = try WinCapture.open(rate, wanted) };
+    }
+
+    pub fn read(self: *CaptureSource, buf: []u8) !void {
+        switch (self.*) {
+            .device => try self.device.read(buf),
+            .file => try self.file.read(buf),
+        }
+    }
+
+    pub fn close(self: *CaptureSource) void {
+        switch (self.*) {
+            .device => self.device.close(),
+            .file => self.file.close(),
+        }
+    }
+};
+
+test "a capture WAV must be 16-bit mono PCM at the call's rate" {
+    var wav = std.ArrayList(u8).init(std.testing.allocator);
+    defer wav.deinit();
+    try wav.appendSlice("RIFF");
+    try wav.writer().writeInt(u32, 36, .little);
+    try wav.appendSlice("WAVEfmt ");
+    try wav.writer().writeInt(u32, 16, .little);
+    try wav.writer().writeInt(u16, 1, .little); // PCM
+    try wav.writer().writeInt(u16, 1, .little); // mono
+    try wav.writer().writeInt(u32, 8000, .little);
+    try wav.writer().writeInt(u32, 16000, .little);
+    try wav.writer().writeInt(u16, 2, .little);
+    try wav.writer().writeInt(u16, 16, .little);
+    try wav.appendSlice("data");
+    try wav.writer().writeInt(u32, 4, .little);
+    try wav.appendSlice("\x01\x00\x02\x00");
+
+    const info = try parsePcmWav(wav.items, wav.items.len, 8000);
+    try std.testing.expectEqual(@as(u64, wav.items.len - 4), info.data_offset);
+    try std.testing.expectEqual(@as(u64, 4), info.data_len);
+
+    // A streamed WAV claims 0xffffffff and is cut at the end of the file.
+    std.mem.writeInt(u32, wav.items[wav.items.len - 8 ..][0..4], std.math.maxInt(u32), .little);
+    const streamed = try parsePcmWav(wav.items, wav.items.len, 8000);
+    try std.testing.expectEqual(@as(u64, 4), streamed.data_len);
+
+    try std.testing.expectError(error.SampleRateMismatch, parsePcmWav(wav.items, wav.items.len, 16000));
+    try std.testing.expectError(error.NotAWavFile, parsePcmWav("not a wav file at all", 20, 8000));
+}
 
 // --- playback ---------------------------------------------------------------
 

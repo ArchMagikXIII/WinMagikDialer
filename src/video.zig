@@ -248,19 +248,25 @@ pub fn canFetchTools() bool {
     return builtin.os.tag == .windows;
 }
 
+/// A download's progress: the bytes written so far and the total the server
+/// announced (0 when it did not say). Called on the downloading thread, once
+/// per chunk.
+pub const ProgressFn = *const fn (ctx: ?*anyopaque, got: u64, total: u64) void;
+
 /// Downloads ffmpeg and ffplay beside the dialer, where `toolBesideExe` looks
 /// first, so the next call has video. Null means both landed; otherwise the
 /// slice is a sentence for the panel's notice line, allocated with `allocator`
-/// and owned by the caller.
-pub fn fetchTools(allocator: std.mem.Allocator) ?[]u8 {
-    if (fetchTools_inner(allocator)) |result| {
+/// and owned by the caller. `progress` hears about every chunk as it lands, so
+/// the page can draw a percentage instead of only a clock.
+pub fn fetchTools(allocator: std.mem.Allocator, ctx: ?*anyopaque, progress: ?ProgressFn) ?[]u8 {
+    if (fetchTools_inner(allocator, ctx, progress)) |result| {
         return result;
     } else |e| {
         return std.fmt.allocPrint(allocator, "the video tools could not be fetched ({s})", .{@errorName(e)}) catch null;
     }
 }
 
-fn fetchTools_inner(allocator: std.mem.Allocator) !?[]u8 {
+fn fetchTools_inner(allocator: std.mem.Allocator, ctx: ?*anyopaque, progress: ?ProgressFn) !?[]u8 {
     if (comptime builtin.os.tag != .windows) {
         return try allocator.dupe(u8, "video tools are fetched on Windows only - install ffmpeg and ffplay");
     }
@@ -298,7 +304,28 @@ fn fetchTools_inner(allocator: std.mem.Allocator) !?[]u8 {
         \\$zip = Join-Path $env:TEMP ('voipdialer-tools-' + [guid]::NewGuid().ToString('N') + '.zip')
         \\Add-Type -AssemblyName System.IO.Compression.FileSystem
         \\try {
-        \\  (New-Object Net.WebClient).DownloadFile($url, $zip)
+        \\  # A chunk at a time rather than DownloadFile: the bytes printed here
+        \\  # are the panel's percentage, so they have to leave as they arrive.
+        \\  $request = [Net.WebRequest]::Create($url)
+        \\  $request.Timeout = 120000
+        \\  $response = $request.GetResponse()
+        \\  $total = [Math]::Max(0, $response.ContentLength)
+        \\  $source = $response.GetResponseStream()
+        \\  $file = [IO.File]::Create($zip)
+        \\  try {
+        \\    $buffer = New-Object byte[] 262144
+        \\    $got = 0
+        \\    while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        \\      $file.Write($buffer, 0, $read)
+        \\      $got += $read
+        \\      [Console]::Out.WriteLine('progress ' + $got + ' ' + $total)
+        \\      [Console]::Out.Flush()
+        \\    }
+        \\  } finally {
+        \\    $file.Dispose()
+        \\    $source.Dispose()
+        \\    $response.Dispose()
+        \\  }
         \\  $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         \\  try {
         \\    foreach ($name in @('ffmpeg.exe', 'ffplay.exe')) {
@@ -348,13 +375,34 @@ fn fetchTools_inner(allocator: std.mem.Allocator) !?[]u8 {
         .{@errorName(e)},
     );
 
-    // Read stdout to EOF before waiting, so a long error can never fill the
-    // pipe and stall a process this side is waiting for.
-    const captured = child.stdout.?.readToEndAlloc(allocator, 8 * 1024) catch null;
-    defer if (captured) |text| allocator.free(text);
+    // Read stdout as it comes: one `progress <got> <total>` line per chunk, and
+    // the last line is the verdict. Reading to EOF before waiting keeps a long
+    // error from filling the pipe and stalling a process this side waits for.
+    var verdict = std.ArrayList(u8).init(allocator);
+    defer verdict.deinit();
+    var stdout = std.io.bufferedReader(child.stdout.?.reader());
+    var line_buf: [4096]u8 = undefined;
+    while (true) {
+        const line = stdout.reader().readUntilDelimiterOrEof(&line_buf, '\n') catch |e| {
+            // A longer line is drained a buffer at a time rather than left in
+            // the pipe to block the child on its next write.
+            if (e == error.StreamTooLong) continue;
+            break;
+        } orelse break;
+        const text = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.startsWith(u8, text, "progress ")) {
+            var fields = std.mem.tokenizeScalar(u8, text["progress ".len..], ' ');
+            const got = std.fmt.parseInt(u64, fields.next() orelse "", 10) catch continue;
+            const total = std.fmt.parseInt(u64, fields.next() orelse "0", 10) catch 0;
+            if (progress) |note| note(ctx, got, total);
+            continue;
+        }
+        verdict.clearRetainingCapacity();
+        verdict.appendSlice(text) catch break;
+    }
     _ = child.wait() catch {};
 
-    const answer = std.mem.trim(u8, captured orelse "", " \t\r\n");
+    const answer = std.mem.trim(u8, verdict.items, " \t\r\n");
     if (std.mem.eql(u8, answer, "ok")) return null;
     if (std.mem.startsWith(u8, answer, "failed ")) {
         return try std.fmt.allocPrint(

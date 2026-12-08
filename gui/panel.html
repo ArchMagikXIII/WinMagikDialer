@@ -558,9 +558,21 @@ function markWords(text, query) {
 
 // A video-tools download takes minutes and the panel only hears when it starts
 // and ends, so the notice counts the seconds itself: a line that never changes
-// reads as a hang. Any other message takes the line over and stops the count;
-// the `done` or `failed` event still reports what happened.
+// reads as a hang. The dialer also reports the bytes it has written, and a
+// known total turns the clock into a percentage. Any other message takes the
+// line over and stops the count; the `done` or `failed` event still reports
+// what happened.
 let downloadTimer = null;
+let downloadPercent = null;
+let downloadBegan = 0;
+
+function downloadLine() {
+  const secs = Math.round((Date.now() - downloadBegan) / 1000);
+  const clock = secs < 60 ? secs + "s"
+    : Math.floor(secs / 60) + "m " + String(secs % 60).padStart(2, "0") + "s";
+  const percent = downloadPercent === null ? "" : downloadPercent + "% - ";
+  return "downloading ffmpeg for video - " + percent + clock + " so far";
+}
 
 function stopDownloadNotice() {
   if (downloadTimer !== null) {
@@ -571,17 +583,14 @@ function stopDownloadNotice() {
 
 function startDownloadNotice() {
   stopDownloadNotice();
-  notice("downloading ffmpeg for video - 0s so far");
-  const began = Date.now();
+  downloadBegan = Date.now();
+  notice(downloadLine());
   const tick = () => {
     if (!String(S.notice).startsWith("downloading ffmpeg")) {
       stopDownloadNotice();
       return;
     }
-    const secs = Math.round((Date.now() - began) / 1000);
-    const clock = secs < 60 ? secs + "s"
-      : Math.floor(secs / 60) + "m " + String(secs % 60).padStart(2, "0") + "s";
-    notice("downloading ffmpeg for video - " + clock + " so far");
+    notice(downloadLine());
   };
   downloadTimer = setInterval(tick, 1000);
 }
@@ -1053,12 +1062,21 @@ function handleLine(msg) {
       break;
     case "video_tools":
       if (msg.state === "started") {
+        downloadPercent = null;
         startDownloadNotice();
         $("#getvideo").classList.add("hidden");
+      } else if (msg.state === "progress") {
+        // Only a download that knows its size can be a percentage; the clock
+        // is drawn either way, and a stray progress line never restarts it.
+        const total = Number(msg.total || 0);
+        downloadPercent = total > 0 ? Math.min(100, Math.round((Number(msg.bytes || 0) * 100) / total)) : null;
+        if (downloadTimer !== null) notice(downloadLine());
       } else if (msg.state === "done") {
+        downloadPercent = null;
         stopDownloadNotice();
         notice("video tools installed - video works on the next call");
       } else {
+        downloadPercent = null;
         stopDownloadNotice();
         notice("video tools failed: " + String(msg.message || "?"), true);
         $("#getvideo").classList.remove("hidden");

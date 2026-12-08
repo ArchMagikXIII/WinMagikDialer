@@ -2384,6 +2384,10 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     defer allocator.free(last_state);
     var force_state = false;
     var job: ?*Job = null;
+    // The last download progress the page was told, so only a whole percent is
+    // written and a fast download does not crowd real events out of the buffer.
+    var reported_got: u64 = 0;
+    var reported_percent: u64 = 0;
 
     while (true) {
         ep.pump();
@@ -2415,6 +2419,19 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                 try emitJobResult(out, j);
                 j.destroy();
                 job = null;
+                reported_got = 0;
+                reported_percent = 0;
+            } else if (j.kind == .video_tools) {
+                const got = j.download_got.load(.acquire);
+                const total = j.download_total.load(.acquire);
+                if (got > reported_got) {
+                    const percent: u64 = if (total > 0) @min(100, got * 100 / total) else 0;
+                    if ((total > 0 and percent != reported_percent) or got >= reported_got + (4 << 20)) {
+                        try out.print("{{\"type\":\"video_tools\",\"state\":\"progress\",\"bytes\":{d},\"total\":{d}}}\n", .{ got, total });
+                        reported_got = got;
+                        reported_percent = percent;
+                    }
+                }
             }
         }
 
@@ -3022,6 +3039,11 @@ const Job = struct {
     ok: bool = false,
     count: usize = 0,
     text: []u8 = "",
+    /// How far a video-tools download has got: bytes written, and the total the
+    /// server announced (0 when it did not say). The worker publishes them and
+    /// the poll loop reads them, so both are atomic.
+    download_got: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    download_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     fn destroy(self: *Job) void {
         if (self.done.load(.acquire)) {
@@ -3126,12 +3148,20 @@ fn fetchToolsJob(job: *Job) void {
     // The download is a 120 MB file and an extract; keep it off the thread that
     // answers the panel. `fetchTools` hands back a sentence it allocated, which
     // `Job.destroy` frees with the rest of the job's page-allocated fields.
-    if (video_mod.fetchTools(std.heap.page_allocator)) |message| {
+    if (video_mod.fetchTools(std.heap.page_allocator, job, &noteDownloadProgress)) |message| {
         job.text = message;
         return;
     }
     job.ok = true;
     util.info("video tools downloaded", .{});
+}
+
+/// The download's own thread publishes how far it has got; the poll loop turns
+/// that into the `progress` event the page draws a percentage from.
+fn noteDownloadProgress(ctx: ?*anyopaque, got: u64, total: u64) void {
+    const job: *Job = @ptrCast(@alignCast(ctx orelse return));
+    job.download_total.store(total, .release);
+    job.download_got.store(got, .release);
 }
 
 fn summarizeThreadJob(cfg: *const Config, alloc: std.mem.Allocator, job: *Job) void {

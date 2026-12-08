@@ -30,14 +30,22 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when video is ready, and can be pressed again after a failure.
   `VOIPDIALER_FFMPEG_URL` overrides the source here too, and the Windows suite
   checks the button with a stand-in zip. While it runs the notice counts the
-  seconds, because a line that never changes reads as a hang: any other message
-  takes the line over, and the result replaces the count.
+  seconds, because a line that never changes reads as a hang, and it draws the
+  percentage once the download reports its bytes (`45% - 12s so far`, or the
+  clock alone when the server announces no size): any other message takes the
+  line over, and the result replaces the count.
 - The Windows suite installs `MagikDialer.exe` into a temp folder with a
   stand-in ffmpeg download, checks the folder and the Apps entry, and
   uninstalls it again; the check is skipped on a machine that already has the
   app installed, where the installer would refuse a second folder.
   `-Installer <exe>` points the scenario at a freshly built copy, which is what
   the Windows CI job runs instead of keeping its own copy of the round trip.
+- The Windows suite can record a two-sided call on a machine with no sound
+  card: with `VOIPDIALER_CAPTURE_WAV` set, the capture side reads a 16-bit mono
+  WAV at the call's rate in place of a device, so the left channel holds real
+  audio. The `ai.split_turns` scenario uses it and checks the interleaved
+  transcript and `calls`' `turns: 3`, which a runner without an audio endpoint
+  could not reach before.
 - Video works without a system-wide ffmpeg: `build-windows.ps1` copies
   `ffmpeg.exe` and `ffplay.exe` from `PATH` or `%FFMPEG_DIR%` next to the
   backend, and the dialer runs a copy beside itself before it falls back to

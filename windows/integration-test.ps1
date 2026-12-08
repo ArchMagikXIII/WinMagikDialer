@@ -2,7 +2,9 @@
 # tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
-# recording (stereo, transcribed with ai.transcribe_cmd), inbox and history,
+# recording (stereo, transcribed with ai.transcribe_cmd), a two-sided call whose
+# microphone is a WAV (`ai.split_turns` and the `turns: N` line it produces),
+# inbox and history,
 # SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
 # waiting, reading a stored transcript back (`transcript <id|last>`, and a piped
@@ -108,13 +110,15 @@ function New-DialerConfig {
         [bool]$Register = $true,
         [string]$TranscribeCmd = '',
         [string]$Transport = '',
-        [bool]$SplitTurns = $false
+        [bool]$SplitTurns = $false,
+        [bool]$Capture = $false
     )
 
     $data = $DataDir -replace '\\', '/'
     $registerText = if ($Register) { 'true' } else { 'false' }
     $autoText = if ($AutoAnswer) { 'true' } else { 'false' }
     $recordText = if ($Record) { 'true' } else { 'false' }
+    $captureText = if ($Capture) { 'true' } else { 'false' }
     $aiText = if ($TranscribeCmd) { 'true' } else { 'false' }
 
     $lines = @(
@@ -139,7 +143,7 @@ function New-DialerConfig {
         ''
         '[audio]'
         'enabled = true'
-        'capture = false'
+        "capture = $captureText"
         'playback = false'
         "record = $recordText"
     )
@@ -444,12 +448,35 @@ try {
         Check ($leftovers -eq 1) 'the channel copies are cleaned up after transcription'
 
         # Opt-in `ai.split_turns`: the recording is cut at each side's own
-        # silences and the transcriber runs once per turn. Windows has no
-        # stand-in capture source, so this call is one-sided: the turn path
-        # needs both sides and has to leave a one-sided call on the plain block
-        # transcript, with no turn files behind. The interleaving itself is in
-        # `zig build test` (`splitTurns`, and the AI test that reads turn 0/1/2).
+        # silences and the transcriber runs once per turn. A runner has no
+        # audio endpoint, so a WAV stands in for the microphone through
+        # `VOIPDIALER_CAPTURE_WAV`: two 600 ms bursts of 660 Hz with half a
+        # second of quiet between them are two turns, and the server's
+        # continuous 440 Hz tone is a third on the peer side.
         Write-Host '-- turns interleaved by silence'
+        $micScript = Join-Path $dir 'microphone.py'
+        $micText = @'
+import math, struct, sys, wave
+
+w = wave.open(sys.argv[1], "wb")
+w.setnchannels(1)
+w.setsampwidth(2)
+w.setframerate(8000)
+frames = bytearray()
+for ms in range(8000):
+    loud = 400 <= ms < 1000 or 1500 <= ms < 2100
+    for n in range(8):
+        t = ms * 8 + n
+        sample = int(6000 * math.sin(2 * math.pi * 660 * t / 8000)) if loud else 0
+        frames += struct.pack("<h", sample)
+w.writeframes(bytes(frames))
+w.close()
+'@
+        Set-Content -LiteralPath $micScript -Value $micText -Encoding ascii
+        $micWav = Join-Path $dir 'microphone.wav'
+        & (Get-Python) $micScript $micWav
+        Check ((Test-Path -LiteralPath $micWav) -and ((Get-Item -LiteralPath $micWav).Length -gt 100000)) 'a WAV stands in for the microphone'
+
         $turnModel = Join-Path $dir 'turns.py'
         $turnScript = @'
 import os, sys
@@ -463,19 +490,33 @@ else:
         $turnCfg = Join-Path $dir 'dialer-turns.toml'
         $turnModelPath = $turnModel.Replace('\', '/')
         New-DialerConfig -Path $turnCfg -Port 25060 -LocalPort 25072 -DataDir (Join-Path $dir 'turns-data') `
-            -Record $true -SplitTurns $true -TranscribeCmd "python $turnModelPath {wav}"
+            -Record $true -SplitTurns $true -Capture $true -TranscribeCmd "python $turnModelPath {wav}"
         $turnLog = Join-Path $dir 'call-turns.log'
-        $run = Invoke-Interactive -LogPath $turnLog -Arguments @('--config', $turnCfg, 'call', '1002') -Script @(
-            @{ DelayMs = 3000; Line = 's' },
-            @{ DelayMs = 1000; Line = 'h' }
-        )
+        $savedCaptureWav = $env:VOIPDIALER_CAPTURE_WAV
+        try {
+            $env:VOIPDIALER_CAPTURE_WAV = $micWav
+            $run = Invoke-Interactive -LogPath $turnLog -Arguments @('--config', $turnCfg, 'call', '1002') -Script @(
+                @{ DelayMs = 3000; Line = 's' },
+                @{ DelayMs = 1000; Line = 'h' }
+            )
+        } finally {
+            $env:VOIPDIALER_CAPTURE_WAV = $savedCaptureWav
+        }
         Check ($run.ExitCode -eq 0) 'the split-turns call exits cleanly'
+        Check (Test-Log $turnLog 'microphone: reading') 'the call reads its microphone from the WAV'
         Start-Sleep -Milliseconds 800
         $turnCalls = Join-Path $dir 'turns-data\calls.jsonl'
-        Check (Test-Log $turnCalls '"transcript":"one block"') 'a one-sided call keeps the block transcript with split_turns on'
+        Check (-not (Test-Log $turnCalls '"transcript":"one block"')) 'a two-sided call is cut into turns, not one block'
+        $turnText = [string](Get-Content -LiteralPath $turnCalls -Raw -ErrorAction SilentlyContinue)
+        Check (([regex]::Matches($turnText, 'Me: turn')).Count -eq 2) 'both microphone bursts are transcribed as Me'
+        Check (([regex]::Matches($turnText, 'Peer: turn')).Count -eq 1) 'the peer tone is a single Peer turn'
         $turnDir = Join-Path $dir 'turns-data\recordings'
         $turnWavs = @(Get-ChildItem -LiteralPath $turnDir -Filter '*.turn.*.wav' -File -ErrorAction SilentlyContinue).Count
         Check ($turnWavs -eq 0) 'the turn WAVs are scratch, not recordings'
+        $turnList = Join-Path $dir 'calls-turns.log'
+        $code = Invoke-Cli -LogPath $turnList -Arguments @('--config', $turnCfg, 'calls')
+        Check ($code -eq 0) 'calls lists the split-turns call'
+        Check (Test-Log $turnList 'turns: 3') 'calls counts the three turns it transcribed'
 
         # The conversation list shows one line per thread, so a word written
         # earlier is only findable through `--find`.
@@ -769,6 +810,7 @@ else:
             Check ($poll -match '"event":"video_unavailable","message":"[^"]+","fetch":true') 'the notice offers to fetch the tools'
             Check ($page -match 'id="getvideo"') 'the served page has the get-video button'
             Check ($page -match 'send\("video-tools"\)') 'the button asks the dialer for the tools'
+            Check ($page -match 'downloadPercent') 'the served page draws the download percentage'
 
             # Then the button itself, as the page drives it: the command goes to
             # api/command and the verdict arrives in the poll stream.
@@ -785,6 +827,7 @@ else:
                 if ($toolsPoll -match '"type":"video_tools","state":"(done|failed)"') { break }
                 Start-Sleep -Milliseconds 250
             } while ((Get-Date) -lt $deadline)
+            Check ($toolsPoll -match '"type":"video_tools","state":"progress","bytes":[0-9]+,"total":[0-9]+') 'the download reports its progress while it runs'
             Check ($toolsPoll -match '"type":"video_tools","state":"done"') 'the dialer fetched the video tools'
             foreach ($name in 'ffmpeg.exe', 'ffplay.exe') {
                 $path = Join-Path $binDir $name
