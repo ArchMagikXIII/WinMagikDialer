@@ -6,6 +6,64 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+A patch with one signalling fix and the test coverage that came with it.
+
+### Added
+
+- Hold now has audio coverage, not just signalling: the integration suite holds
+  a call against the fake server with a real outgoing stream, and checks both
+  that no RTP leaves while held (a few frames in flight at most, and the
+  stream returns on resume) and that the peer's incoming tone is written to
+  the recording as silence for the length of the hold. The fake server only
+  counts the client's RTP when `COUNT_CLIENT_RTP=1` is set, so the other cases
+  are unchanged.
+- A held call is also covered across a session-timer refresh: the fake server
+  answers `SESSION_TIMER=<secs>` (and echoes it on every in-dialog re-INVITE),
+  and the suite checks that the refresh runs before the hold, repeats
+  `sendonly` while held instead of resuming the audio, and never lets the
+  timer expire the call.
+- A session refresh that crosses a far-end re-INVITE is covered over TCP: the
+  fake server withholds the refresh (`REFRESH_GLARE=1`) and sends its own
+  `sendonly` offer, so the caller has to refuse that offer `491` and say its
+  own is pending, then accept the far end's retry once the refresh completes.
+  The timer keeps refreshing the now-held call over the same connection.
+- A session refresh the far end refuses with `491` is covered over TCP: the
+  fake server answers the first `sendrecv` refresh with `491`
+  (`REFRESH_491=1`), and the suite checks the client names the glare, retries
+  with a fresh CSeq after its wait, re-arms the timer from the `200`, and
+  keeps the call up and unheld with no expiry.
+- Refusals are covered end to end over TCP: the fake server now records the
+  CSeq it refused and logs the ACK that answers it, so the suite checks the
+  ACK for a refused call (`REJECT_CALL=486`), a `487`, and both `491`s of a
+  refresh. Glare that never clears (`REFRESH_491=99`) is covered too: the
+  retry is refused as well, and the client reports the second collision and
+  backs off for a minute instead of hanging up.
+- The ACK is covered over UDP too, where it matters most: the fake UDP server
+  can refuse a call (`REJECT_CALL=486`) and retransmits that refusal every
+  500 ms until the ACK ends the transaction, so the suite checks that the ACK
+  arrives before the first retransmission. A refused refresh (`REFRESH_491=1`)
+  is checked the same way, and its retry with a fresh CSeq shows the glare
+  path over UDP.
+
+### Fixed
+
+- An INVITE refused with a non-2xx final response is now ACKed inside its own
+  transaction, the way RFC 3261 17.1.1.3 requires: a busy (`486`), cancelled
+  (`487`), refused (`488`) or colliding (`491`) answer, and the `401`/`407`
+  challenge that starts an authenticated call. The ACK reuses the INVITE's
+  Via branch and CSeq, as the transaction requires, and takes only the To tag
+  from the response. Without it a UDP far end kept retransmitting the refusal
+  until its timer F fired, and a call that was turned down never finished its
+  transaction.
+
+## [0.2.0] - 2026-12-08
+
+Everything below landed since `0.1.1`: local transcription with no API key,
+stereo recordings that say who spoke, searchable messages and call history, a
+redial key, and a call that survives a dropped signalling connection.
+
 ### Added
 
 - `MagikDialer.exe` ships in the repository as a single-file installer of the
@@ -133,6 +191,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   time in the call record, and `turns: N` under a labelled one: the number of
   turns the transcript was cut into, which is the number of transcriber runs
   it cost (one per utterance with `ai.split_turns`, one per side without it).
+  The `history` snapshot carries the same count as `turns` (`null` when the
+  call has no transcript), so a panel can show it without reading the text.
   `voipdialer summarize` logs the same count after transcribing.
 - The GUI call list (`gui/shell.qml` and `gui/panel.html`) shows that talk
   time under each call that has a transcript, from the same `talk` field the
@@ -147,6 +207,38 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   channel answers `{type, id, peer, text}` for the GUI (`text` is null when the
   call has none). Each `history` item now carries the call's `id`, which the
   Calls tab of both GUIs sends back to fold the stored text out under the row.
+- A call that is up now survives a dropped TCP/TLS signalling connection:
+  the RTP socket and session are untouched, re-registration runs on the new
+  connection, and the dialog is re-anchored there with an in-dialog re-INVITE.
+  The transport suite drops a call's connection mid-call and checks that media
+  keeps arriving and that the BYE travels on the new connection. A server that
+  ended the dialog at its side rejects the re-INVITE, which is logged without
+  ending the call.
+- An in-dialog re-INVITE from the far end is now applied to the call it
+  addresses instead of being refused with `488 Not Acceptable`: the offer's
+  media address is taken, `sendonly`/`inactive` marks the call held (and shows
+  as `held: yes` in `status`), `sendrecv` resumes it, an echoed
+  `Session-Expires` re-arms the timer, and the Contact header becomes the
+  dialog's new target. Either the active call or the one parked behind it can
+  be addressed; only a re-offer that drops the codec the call settled on is
+  still refused. If both sides re-INVITE at once, the far end's offer is
+  answered `491 Request Pending` and ours is retried after a random 2-4 s
+  wait with a new CSeq, as RFC 3261 asks. The fake servers hold the caller mid-call, and the transport
+  and integration suites check the 200, the ACK, the parked call and that the
+  call stays up.
+- A re-INVITE that ends without `200` now says why: `408` or a transaction
+  timeout and `487` report that the call was left as it was, `481` reports
+  that the dialog is gone, and a retry that stays `491` reports that the far
+  end never gave way instead of one generic rejection line.
+- A re-INVITE the far end never answers is covered too: the transport suite
+  drops the signalling connection and has the fake server swallow the
+  re-anchor re-INVITE, so the client has to run into its own timeout, say the
+  call was left as it was, and keep the call up.
+- Typing into the GUI's new-conversation field is covered by the smoke test:
+  the typed number has to replace the placeholder before Escape collapses the
+  row.
+- Both GUI call lists show `N turns` under the talk line, from the `history`
+  snapshot's `turns` field.
 - `packaging/.SRCINFO`, generated from `packaging/PKGBUILD` with
   `makepkg --printsrcinfo`, so publishing `voipdialer-bin` to the AUR is a copy
   of two files.
@@ -184,9 +276,26 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transcript, and older mono recordings are still transcribed in one piece.
   The single mono mix is gone, so `audio.record` files played back are the same
   call heard with the two sides on separate channels.
+- The `inbox` conversation list and the panel's `threads` command build their
+  rows in one pass over the message store (and copy one body per thread)
+  instead of rescanning the whole list once per conversation. On a
+  200-conversation, 200-message store `voipdialer inbox` went from about 1.42 s
+  to 0.78 s (Debug build, five runs each); the JSON shape is unchanged.
+- `inbox` rows and the thread header show the cached contact's name next to the
+  number (`Ada Lovelace <1001>`); the lookup compares digits only, so numbers
+  stored as `+1 (555) 010-0199` match `+15550100199`.
+- The shared-allocator fix no longer rests on the stress suite alone: a unit
+  test holds the heap's lock and checks that an allocation from another thread
+  waits for it, which a heap wired to the bare arena fails every time.
 
 ### Fixed
 
+- `status` now prints `held: yes` for a call the far end put on hold; the flag
+  was in the status snapshot but the text output only showed the parked call.
+- The interactive shell and `ipc` printed `socket_error` after freeing it, so
+  a dropped signalling connection showed mojibake instead of the reason; the
+  message is now printed before its event is destroyed. The shell's incoming-SMS
+  line had the same ordering bug.
 - Windows sent call audio at half speed: Winsock gives a socket one lock, and the
   receive loop's `select` on it made every `sendto` from the capture thread wait
   20 to 45 ms for a 20 ms frame. The capture thread now leaves its packet in the
@@ -268,17 +377,6 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   browser panel, the QML panel, `register` and the `daemon` all print it, also
   when the refusal happens at startup or right after a settings save. Before,
   the reason went to stderr only, which the Windows app never shows.
-- The `inbox` conversation list and the panel's `threads` command build their
-  rows in one pass over the message store (and copy one body per thread)
-  instead of rescanning the whole list once per conversation. On a
-  200-conversation, 200-message store `voipdialer inbox` went from about 1.42 s
-  to 0.78 s (Debug build, five runs each); the JSON shape is unchanged.
-- `inbox` rows and the thread header show the cached contact's name next to the
-  number (`Ada Lovelace <1001>`); the lookup compares digits only, so numbers
-  stored as `+1 (555) 010-0199` match `+15550100199`.
-- The shared-allocator fix no longer rests on the stress suite alone: a unit
-  test holds the heap's lock and checks that an allocation from another thread
-  waits for it, which a heap wired to the bare arena fails every time.
 
 ## [0.1.1] - 2026-12-06
 

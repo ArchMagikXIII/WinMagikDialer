@@ -33,7 +33,11 @@ $ voipdialer calls
 - **Calls in both directions** — answer/decline prompts, call waiting (a
   second caller rings while a call is up: answering puts the first call on
   hold behind it and `swap` or hanging up brings it back), `486 Busy Here`
-  when both lines are taken, and 487 handling for cancelled invitations.
+  when both lines are taken, and 487 handling for cancelled invitations. An
+  in-dialog re-INVITE from the far end (hold, resume, a new media address) is
+  applied to the call it addresses, active or parked, and answered with SDP.
+  When both sides re-INVITE at once, the far end's offer is answered
+  `491 Request Pending` and ours is retried after a random wait.
 - **Session timers (RFC 4028)** — every INVITE offers `Session-Expires` with
   `refresher=uac` and honours the server's interval (raising ours after a
   `422`); the refresh is an in-dialog re-INVITE at half the interval, and a
@@ -51,8 +55,10 @@ $ voipdialer calls
 - **Signalling transports** — SIP over UDP, TCP or TLS, chosen with
   `server.transport`. TCP/TLS use RFC 3261 framing over one persistent
   connection, which is re-established automatically (with a fresh REGISTER)
-  after a drop or a run of missed keepalives. An optional
-  `server.outbound_proxy` sends all signalling through a proxy or SBC.
+  after a drop or a run of missed keepalives; a call that is already up keeps
+  its RTP socket and is re-anchored on the new connection with a re-INVITE.
+  An optional `server.outbound_proxy` sends all signalling through a proxy or
+  SBC.
 - **Encrypted audio (SRTP)** — opt-in `audio.srtp` uses SDES keys in SDP
   (`a=crypto`, AES_CM_128_HMAC_SHA1_80) with replay protection, in both
   directions, for outbound and inbound calls.
@@ -161,10 +167,10 @@ desktop entries, the icon and the docs; the Linux tarballs add the systemd
 unit. So a machine without Zig can still install it:
 
 ```bash
-tar -xzf voipdialer-0.1.1-x86_64-linux-gnu.tar.gz
-install -m 0755 voipdialer-0.1.1-x86_64-linux-gnu/voipdialer ~/.local/bin/
+tar -xzf voipdialer-0.2.1-x86_64-linux-gnu.tar.gz
+install -m 0755 voipdialer-0.2.1-x86_64-linux-gnu/voipdialer ~/.local/bin/
 install -d ~/.local/share/voipdialer/gui
-cp voipdialer-0.1.1-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
+cp voipdialer-0.2.1-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
 voipdialer doctor
 ```
 
@@ -223,8 +229,8 @@ wherever you like on the screen; the position is remembered for next time
   accepts them, and the composer stays usable while that is in flight.
   Opening a thread marks only that conversation read.
 - **Calls** — recent calls with direction, duration, status, the AI summary
-  when one exists and, under it, `talk Me 12s, Peer 9s` from the stored
-  transcript, refreshed when a call ends. A filtered row also shows
+  when one exists and, under it, `talk Me 12s, Peer 9s` and `N turns` from the
+  stored transcript, refreshed when a call ends. A filtered row also shows
   `match: …`, the line the words were found on.
 - **Setup** — the whole working configuration: SIP server, account, audio
   (codec, devices, recording, SRTP), video, AI summaries, dialling rules,
@@ -292,7 +298,8 @@ the detected audio devices), `settings_applied` with the new account/domain
 after a save, the `contacts`/`threads`/`thread`/`history` snapshots (a thread
 row is counted and labelled by the newest message holding the query words; a
 call carries its `id`, its `talk` line - or `null` before it has a transcript -
-and its summary), the `transcript` reply the Calls tab gets for one of those ids
+its `turns` count (`null` without one) and its summary), the `transcript` reply
+the Calls tab gets for one of those ids
 (`text` is the stored transcript, or `null` when the call has none), the
 `probe` reply from the Setup tab's mic test (`ok`, `silent`, `none` or
 `failed`, and the message the tab shows), one `sms` acknowledgement per queued
@@ -619,10 +626,10 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 133 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 100 end-to-end checks against a fake UDP SIP server
-bash tests/tcp_test.sh         # 49 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 72 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+zig build test                 # 137 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 106 end-to-end checks against a fake UDP SIP server
+bash tests/tcp_test.sh         # 58 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
+bash tests/panel_test.sh       # 73 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
@@ -837,14 +844,21 @@ RTP sockets and threads for capture, playback, recording, and optional video.
 - One signalling connection and at most two calls: an active one and one on
   hold behind it (call waiting). A third caller gets `486`, and there is no
   conferencing. Hold/resume and the session-timer refresh are sent as our own
-  re-INVITE; a re-INVITE *from the far end* still gets `488 Not Acceptable`,
-  so remote hold is not supported. Session timers are always driven from our
-  side (we claim the refresher in both directions), and a transfer's progress
-  is not followed: `Refer-Sub: false` means the final response to the `REFER`
-  is the whole verdict, with no `NOTIFY` sipfrag reports.
+  re-INVITE, and a re-INVITE *from the far end* is applied to whichever call
+  it addresses, active or parked; only an offer that drops the codec the call
+  settled on gets `488 Not Acceptable`. Hold is expressed only as
+  `a=sendonly`/`a=sendrecv`, so music-on-hold from a PBX is not heard or
+  recorded while the far end holds this side, and the peer we hold hears
+  silence rather than music. Session timers are always driven from
+  our side (we claim the refresher in both directions), and a transfer's
+  progress is not followed: `Refer-Sub: false` means the final response to
+  the `REFER` is the whole verdict, with no `NOTIFY` sipfrag reports.
 - No DNS SRV/NAPTR (A/AAAA only).
-- An active call is not survived by a TCP/TLS reconnect: signalling is
-  restored and the registration refreshed, but the call's dialog and media end.
+- A TCP/TLS reconnect re-registers and re-anchors an active call with a
+  re-INVITE, and RTP keeps flowing because the media socket is separate. If
+  the server ended the dialog when the connection dropped, its rejection of
+  that re-INVITE is logged with the cause (`481` gone, `487` cancelled, `408`
+  or a timeout) and the call is left up for the user to hang up.
 - RTCP is audio-only and limited to SR/RR: `s` in a call shows loss, jitter
   and round trip time, wrapped in SRTCP when the call is encrypted, but there
   is no AVPF feedback (NACK/PLI/REMB) and the video stream has none.

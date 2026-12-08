@@ -27,6 +27,32 @@ LOG_PATH = os.environ.get("LOG", "/tmp/fake_sip_tcp.log")
 CODEC = os.environ.get("CODEC", "pcmu").lower()  # pcmu | opus
 SRTP = os.environ.get("SRTP", "0") == "1"
 DROP_AFTER = float(os.environ.get("DROP_AFTER", "0"))
+DROP_ONCE = os.environ.get("DROP_ONCE") == "1"
+# Seconds after the call connects before the server sends an in-dialog
+# re-INVITE that puts the caller on hold.
+REINVITE_AFTER = float(os.environ.get("REINVITE_AFTER", "0"))
+# Seconds after that re-INVITE is answered before the server offers a codec
+# the call never settled on; the client has to refuse it with 488.
+REINVITE_BAD_CODEC_AFTER = float(os.environ.get("REINVITE_BAD_CODEC_AFTER", "0"))
+# Cross the caller's first re-INVITE with one of our own (glare).
+GLARE = os.environ.get("GLARE", "0") == "1"
+# Answer with a short RFC 4028 interval, so the caller's session refresh lands
+# inside the test; the value is echoed on every 200 so the timer re-arms.
+SESSION_TIMER = os.environ.get("SESSION_TIMER")
+# Withhold the caller's first re-INVITE and cross it with our own offer, then
+# answer it once ours has been refused: the caller's refresh is in flight.
+REFRESH_GLARE = os.environ.get("REFRESH_GLARE") == "1"
+# Refuse the caller's session refresh this many times with 491, as a far end
+# whose own offer is in flight does; the client has to wait and try again.
+REFRESH_491 = int(os.environ.get("REFRESH_491", "0"))
+# Answer the caller's in-dialog re-INVITE with this status (0 = accept it).
+REJECT_REINVITE = int(os.environ.get("REJECT_REINVITE", "0"))
+# Swallow the caller's in-dialog re-INVITE without answering it at all, so the
+# transaction runs into its own timeout.
+IGNORE_REINVITE = os.environ.get("IGNORE_REINVITE") == "1"
+# Refuse the initial INVITE with this status, the way a busy PBX does (0 = ring
+# and answer). The caller has to ACK the refusal inside its transaction.
+REJECT_CALL = int(os.environ.get("REJECT_CALL", "0"))
 SRTP_LOCAL_INLINE = None
 
 _log = open(LOG_PATH, "w", buffering=1)
@@ -291,11 +317,170 @@ class Media:
 MEDIA = None
 
 
+def session_timer_extra():
+    """Echo our short session timer, which is what re-arms the caller's."""
+    return [f"Session-Expires: {SESSION_TIMER};refresher=uac"] if SESSION_TIMER else []
+
+
+def cseq_of(msg):
+    """The CSeq number of a request or response, as a string."""
+    value = header(msg, "CSeq") or ""
+    return value.split()[0] if value else "?"
+
+
+def caller_direction(msg):
+    """The SDP direction on a request: sendonly/inactive mean a held call."""
+    body = msg.split(b"\r\n\r\n", 1)[-1]
+    if b"a=sendonly" in body:
+        return "sendonly"
+    if b"a=inactive" in body:
+        return "inactive"
+    return "sendrecv"
+
+
+def hold_invite(dialog, cseq, branch):
+    """An in-dialog re-INVITE from the far end that holds the caller."""
+    body = answer_sdp().replace(b"a=sendrecv", b"a=sendonly")
+    lines = [
+        f"INVITE {dialog['contact']} SIP/2.0",
+        f"Via: SIP/2.0/TCP 127.0.0.1:{PORT};branch={branch}",
+        f"From: {dialog['to']};tag=srv1",
+        f"To: {dialog['from']}",
+        f"Call-ID: {dialog['call_id']}",
+        f"CSeq: {cseq} INVITE",
+        f"Contact: <sip:1002@127.0.0.1:{PORT}>",
+        "Content-Type: application/sdp",
+        f"Content-Length: {len(body)}",
+    ]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
+def send_reinvite(send, dialog):
+    """An in-dialog re-INVITE that holds the caller, after a delay."""
+    time.sleep(REINVITE_AFTER)
+    log("sending re-INVITE (hold)")
+    send(hold_invite(dialog, 2, "z9hG4bK-reinv1"))
+
+
+def send_hold_retry(send, state, dialog):
+    """Our own offer again, after the caller refused the overlapping one."""
+    time.sleep(1.5)
+    state["retry_invite"] = True
+    log("sending re-INVITE (hold retry)")
+    send(hold_invite(dialog, 3, "z9hG4bK-glare2"))
+
+
+def send_bad_codec_reinvite(send, state, dialog):
+    """A re-INVITE that drops the call's codec: it has to be refused."""
+    time.sleep(REINVITE_BAD_CODEC_AFTER)
+    body = (
+        "v=0\r\n"
+        "o=- 5 5 IN IP4 127.0.0.1\r\n"
+        "s=fake\r\n"
+        "c=IN IP4 127.0.0.1\r\n"
+        "t=0 0\r\n"
+        f"m=audio {MEDIA_PORT} RTP/AVP 111\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=sendrecv\r\n"
+    ).encode()
+    lines = [
+        f"INVITE {dialog['contact']} SIP/2.0",
+        f"Via: SIP/2.0/TCP 127.0.0.1:{PORT};branch=z9hG4bK-reinv2",
+        f"From: {dialog['to']};tag=srv1",
+        f"To: {dialog['from']}",
+        f"Call-ID: {dialog['call_id']}",
+        "CSeq: 3 INVITE",
+        f"Contact: <sip:1002@127.0.0.1:{PORT}>",
+        "Content-Type: application/sdp",
+        f"Content-Length: {len(body)}",
+    ]
+    state["badcodec"] = True
+    log("sending re-INVITE (bad codec)")
+    send(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
+
+
+def glare_invite(dialog):
+    """Our own re-INVITE, sent while the caller's is still unanswered."""
+    body = answer_sdp()
+    lines = [
+        f"INVITE {dialog['contact']} SIP/2.0",
+        f"Via: SIP/2.0/TCP 127.0.0.1:{PORT};branch=z9hG4bK-glare",
+        f"From: {dialog['to']};tag=srv1",
+        f"To: {dialog['from']}",
+        f"Call-ID: {dialog['call_id']}",
+        "CSeq: 2 INVITE",
+        f"Contact: <sip:1002@127.0.0.1:{PORT}>",
+        "Content-Type: application/sdp",
+        f"Content-Length: {len(body)}",
+    ]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
 def handle(msg, send, state):
     first = msg.split(b"\r\n")[0].decode(errors="replace")
     log("<-", first)
 
     if first.startswith("SIP/2.0"):
+        cseq = header(msg, "CSeq") or ""
+        if state.get("badcodec") and cseq.endswith("INVITE"):
+            log(f"codec re-INVITE answered {first.split()[1]}")
+            state.pop("badcodec")
+            return
+        if state.get("glare_invite") and cseq.endswith("INVITE"):
+            code = first.split()[1]
+            log(f"our glare re-INVITE answered {code}")
+            state.pop("glare_invite")
+            pending = state.pop("pending_refresh", None)
+            if pending is not None:
+                send(
+                    response(
+                        pending, 200, "OK", body=answer_sdp(), extra=session_timer_extra()
+                    )
+                )
+                log("caller's refresh answered after our offer backed out")
+                threading.Thread(
+                    target=send_hold_retry,
+                    args=(send, state, state["glare_dialog"]),
+                    daemon=True,
+                ).start()
+            return
+        if state.get("retry_invite") and cseq.endswith("INVITE"):
+            code = first.split()[1]
+            log(f"hold retry answered {code}")
+            state.pop("retry_invite")
+            if code == "200":
+                ack = [
+                    f"ACK {state['glare_dialog']['contact']} SIP/2.0",
+                    f"Via: SIP/2.0/TCP 127.0.0.1:{PORT};branch=z9hG4bK-glare2ack",
+                    f"From: {header(msg, 'From')}",
+                    f"To: {header(msg, 'To')}",
+                    f"Call-ID: {header(msg, 'Call-ID')}",
+                    "CSeq: 3 ACK",
+                    "Content-Length: 0",
+                ]
+                send(("\r\n".join(ack) + "\r\n\r\n").encode())
+                log("ACK sent for the hold retry")
+            return
+        if state.get("reinvite") and cseq.endswith("INVITE"):
+            code = first.split()[1]
+            log(f"re-INVITE answered {code}")
+            if code == "200":
+                dialog = state.pop("reinvite")
+                ack = [
+                    f"ACK {dialog['contact']} SIP/2.0",
+                    f"Via: SIP/2.0/TCP 127.0.0.1:{PORT};branch=z9hG4bK-reinv1ack",
+                    f"From: {header(msg, 'From')}",
+                    f"To: {header(msg, 'To')}",
+                    f"Call-ID: {header(msg, 'Call-ID')}",
+                    "CSeq: 2 ACK",
+                    "Content-Length: 0",
+                ]
+                send(("\r\n".join(ack) + "\r\n\r\n").encode())
+                log("ACK sent for re-INVITE")
+                if REINVITE_BAD_CODEC_AFTER > 0:
+                    threading.Thread(
+                        target=send_bad_codec_reinvite, args=(send, state, dialog), daemon=True
+                    ).start()
         return
 
     method = first.split()[0]
@@ -317,6 +502,72 @@ def handle(msg, send, state):
         send(response(msg, 200, "OK"))
     elif method == "INVITE":
         global SRTP_LOCAL_INLINE
+        if ";tag=" in (header(msg, "To") or ""):
+            # In-dialog: the caller re-anchoring or holding. Take the new
+            # media address and answer in place.
+            if GLARE and not state.get("glared"):
+                state["glared"] = True
+                state["glare_invite"] = True
+                dialog = {
+                    "contact": header(msg, "Contact") or "sip:1001@127.0.0.1",
+                    "from": header(msg, "From") or "",
+                    "to": (header(msg, "To") or "").split(";tag=")[0],
+                    "call_id": header(msg, "Call-ID") or "",
+                }
+                log("glare: crossing the caller's re-INVITE with our own")
+                send(glare_invite(dialog))
+                send(response(msg, 491, "Request Pending"))
+                log("answered the caller's re-INVITE 491")
+                state["expect_ack"] = cseq_of(msg)
+                return
+            if IGNORE_REINVITE:
+                log("ignoring the caller's re-INVITE: no answer")
+                return
+            if REJECT_REINVITE:
+                send(response(msg, REJECT_REINVITE, "Request Terminated"))
+                log(f"caller's re-INVITE answered {REJECT_REINVITE}")
+                state["expect_ack"] = cseq_of(msg)
+                return
+            direction = caller_direction(msg)
+            cseq_num = cseq_of(msg)
+            log(f"caller's re-INVITE ({direction}) cseq {cseq_num}")
+            if REFRESH_491 > state.get("refresh_491s", 0):
+                state["refresh_491s"] = state.get("refresh_491s", 0) + 1
+                send(response(msg, 491, "Request Pending"))
+                log(f"answered the caller's refresh 491 (cseq {cseq_num})")
+                state["expect_ack"] = cseq_num
+                return
+            if REFRESH_GLARE and not state.get("refresh_glared"):
+                # Hold the caller's offer unanswered and cross it with our own:
+                # the caller has a session refresh in flight, so its answer to
+                # ours has to be 491 and the two cannot be applied at once.
+                state["refresh_glared"] = True
+                state["glare_invite"] = True
+                state["pending_refresh"] = msg
+                state["glare_dialog"] = {
+                    "contact": header(msg, "Contact") or "sip:1001@127.0.0.1",
+                    "from": header(msg, "From") or "",
+                    "to": (header(msg, "To") or "").split(";tag=")[0],
+                    "call_id": header(msg, "Call-ID") or "",
+                }
+                log("refresh glare: crossing it with our own offer")
+                send(hold_invite(state["glare_dialog"], 2, "z9hG4bK-glare"))
+                return
+            ip, port = client_media(msg)
+            if port:
+                MEDIA.target = (ip, port)
+            send(response(msg, 200, "OK", body=answer_sdp(), extra=session_timer_extra()))
+            log(f"re-INVITE accepted (cseq {cseq_num})")
+            return
+        if REJECT_CALL:
+            # A refused call is ACKed by the caller's transaction, not by the
+            # ACK that follows a 2xx: without it a UDP far end keeps sending
+            # the refusal until its timer F fires.
+            reason = "Busy Here" if REJECT_CALL == 486 else "Rejected"
+            send(response(msg, REJECT_CALL, reason))
+            log(f"call refused {REJECT_CALL} {reason}")
+            state["expect_ack"] = cseq_of(msg)
+            return
         SRTP_LOCAL_INLINE = None
         if SRTP:
             suite, remote_key = parse_crypto(msg)
@@ -338,10 +589,23 @@ def handle(msg, send, state):
         MEDIA.target = (ip, port)
         MEDIA.streaming = True
         log(f"media target {ip}:{port}")
-        send(response(msg, 200, "OK", body=answer_sdp()))
+        send(response(msg, 200, "OK", body=answer_sdp(), extra=session_timer_extra()))
         state["in_call"] = True
+        if REINVITE_AFTER > 0 and "reinvite" not in state:
+            dialog = {
+                "contact": header(msg, "Contact") or "sip:1001@127.0.0.1",
+                "from": header(msg, "From") or "",
+                "to": header(msg, "To") or "",
+                "call_id": header(msg, "Call-ID") or "",
+            }
+            state["reinvite"] = dialog
+            threading.Thread(target=send_reinvite, args=(send, dialog), daemon=True).start()
     elif method == "ACK":
         log("ACK received")
+        want = state.get("expect_ack")
+        if want and cseq_of(msg) == want:
+            state.pop("expect_ack", None)
+            log(f"ACK for the refused INVITE (cseq {want})")
     elif method == "BYE":
         MEDIA.streaming = False
         send(response(msg, 200, "OK"))
@@ -410,13 +674,16 @@ def main():
         srv = ctx.wrap_socket(srv, server_side=True)
 
     log(f"listening on {PORT} tls={TLS}")
+    dropped = False
     while True:
         try:
             conn, _ = srv.accept()
         except OSError:
             break
-        log("TLS handshake ok" if TLS else "TCP connected")
-        if DROP_AFTER > 0:
+        log("TLS handshake ok" if TLS else "TCP connected", "rtp so far:", MEDIA.recv_count)
+        if DROP_AFTER > 0 and not (DROP_ONCE and dropped):
+            dropped = True
+
             def dropper(c=conn, delay=DROP_AFTER):
                 time.sleep(delay)
                 log(f"dropping connection after {delay}s")

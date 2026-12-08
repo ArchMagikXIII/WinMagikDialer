@@ -23,7 +23,7 @@ const Endpoint = endpoint.Endpoint;
 const Store = store_mod.Store;
 const Config = config.Config;
 
-const version = "0.1.1";
+const version = "0.2.1";
 
 pub fn run(allocator: std.mem.Allocator) !u8 {
     const args = try std.process.argsAlloc(allocator);
@@ -2056,8 +2056,10 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                 .incoming_message => |msg| {
                     const ev = event;
                     saveMessage(store, "in", msg.from_user, msg.body, false);
-                    ep.destroyEvent(ev);
+                    // Print while the event still owns the message fields;
+                    // destroyEvent frees them.
                     std.debug.print("\nSMS from {s}: {s}\n", .{ msg.from_user, msg.body });
+                    ep.destroyEvent(ev);
                     prompted = false;
                 },
                 .remote_bye, .remote_cancel => {
@@ -2073,8 +2075,8 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                     prompted = false;
                 },
                 .socket_error => |e| {
-                    ep.destroyEvent(event);
                     util.err("socket: {s}", .{e});
+                    ep.destroyEvent(event);
                 },
             }
         }
@@ -2472,7 +2474,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
                     try ipcEventField(out, "dtmf", "digit", &buf);
                 },
                 .socket_error => |message| {
-                    ep.destroyEvent(event);
+                    defer ep.destroyEvent(event);
                     try ipcEventField(out, "error", "message", message);
                 },
             }
@@ -2929,6 +2931,14 @@ fn ipcHistory(store: *Store, out: anytype, limit: usize, query: []const []const 
         } else {
             try out.writeAll("null");
         }
+        // How many turns that transcript was cut into, counted back out of it
+        // as `calls` prints them; null when the call kept no transcript.
+        try out.writeAll(",\"turns\":");
+        if (ai.transcriptTurns(rec.transcript)) |turns| {
+            try out.print("{d}", .{turns});
+        } else {
+            try out.writeAll("null");
+        }
         // The line that matched, so a filtered row can say why it is there.
         try out.writeAll(",\"match\":");
         if (callMatchLine(rec, query)) |line| {
@@ -3305,6 +3315,10 @@ test "ipc conversation and history lines are valid json" {
             try std.testing.expectEqual(@as(i64, 61), items[0].object.get("duration").?.integer);
             try std.testing.expectEqualStrings("Me 4s, Peer 2s", items[0].object.get("talk").?.string);
             try std.testing.expect(items[1].object.get("talk").? == .null);
+            // The stored transcript holds two turns, and a row without one
+            // says null rather than zero.
+            try std.testing.expectEqual(@as(i64, 2), items[0].object.get("turns").?.integer);
+            try std.testing.expect(items[1].object.get("turns").? == .null);
             // No query, no excerpt to explain.
             try std.testing.expect(items[0].object.get("match").? == .null);
             try std.testing.expect(items[1].object.get("match").? == .null);
@@ -3406,6 +3420,7 @@ fn printStatus(ep: *Endpoint, store: *Store) void {
             info.recording,
         });
         if (info.waiting) std.debug.print("waiting:    yes\n", .{});
+        if (info.held) std.debug.print("held:       yes\n", .{});
         if (info.parked.len > 0) std.debug.print("on hold:    {s}\n", .{info.parked});
 
         var rtt_buf: [24]u8 = undefined;
@@ -3543,8 +3558,8 @@ fn handleCallEvent(ep: *Endpoint, store: *Store, event: endpoint.Event, active: 
             return true;
         },
         .socket_error => |e| {
-            ep.destroyEvent(event);
             util.err("socket: {s}", .{e});
+            ep.destroyEvent(event);
             return true;
         },
     }
