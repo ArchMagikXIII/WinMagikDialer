@@ -424,6 +424,18 @@ pub const Session = struct {
         util.info("SRTP enabled (AES_CM_128_HMAC_SHA1_80)", .{});
     }
 
+    /// Move the media target without restarting the call: a re-INVITE can
+    /// change the peer's address or port, but the sockets, codec and threads
+    /// stay as they are.
+    pub fn retarget(self: *Session, remote_ip: []const u8, remote_audio_port: u16, remote_video_port: ?u16) void {
+        self.remote_audio = resolveAddress(self.allocator, remote_ip, remote_audio_port) catch self.remote_audio;
+        if (self.video_sock != null) {
+            if (remote_video_port) |vp| {
+                self.remote_video = resolveAddress(self.allocator, remote_ip, vp) catch self.remote_video;
+            }
+        }
+    }
+
     /// Begin streaming. `remote_ip` is the peer's media address from SDP.
     pub fn start(self: *Session, remote_ip: []const u8, remote_audio_port: u16, remote_video_port: ?u16) !void {
         self.remote_audio = resolveAddress(self.allocator, remote_ip, remote_audio_port) catch {
@@ -1287,6 +1299,13 @@ pub const Endpoint = struct {
     reg_tag: []u8,
     registered: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     next_register_at: u64 = 0,
+    /// Set by the RX thread when a TCP/TLS connection is replaced with a call
+    /// still up; pump() then re-anchors the dialog on the new connection.
+    reanchor: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// An in-dialog INVITE of ours is waiting for its final response. A
+    /// re-INVITE that arrives meanwhile is glare (RFC 3261 14.1) and is
+    /// answered 491 instead of crossing the two offers.
+    reinvite_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     next_keepalive_at: u64 = 0,
 
     /// Why the last registration attempt failed, in words a frontend can show;
@@ -1605,6 +1624,21 @@ pub const Endpoint = struct {
             self.next_keepalive_at = now + @as(u64, self.cfg.server.keepalive_secs) * 1000;
             self.sendKeepalive();
         }
+        // After the re-registration above, tell the far end where the call is
+        // reachable now. Best effort: a server that ended the dialog at its
+        // side rejects this, and the call is left for the user to hang up.
+        if (self.reanchor.swap(false, .acq_rel)) self.reanchorCall();
+    }
+
+    fn reanchorCall(self: *Endpoint) void {
+        if (self.state != .active) return;
+        const session = self.session orelse return;
+        const dlg = if (self.dialog) |*d| d else return;
+        self.reinvite(dlg, session, session.isHeld()) catch |e| {
+            util.warn("call not re-established after reconnect: {s}", .{@errorName(e)});
+            return;
+        };
+        util.info("call re-established on the new signalling connection", .{});
     }
 
     fn sendKeepalive(self: *Endpoint) void {
@@ -2407,10 +2441,7 @@ pub const Endpoint = struct {
         const dlg = if (self.dialog) |*d| d else return error.NoActiveCall;
 
         const want = !session.isHeld();
-        self.reinvite(dlg, session, want) catch |e| {
-            util.err("{s} rejected: {s}", .{ if (want) "hold" else "resume", @errorName(e) });
-            return error.CallRejected;
-        };
+        self.reinvite(dlg, session, want) catch return error.CallRejected;
         util.info("{s}", .{if (want) "call on hold" else "call resumed"});
         return want;
     }
@@ -2419,6 +2450,55 @@ pub const Endpoint = struct {
     /// re-INVITE carries the RFC 4028 session timer when one is running, so
     /// the 200 OK re-arms it.
     fn reinvite(self: *Endpoint, dlg: *Dialog, session: *Session, held: bool) !void {
+        var resp = try self.reinviteTry(dlg, session, held);
+        if (resp.status == 491) {
+            // Glare: the far end had its own re-INVITE in flight. RFC 3261
+            // 14.1 says to wait a random 2.1-4 s and try again with a fresh
+            // CSeq. Runs on the caller's thread, never on the RX thread.
+            resp.deinit();
+            const wait_ms = 2100 + util.randomU32() % 1900;
+            util.info("re-INVITE glare: retrying in {d} ms", .{wait_ms});
+            std.Thread.sleep(@as(u64, wait_ms) * std.time.ns_per_ms);
+            resp = try self.reinviteTry(dlg, session, held);
+        }
+        defer resp.deinit();
+        if (resp.status != 200) {
+            // Name the outcome: a call that is gone (481), was cancelled
+            // (487) or timed out (408) needs a different answer from the
+            // user than a plain refusal, and a retry that stays 491 means
+            // the far end never gave way.
+            switch (resp.status) {
+                408 => util.err("re-INVITE timed out ({d} {s}): call left as it was", .{ resp.status, resp.reason }),
+                481 => util.err("re-INVITE refused: that dialog is gone ({d} {s})", .{ resp.status, resp.reason }),
+                487 => util.err("re-INVITE cancelled by the far end ({d} {s}): call left as it was", .{ resp.status, resp.reason }),
+                491 => util.err("re-INVITE still colliding after the retry ({d} {s})", .{ resp.status, resp.reason }),
+                else => util.err("re-INVITE rejected: {d} {s}", .{ resp.status, resp.reason }),
+            }
+            return error.CallRejected;
+        }
+        const contact = sip.Message.addressUri(&resp, "contact") orelse dlg.target_uri;
+        const ack = try self.buildAck(dlg.call_id, dlg.local_tag, dlg.remote_tag, dlg.remote_uri, contact, dlg.local_cseq);
+        defer self.allocator.free(ack);
+        self.sendRaw(ack) catch {};
+
+        session.setHeld(held);
+        if (sessionTimerInfo(&resp)) |timer| self.armSessionTimer(timer.secs, timer.we_refresh);
+    }
+
+    /// One in-dialog re-INVITE transaction, reporting a transaction timeout
+    /// (as opposed to a response) itself so the caller can leave the call as
+    /// it was with a message that says so.
+    fn reinviteTry(self: *Endpoint, dlg: *Dialog, session: *Session, held: bool) !sip.Message {
+        return self.reinviteOnce(dlg, session, held) catch |e| {
+            if (e == error.Timeout)
+                util.err("re-INVITE timed out: no answer, call left as it was", .{});
+            return e;
+        };
+    }
+
+    /// One in-dialog re-INVITE transaction. The pending flag makes an
+    /// overlapping inbound re-INVITE answer 491 rather than collide with it.
+    fn reinviteOnce(self: *Endpoint, dlg: *Dialog, session: *Session, held: bool) !sip.Message {
         const offer_sdp = try session.sdpOfferDirection(self.allocator, if (held) .sendonly else .sendrecv);
         defer self.allocator.free(offer_sdp);
 
@@ -2426,19 +2506,9 @@ pub const Endpoint = struct {
         const cseq = dlg.local_cseq;
         const raw = try self.buildReinvite(dlg, cseq, offer_sdp);
 
-        var resp = try self.transact(raw, .invite, cseq, 8000);
-        defer resp.deinit();
-        if (resp.status != 200) {
-            util.err("re-INVITE rejected: {d} {s}", .{ resp.status, resp.reason });
-            return error.CallRejected;
-        }
-        const contact = sip.Message.addressUri(&resp, "contact") orelse dlg.target_uri;
-        const ack = try self.buildAck(dlg.call_id, dlg.local_tag, dlg.remote_tag, dlg.remote_uri, contact, cseq);
-        defer self.allocator.free(ack);
-        self.sendRaw(ack) catch {};
-
-        session.setHeld(held);
-        if (sessionTimerInfo(&resp)) |timer| self.armSessionTimer(timer.secs, timer.we_refresh);
+        self.reinvite_pending.store(true, .release);
+        defer self.reinvite_pending.store(false, .release);
+        return self.transact(raw, .invite, cseq, 8000);
     }
 
     /// Refresh the session (RFC 4028): the same re-INVITE, sent exactly when
@@ -2979,6 +3049,10 @@ pub const Endpoint = struct {
                     resp.deinit();
                     continue;
                 }
+                // RFC 3261 17.1.1.3: a non-2xx final response to an INVITE
+                // ends the transaction only once it has been ACKed, so the
+                // ACK is sent here rather than by each caller.
+                if (method == .invite and resp.status >= 300) self.ackRefused(raw, &resp);
                 return resp;
             }
             if (self.stream == null and util.monoMs() >= resend_at and attempts < 6) {
@@ -2988,6 +3062,39 @@ pub const Endpoint = struct {
             }
         }
         return error.Timeout;
+    }
+
+    /// ACK a refused INVITE. Unlike the ACK after a 2xx, this one belongs to
+    /// the INVITE transaction: it reuses the INVITE's Via branch and CSeq
+    /// number, and takes only the To tag from the response (RFC 3261
+    /// 17.1.1.3). A far end that does not get it retransmits the refusal
+    /// until its timer F fires.
+    fn ackRefused(self: *Endpoint, invite_raw: []const u8, resp: *const sip.Message) void {
+        var invite = sip.parse(self.allocator, invite_raw) catch return;
+        defer invite.deinit();
+        if (!invite.is_request) return;
+
+        var b = sip.Builder.init(self.allocator);
+        defer b.deinit();
+        b.startRequest(.ack, invite.uri) catch return;
+        for (invite.headers) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, "To")) {
+                b.header("To", resp.get("to") orelse h.value) catch return;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "CSeq")) {
+                const cs = invite.getCSeq() orelse return;
+                b.headerFmt("CSeq", "{d} ACK", .{cs.number}) catch return;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "Content-Type") or
+                std.ascii.eqlIgnoreCase(h.name, "Content-Length"))
+            {
+                continue;
+            } else {
+                b.header(h.name, h.value) catch return;
+            }
+        }
+        b.header("Content-Length", "0") catch return;
+        const ack = b.finish() catch return;
+        defer self.allocator.free(ack);
+        self.sendRaw(ack) catch {};
     }
 
     fn waitResponse(self: *Endpoint, method: sip.Method, cseq: u32, timeout_ms: u64) ?sip.Message {
@@ -3117,6 +3224,9 @@ pub const Endpoint = struct {
 
             self.last_rx_ms = util.monoMs();
             self.registered.store(false, .release);
+            // The call, if any, kept its RTP socket and session through the
+            // drop; pump() re-registers and then re-anchors the dialog.
+            self.reanchor.store(true, .release);
             self.next_register_at = if (self.cfg.server.register) util.monoMs() else 0;
             self.next_keepalive_at = util.monoMs() + @as(u64, self.cfg.server.keepalive_secs) * 1000;
             util.info("signalling reconnected ({s} {s}:{d})", .{ self.transport_kind.name(), self.local_ip, self.sip_port });
@@ -3201,7 +3311,93 @@ pub const Endpoint = struct {
         }
     }
 
+    /// The live dialog an in-dialog INVITE belongs to: same Call-ID and a To
+    /// tag equal to ours. Either the active call or the one parked behind it
+    /// can be addressed; anything else is a new call.
+    const ReinviteTarget = struct { dialog: *Dialog, session: *Session };
+
+    fn reinviteTarget(self: *Endpoint, msg: *sip.Message) ?ReinviteTarget {
+        const call_id = msg.get("call-id") orelse return null;
+        const to_tag = sip.headerParam(msg.get("to") orelse "", "tag") orelse return null;
+        if (self.dialog) |*d| {
+            if (self.session) |s| {
+                if (dialogClaimed(d, call_id, to_tag)) return .{ .dialog = d, .session = s };
+            }
+        }
+        if (self.parked) |*p| {
+            if (dialogClaimed(&p.dialog, call_id, to_tag)) return .{ .dialog = &p.dialog, .session = p.session };
+        }
+        return null;
+    }
+
+    /// Answer a re-INVITE inside a call that is already up. The far end may
+    /// hold or resume us, or move its media address; the call's codec is
+    /// settled, so an offer that drops it is refused rather than tearing the
+    /// media threads down and rebuilding them mid-call.
+    fn handleReinvite(self: *Endpoint, raw: []const u8, msg: *sip.Message, target: ReinviteTarget) void {
+        const dlg = target.dialog;
+        const session = target.session;
+
+        // Our own re-INVITE is still in flight: the two offers would cross, so
+        // hold the peer off with 491 and let it retry (RFC 3261 14.1).
+        if (self.reinvite_pending.load(.acquire)) {
+            self.respondSimple(msg, 491, "Request Pending");
+            util.info("re-INVITE refused as glare (ours is pending)", .{});
+            return;
+        }
+
+        var offer = sdp.parse(self.allocator, msg.body) catch {
+            self.respondSimple(msg, 488, "Not Acceptable Here");
+            return;
+        };
+        defer sdp.deinitSession(self.allocator, &offer);
+
+        if (!offerKeepsCodec(offer, session.kind)) {
+            self.respondSimple(msg, 488, "Not Acceptable Here");
+            util.info("re-INVITE refused: offer drops the call's codec", .{});
+            return;
+        }
+        const theirs = offer.audio.?;
+
+        const negotiated = (session.sdpAnswer(self.allocator, offer) catch null) orelse {
+            self.respondSimple(msg, 488, "Not Acceptable Here");
+            return;
+        };
+        defer self.allocator.free(negotiated.sdp);
+
+        // Echo a running session timer and take over refreshing, the same way
+        // answering a call does.
+        const timer: ?u32 = if (sessionTimerInfo(msg)) |t| t.secs else null;
+        const resp = self.buildResponse(raw, 200, "OK", "application/sdp", negotiated.sdp, null, timer) catch return;
+        defer self.allocator.free(resp);
+        self.sendRaw(resp) catch {};
+        if (timer) |secs| self.armSessionTimer(secs, true);
+
+        if (offer.connection_ip) |ip|
+            session.retarget(ip, theirs.port, if (offer.video) |v| v.port else null);
+
+        // A peer that offers sendonly/inactive has stopped hearing us; a
+        // sendrecv offer resumes the call.
+        const held = theirs.direction != .sendrecv;
+        session.setHeld(held);
+
+        // RFC 3261 12.2.1.2: the Contact header is the new remote target.
+        if (sip.Message.addressUri(msg, "contact")) |contact| {
+            if (!std.mem.eql(u8, contact, dlg.target_uri)) {
+                const copy = self.allocator.dupe(u8, contact) catch return;
+                self.allocator.free(dlg.target_uri);
+                dlg.target_uri = copy;
+            }
+        }
+
+        util.info("re-INVITE accepted: {s}", .{if (held) "call on hold" else "call resumed"});
+    }
+
     fn handleInvite(self: *Endpoint, raw: []const u8, src: net.Address, msg: *sip.Message) void {
+        if (self.reinviteTarget(msg)) |target| {
+            self.handleReinvite(raw, msg, target);
+            return;
+        }
         const call_id = msg.get("call-id") orelse "";
 
         self.mutex.lock();
@@ -3334,6 +3530,20 @@ pub const Endpoint = struct {
 
 // --- helpers ----------------------------------------------------------------
 
+/// Whether an in-dialog request addresses DLG: the Call-ID matches and its To
+/// tag is the one we put on the dialog.
+fn dialogClaimed(dlg: *const Dialog, call_id: []const u8, to_tag: []const u8) bool {
+    return std.mem.eql(u8, dlg.call_id, call_id) and std.mem.eql(u8, dlg.local_tag, to_tag);
+}
+
+/// A re-offer can move the media address or change direction, but the call's
+/// codec is already built into its media threads: an offer without it is
+/// refused instead of being renegotiated mid-call.
+fn offerKeepsCodec(offer: sdp.Session, kind: codec.Kind) bool {
+    const stream = offer.audio orelse return false;
+    return stream.hasKind(kind);
+}
+
 /// RFC 4028 `Session-Expires` (the compact form is `x`) on a request or
 /// response. `we_refresh` reads the `refresher` parameter as seen from the
 /// original INVITE: `uac` means the caller, which is us after `placeCall`.
@@ -3461,6 +3671,42 @@ test "session timer headers" {
     defer msg3.deinit();
     try std.testing.expect(sessionTimerInfo(&msg3) == null);
     try std.testing.expect(sessionMinSe(&msg3) == null);
+}
+
+test "an in-dialog INVITE is claimed by call-id and our To tag" {
+    var dlg: Dialog = undefined;
+    dlg.call_id = @constCast("abc123");
+    dlg.local_tag = @constCast("ourtag");
+
+    try std.testing.expect(dialogClaimed(&dlg, "abc123", "ourtag"));
+    // A new INVITE (no To tag, different Call-ID) is not this dialog.
+    try std.testing.expect(!dialogClaimed(&dlg, "other", "ourtag"));
+    try std.testing.expect(!dialogClaimed(&dlg, "abc123", "theirtag"));
+}
+
+test "a re-offer must keep the call's codec" {
+    const allocator = std.testing.allocator;
+    const sdp_text =
+        "v=0\r\n" ++
+        "o=- 1 1 IN IP4 127.0.0.1\r\n" ++
+        "s=test\r\n" ++
+        "c=IN IP4 127.0.0.1\r\n" ++
+        "t=0 0\r\n" ++
+        "m=audio 4000 RTP/AVP 0\r\n" ++
+        "a=rtpmap:0 PCMU/8000\r\n" ++
+        "a=sendonly\r\n";
+    var offer = try sdp.parse(allocator, sdp_text);
+    defer sdp.deinitSession(allocator, &offer);
+
+    try std.testing.expect(offerKeepsCodec(offer, .pcmu));
+    try std.testing.expect(!offerKeepsCodec(offer, .opus));
+
+    var no_audio = try sdp.parse(allocator, "v=0\r\n" ++
+        "o=- 1 1 IN IP4 127.0.0.1\r\n" ++
+        "s=test\r\n" ++
+        "t=0 0\r\n");
+    defer sdp.deinitSession(allocator, &no_audio);
+    try std.testing.expect(!offerKeepsCodec(no_audio, .pcmu));
 }
 
 test "address helpers" {

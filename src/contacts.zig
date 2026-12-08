@@ -55,7 +55,47 @@ pub fn parse(allocator: std.mem.Allocator, body: []const u8) ![]Entry {
     } else {
         try parseLines(allocator, &out, text);
     }
+    try dedupeByNumber(allocator, &out);
     return out.toOwnedSlice();
+}
+
+const NumberContext = struct {
+    pub fn hash(_: NumberContext, key: []const u8) u64 {
+        var h = std.hash.Wyhash.init(0);
+        var buf: [64]u8 = undefined;
+        var i: usize = 0;
+        while (i < key.len) : (i += buf.len) {
+            const n = @min(buf.len, key.len - i);
+            h.update(std.ascii.lowerString(buf[0..n], key[i .. i + n]));
+        }
+        return h.final();
+    }
+
+    pub fn eql(_: NumberContext, a: []const u8, b: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(a, b);
+    }
+};
+
+/// Keep the first entry for each number, as `appendEntry` used to do with a
+/// scan of everything already collected. A PBX directory repeats numbers (one
+/// line per label) and the one this was tried against holds 41010 entries, so
+/// that scan made loading it quadratic: 12 s for one `contacts` listing.
+fn dedupeByNumber(allocator: std.mem.Allocator, list: *std.ArrayList(Entry)) !void {
+    var seen = std.HashMap([]const u8, void, NumberContext, 80).init(allocator);
+    defer seen.deinit();
+
+    var keep: usize = 0;
+    for (list.items) |entry| {
+        const gop = try seen.getOrPut(entry.number);
+        if (gop.found_existing) {
+            var dropped = entry;
+            dropped.deinit(allocator);
+            continue;
+        }
+        list.items[keep] = entry;
+        keep += 1;
+    }
+    list.shrinkRetainingCapacity(keep);
 }
 
 fn stripBom(body: []const u8) []const u8 {
@@ -488,10 +528,6 @@ fn appendEntry(
         name = std.mem.trim(u8, name[0..std.mem.indexOfAny(u8, name, "\r\n").?], " \t");
     }
 
-    for (out.items) |existing| {
-        if (std.ascii.eqlIgnoreCase(existing.number, number)) return;
-    }
-
     const number_copy = try allocator.dupe(u8, number);
     errdefer allocator.free(number_copy);
     const name_copy = try allocator.dupe(u8, if (name.len == 0) number else name);
@@ -583,6 +619,7 @@ pub const Book = struct {
             const number = stringField(obj, "number") orelse continue;
             try appendEntry(self.allocator, &self.entries, name, number);
         }
+        try dedupeByNumber(self.allocator, &self.entries);
     }
 
     pub fn save(self: *Book) !void {
@@ -802,4 +839,19 @@ test "cache round trip and lookup" {
     try std.testing.expectEqualStrings("102", again.find("BOB").?.number);
     try std.testing.expectEqualStrings("102", again.find("o").?.number);
     try std.testing.expect(again.find("nobody") == null);
+}
+
+test "a number listed twice is kept once, first line wins" {
+    const allocator = std.testing.allocator;
+    const entries = try parse(allocator,
+        \\[{"name":"Ada (work)","number":"101"},{"name":"Ada (home)","number":"101"},{"name":"Ada","number":"102"}]
+    );
+    defer {
+        for (entries) |*e| e.deinit(allocator);
+        allocator.free(entries);
+    }
+
+    try std.testing.expectEqual(@as(usize, 2), entries.len);
+    try std.testing.expectEqualStrings("Ada (work)", entries[0].name);
+    try std.testing.expectEqualStrings("102", entries[1].number);
 }

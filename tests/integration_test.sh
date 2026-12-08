@@ -504,6 +504,9 @@ sleep 0.6
 check "call waiting exits cleanly" "$?"
 grep -q "call waiting from 1004" "$tmp8/call.log"; check "the second INVITE rings as call waiting" "$?"
 grep -q "re-INVITE in dialog, direction sendonly" "$tmp8/server.log"; check "answering puts the first call on hold" "$?"
+grep -q "sent parked re-INVITE (hold)" "$tmp8/server.log"; check "the server re-INVITEs the parked call" "$?"
+grep -q "parked re-INVITE answered 200" "$tmp8/server.log"; check "the parked call's re-INVITE is answered, not refused" "$?"
+grep -q "re-INVITE accepted: call on hold" "$tmp8/call.log"; check "the dialer applies the hold to the parked call" "$?"
 grep -q "re-INVITE in dialog, direction sendrecv" "$tmp8/server.log"; check "hanging up resumes the first call" "$?"
 grep -q "call resumed (1002)" "$tmp8/call.log"; check "the dialer reports the resumed call" "$?"
 grep -q "cannot swap: no call waiting" "$tmp8/call.log"; check "swap refuses when nothing waits" "$?"
@@ -578,7 +581,7 @@ import json, sys
 
 doc = json.load(open(sys.argv[1]))
 assert doc["ok"] is True, doc
-assert doc["version"] == "0.1.1", doc
+assert doc["version"] == "0.2.1", doc
 names = [section["name"] for section in doc["sections"]]
 assert names[:2] == ["config", "network"], names
 network = doc["sections"][1]["checks"][0]
@@ -744,6 +747,200 @@ grep -q "at that rate a 10-turn call is about " "$tmp12/doctor_ai.log"
 check "and turns that timing into a per-call estimate" "$?"
 grep -q "transcriber probe" "$tmp12/doctor_plain.log"
 [ "$?" -eq 1 ]; check "the transcriber probe runs only when asked" "$?"
+
+# Hold has two audio halves that only the real media path can show: the peer's
+# RTP keeps arriving (and is counted) but has to be written as silence, and the
+# microphone keeps capture running but nothing may go out to the peer. Both
+# stand-ins are already here: the fake server streams its tone, and `parec`
+# keeps a real outgoing stream going.
+echo "== hold silences the peer and stops sending audio =="
+tmp13="/tmp/voipdialer-e2e-hold"
+rm -rf "$tmp13" && mkdir -p "$tmp13/bin"
+cp "$tmp12/bin/parec" "$tmp13/bin/parec"
+
+sed -e 's/local_port = 25070/local_port = 25890/' \
+    -e 's/port = 25060/port = 25880/' \
+    -e 's/^capture = false/capture = true/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-hold/data#' \
+    "$tmp/dialer.toml" > "$tmp13/dialer.toml"
+
+COUNT_CLIENT_RTP=1 python3 "$here/tests/fake_sip_server.py" 25880 > "$tmp13/server.log" 2>&1 &
+server13_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid $server13_pid 2>/dev/null' EXIT
+sleep 0.6
+
+# Hold for two seconds, long enough for a 1 s silent stretch to be unambiguous
+# in the recording. `ipc` carries `hold` (a toggle), which the call loop does
+# not, and its state line is the panel's own `held` field.
+( sleep 1; echo "call 1002"; sleep 3; echo "hold"; sleep 0.5; echo "status"; sleep 1.5; echo "hold"; sleep 0.5; echo "hangup"; sleep 1; echo "quit" ) \
+    | PATH="$tmp13/bin:$PATH" "$bin" --config "$tmp13/dialer.toml" ipc > "$tmp13/ipc.log" 2>&1
+check "the hold call exits cleanly" "$?"
+grep -q "call on hold" "$tmp13/ipc.log"; check "the dialer reports the hold" "$?"
+grep -q "call resumed" "$tmp13/ipc.log"; check "the dialer reports the resume" "$?"
+grep -q '"state":"active".*"held":true' "$tmp13/ipc.log"; check "the state line the panel reads carries held" "$?"
+awk '/"held":true/{seen=1} seen && /"state":"active".*"held":false/{found=1} END{exit !found}' "$tmp13/ipc.log"
+check "the state line drops held again on resume" "$?"
+grep -q "re-INVITE in dialog, direction sendonly" "$tmp13/server.log"; check "hold is a sendonly re-INVITE" "$?"
+grep -q "re-INVITE in dialog, direction sendrecv" "$tmp13/server.log"; check "resume is a sendrecv re-INVITE" "$?"
+
+# What the client sent: the hold has to cut the outgoing stream, and the resume
+# has to bring it back. The stand-in microphone runs unpaced, so the counts are
+# rates rather than seconds: a handful of frames can be in flight when the
+# offer arrives, but two seconds of a running stream could only be a large
+# fraction of what the same stream sent before the hold.
+rtp=$(python3 - "$tmp13/server.log" <<'PY'
+import re, sys
+
+text = open(sys.argv[1]).read()
+bounds = {name: int(n) for name, n in re.findall(r"client RTP (before hold|during hold|total): (\d+)", text)}
+if len(bounds) != 3:
+    print("missing counts", bounds)
+    sys.exit(1)
+bounds["held"] = bounds["during hold"] - bounds["before hold"]
+bounds["resumed"] = bounds["total"] - bounds["during hold"]
+print("  ".join(f"{k}={v}" for k, v in bounds.items()))
+sys.exit(
+    0
+    if bounds["before hold"] >= 1000
+    and bounds["held"] <= bounds["before hold"] // 100
+    and bounds["resumed"] >= 1000
+    else 1
+)
+PY
+)
+[ "$?" -eq 0 ]; check "no RTP goes out while held, and it comes back on resume ($rtp)" "$?"
+
+wav13=$(ls "$tmp13"/data/recordings/*.wav 2>/dev/null | head -1)
+if [ -n "${wav13:-}" ]; then
+    python3 - "$wav13" <<'PY'
+import struct, sys, wave
+
+w = wave.open(sys.argv[1])
+if w.getnchannels() != 2:
+    print("  not stereo")
+    sys.exit(1)
+rate = w.getframerate()
+frames = w.readframes(w.getnframes())
+samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+peer = samples[1::2]  # the right channel carries what the far end sent
+block = max(rate // 10, 1)  # 100 ms
+peaks = [max(abs(s) for s in peer[i:i + block]) for i in range(0, len(peer) - block + 1, block)]
+
+best_start, best_len, run = 0, 0, 0
+for i, p in enumerate(peaks):
+    run = run + 1 if p < 100 else 0
+    if run > best_len:
+        best_start, best_len = i - run + 1, run
+before = any(p > 1000 for p in peaks[:best_start])
+after = any(p > 1000 for p in peaks[best_start + best_len:])
+print("  peer blocks=%d longest silence=%.1fs at %.1fs tone before=%s after=%s"
+      % (len(peaks), best_len / 10, best_start / 10, before, after))
+sys.exit(0 if best_len >= 10 and before and after else 1)
+PY
+    check "the peer's audio is recorded as silence while held, and comes back" "$?"
+else
+    check "the peer's audio is recorded as silence while held, and comes back" "1"
+fi
+
+# RFC 4028: a session timer is refreshed with an in-dialog re-INVITE that
+# repeats the current direction, so a call held longer than the timer must keep
+# offering `sendonly` - a refresh that offered `sendrecv` would quietly resume
+# the audio, and a timer nobody refreshes would end a perfectly good call.
+# The client offers 1800 s, so the fake server answers with 4 s instead.
+echo "== a session timer refreshes a held call without resuming it =="
+tmp14="/tmp/voipdialer-e2e-timer"
+rm -rf "$tmp14" && mkdir -p "$tmp14"
+sed -e 's/local_port = 25070/local_port = 25910/' \
+    -e 's/port = 25060/port = 25900/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-timer/data#' \
+    "$tmp/dialer.toml" > "$tmp14/dialer.toml"
+
+SESSION_TIMER=4 python3 "$here/tests/fake_sip_server.py" 25900 > "$tmp14/server.log" 2>&1 &
+server14_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid $server13_pid $server14_pid 2>/dev/null' EXIT
+sleep 0.6
+
+# The timer fires at half the interval: one refresh before the hold, then the
+# hold itself, then another refresh while held.
+( sleep 1; echo "call 1002"; sleep 3; echo "hold"; sleep 3; echo "hangup"; sleep 1; echo "quit" ) \
+    | "$bin" --config "$tmp14/dialer.toml" ipc > "$tmp14/ipc.log" 2>&1
+check "the timed call exits cleanly" "$?"
+grep -q "session timer: 4;refresher=uac" "$tmp14/server.log"; check "the server answered with the short timer" "$?"
+python3 - "$tmp14/server.log" <<'PY'
+import re, sys
+
+text = open(sys.argv[1]).read()
+directions = re.findall(r"re-INVITE in dialog, direction (\w+)", text)
+print("  re-INVITE directions:", " ".join(directions))
+try:
+    first_hold = directions.index("sendonly")
+except ValueError:
+    sys.exit(1)
+# A refresh before the hold proves the timer was running at all; a second
+# sendonly after it proves the refresh repeated the held direction, and no
+# sendrecv afterwards proves the refresh did not resume the audio.
+ok = "sendrecv" in directions[:first_hold] and "sendonly" in directions[first_hold + 1:] and "sendrecv" not in directions[first_hold + 1:]
+sys.exit(0 if ok else 1)
+PY
+check "a refresh runs before the hold, repeats sendonly while held, never resumes" "$?"
+grep -q "session timer expired" "$tmp14/ipc.log"
+[ "$?" -eq 1 ]; check "the timer never expires the held call" "$?"
+grep -q "BYE" "$tmp14/server.log"; check "the held call still ends with a BYE" "$?"
+
+# RFC 3261 17.1.1.3: a refused INVITE ends its transaction only once it is
+# ACKed, so a UDP far end that does not get the ACK keeps retransmitting the
+# refusal. The server here resends it every 500 ms until the ACK arrives.
+echo "== a refused call is ACKed, so the refusal stops being retransmitted =="
+tmp15="/tmp/voipdialer-e2e-refused"
+rm -rf "$tmp15" && mkdir -p "$tmp15"
+sed -e 's/local_port = 25070/local_port = 25930/' \
+    -e 's/port = 25060/port = 25920/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-refused/data#' \
+    "$tmp/dialer.toml" > "$tmp15/dialer.toml"
+
+REJECT_CALL=486 python3 "$here/tests/fake_sip_server.py" 25920 > "$tmp15/server.log" 2>&1 &
+server15_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid $server13_pid $server14_pid $server15_pid 2>/dev/null' EXIT
+sleep 0.6
+
+timeout 20 "$bin" --config "$tmp15/dialer.toml" call 1002 </dev/null > "$tmp15/call.log" 2>&1
+rc=$?
+[ "$rc" -eq 1 ]; check "the refused call exits 1" "$?"
+grep -q "call rejected: 486 Busy Here" "$tmp15/call.log"; check "the client names the refusal" "$?"
+grep -q "call refused 486 Busy Here" "$tmp15/server.log"; check "the server refused it" "$?"
+grep -q "ACK for the refused INVITE (cseq" "$tmp15/server.log"; check "the refusal was ACKed" "$?"
+grep -q "retransmissions: 0" "$tmp15/server.log"
+[ "$?" -eq 0 ] && ! grep -q "retransmitted the refusal" "$tmp15/server.log"
+check "the ACK arrived before any retransmission" "$?"
+
+# The same ACK inside a dialog: a refresh the far end refuses with 491 is a
+# glare, so the client waits 2.1-4 s and retries with a fresh CSeq.
+echo "== a session refresh refused 491 is retried, not lost =="
+tmp16="/tmp/voipdialer-e2e-rretry"
+rm -rf "$tmp16" && mkdir -p "$tmp16"
+sed -e 's/local_port = 25070/local_port = 25950/' \
+    -e 's/port = 25060/port = 25940/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-rretry/data#' \
+    "$tmp/dialer.toml" > "$tmp16/dialer.toml"
+
+REFRESH_491=1 SESSION_TIMER=4 python3 "$here/tests/fake_sip_server.py" 25940 > "$tmp16/server.log" 2>&1 &
+server16_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid $server13_pid $server14_pid $server15_pid $server16_pid 2>/dev/null' EXIT
+sleep 0.6
+
+( sleep 1; echo "call 1002"; sleep 8; echo "status"; sleep 1; echo "hangup"; sleep 1; echo "quit" ) \
+    | "$bin" --config "$tmp16/dialer.toml" ipc > "$tmp16/ipc.log" 2>&1
+check "the retried call exits cleanly" "$?"
+grep -q "refresh answered 491" "$tmp16/server.log"; check "the server refused the refresh" "$?"
+grep -q "re-INVITE glare: retrying in" "$tmp16/ipc.log"; check "the client waits and retries" "$?"
+grep -q "ACK for the refused INVITE (cseq" "$tmp16/server.log"; check "the refused refresh was ACKed" "$?"
+refused=$(sed -n 's/.*refresh answered 491 (cseq \([0-9]*\)).*/\1/p' "$tmp16/server.log" | head -1)
+retried=$(sed -n 's/.*re-INVITE accepted (cseq \([0-9]*\)).*/\1/p' "$tmp16/server.log" | head -1)
+[ -n "$refused" ] && [ -n "$retried" ] && [ "$retried" -gt "$refused" ]
+check "the retry used a fresh CSeq ($refused -> $retried)" "$?"
+grep -q "session timer expired" "$tmp16/ipc.log"
+[ "$?" -eq 1 ]; check "the timer never expired the call" "$?"
+grep -q "BYE" "$tmp16/server.log"; check "BYE still ended the call" "$?"
 
 echo
 echo "total passed: $pass   failed: $fail"

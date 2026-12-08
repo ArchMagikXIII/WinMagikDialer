@@ -9,7 +9,7 @@
 # it uses), and Arch's `zig` moves ahead, so a source build would break for
 # reasons that have nothing to do with this package.
 pkgname=voipdialer-bin
-pkgver=0.1.1
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="SIP softphone in Zig: calls, texts, recording and AI call summaries"
 arch=(x86_64 aarch64)
@@ -25,8 +25,8 @@ optdepends=(
 )
 source_x86_64=("voipdialer-$pkgver-x86_64-linux-gnu.tar.gz::$url/releases/download/v$pkgver/voipdialer-$pkgver-x86_64-linux-gnu.tar.gz")
 source_aarch64=("voipdialer-$pkgver-aarch64-linux-gnu.tar.gz::$url/releases/download/v$pkgver/voipdialer-$pkgver-aarch64-linux-gnu.tar.gz")
-sha256sums_x86_64=('49bd4456188ce160950cdf8ff2073130118379394b011cee360eb8ed8f85a235')
-sha256sums_aarch64=('81ee8757b9adf7951b00d27fab0cd9a192791f84cceaed2f3216f6fe0258b563')
+sha256sums_x86_64=('49ba2bd79421361b7bdaacf412e5e521b0e48f3122bdaca1337bd744864dc5cd')
+sha256sums_aarch64=('aeb6bdec122709090d4d0994e60519dd5456918a17950896912abfd294e90951')
 
 package() {
     case "$CARCH" in

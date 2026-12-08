@@ -5,7 +5,7 @@ changed most recently, how it was verified, and what is known to be missing.
 User-facing documentation lives in `README.md`; this file is the record of
 decisions and state.
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-08.
 
 ## Build and test
 
@@ -13,13 +13,13 @@ Last updated: 2026-12-07.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 133 tests passed"
-bash tests/integration_test.sh  # 100 checks, fake UDP SIP server
-bash tests/tcp_test.sh          # 49 checks, TCP/TLS/Opus/SRTP/reconnect
+zig test src/main.zig -lc       # same tests, prints "All 140 tests passed"
+bash tests/integration_test.sh  # 135 checks, fake UDP SIP server
+bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 72 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
-bash tests/gui_smoke.sh         # 8 checks, real clicks/keys into the panel
+bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
 packaging/make-dist.sh          # release tarballs for four targets + SHA256SUMS
@@ -42,7 +42,307 @@ when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: local transcription, no API key needed (complete)
+## Latest increment: an inbound re-INVITE is applied, not refused (complete)
+
+Every in-dialog re-INVITE used to be answered `488 Not Acceptable`, whatever
+it offered. Hold/resume and session refreshes were only ever sent by us, so a
+remote hold, a resume from the far end, or a PBX moving the media address
+mid-call all looked like a failed call to the other side.
+
+### Only the dialog we own
+
+`reinviteTarget()` claims an INVITE when its Call-ID and To tag equal a live
+dialog's, before the busy check, so a re-offer does not race the call-waiting
+slots. Both the active call and the one parked behind it are live, so either
+can be addressed; `dialogClaimed()` is the whole rule (Call-ID plus our To
+tag) and has a unit test of its own.
+
+### What is taken from the offer
+
+The call's codec is settled (the codec object and the media threads are
+built around it), so an offer that no longer contains it is refused by
+`offerKeepsCodec()` instead of being rebuilt mid-call. Otherwise
+`Session.sdpAnswer` produces the answer
+we send, `Session.retarget()` moves `remote_audio`/`remote_video` to the
+offer's address and port without touching the sockets or threads, `sendonly`
+and `inactive` mark the call held, `sendrecv` resumes it, an echoed
+`Session-Expires` re-arms the timer with us as refresher, and the Contact
+header replaces `dlg.target_uri` (RFC 3261 12.2.1.2). The 200 goes out through
+the same `buildResponse` as an answered call, so it carries Contact/Allow.
+
+### Glare: two re-INVITEs at once
+
+`reinviteOnce()` wraps our own re-INVITE transaction in the
+`reinvite_pending` atomic. An in-dialog INVITE that arrives while it is set
+cannot be applied without crossing offers, so `handleReinvite()` answers
+`491 Request Pending` (RFC 3261 14.1). On the other side, a `491` returned to
+our re-INVITE is not a failure: `reinvite()` waits a random 2.1-4 s and sends
+a fresh transaction with the next CSeq. The wait runs on the thread that
+asked for the re-INVITE (the command thread, or the pump for re-anchoring and
+session refresh), never on the RX thread, so incoming signalling is still
+read while it waits.
+
+### A refused re-INVITE says why
+
+A re-INVITE that does not end in 200 used to print one generic line, so a
+call the far end had already ended (`481`), an offer it cancelled (`487`) and
+one it never answered (the transaction timeout, or a `408`) read the same.
+`reinvite()` now names the cause: `408`/timeout and `487` say the call is left
+as it was, `481` says the dialog is gone, and a retry that comes back `491`
+again says the far end never gave way. `reinviteTry()` reports the timeout so
+the caller does not also print the error name, and `toggleHold()` no longer
+adds its own "rejected: CallRejected" line on top.
+
+### A refused INVITE is ACKed
+
+Only a `200` was ever acknowledged. Every other final answer to an INVITE we
+sent - `486 Busy Here`, `487`, `488`, `491`, and the `401`/`407` challenge
+that starts an authenticated call - was left unacknowledged, though RFC 3261
+17.1.1.3 makes that ACK part of the INVITE transaction. Over TCP the far end
+simply gave up; over UDP it retransmitted the refusal until its timer F
+fired, and with it the whole transaction stayed open. `transact()` now sends
+the ACK itself, before it hands the response back, so every caller (initial
+call, re-anchor, hold/resume, session refresh) is covered by one change.
+`ackRefused()` copies the INVITE's header block and rewrites only what differs
+for a non-2xx ACK: the request line becomes `ACK`, the CSeq method becomes
+`ACK`, and the To tag comes from the response. The Via branch and the CSeq
+number stay the INVITE's, which is what makes it the same transaction; a new
+branch (what `buildAck()` does for the 2xx case) would be wrong here. The body
+and its `Content-Type` are dropped and `Content-Length: 0` is sent instead.
+
+### Checking hold on a real PBX
+
+Everything above is exercised against the fake servers, which answer the way
+the RFC says they may. A PBX is worth a pass by hand, and these are the
+things to look at:
+
+- `hold` then `status`: the far end's `200 OK` should carry SDP, and the call
+  shows `held: yes`. A `488` here means the PBX refused the
+  `a=sendonly` offer, which is the PBX's policy, not a parse failure.
+- The far end answers with `a=recvonly` (normal) or `a=inactive` (PBX-side
+  hold): both are accepted. This side stops sending as soon as `hold`
+  succeeds either way; it does not follow the answer's direction.
+- `resume`: the re-offer is `a=sendrecv` and the audio path has to come back
+  on both channels. A PBX that keeps its own hold instead answers `200` with
+  `a=sendonly`, and this build still marks the call resumed.
+- While held, incoming RTP is counted (`media: in ...`) but played and
+  recorded as silence, so a PBX that holds by playing music-on-hold is not
+  heard and the MOH does not land in the recording. Conversely, the peer we
+  put on hold hears silence from us, not MOH: the music has to come from the
+  PBX, which only happens when the PBX, not this dialer, is doing the
+  holding. Both halves are covered automatically now (see the integration
+  case below): the fake server counts the client's RTP across a hold, and the
+  recorded right channel has to go silent and then come back.
+- A `491` to `hold` retries after 2.1-4 s with a new CSeq; if it keeps
+  coming back, the far end never released its own re-INVITE and the call is
+  left as it was. A `491` to a session refresh does the same, so a refresh can
+  lose the glare race without losing the call.
+- A refused call (`486 Busy Here`, say) is ACKed by the INVITE transaction
+  itself, not by the ACK that follows a `200`, so the PBX stops retransmitting
+  the refusal.
+- With a session timer running, the refresh is an in-dialog re-INVITE that
+  repeats the current direction (`sendonly` while held), so a long hold is
+  not dropped by a timer in either direction.
+
+### Verification (2026-12-07)
+
+- `zig build`, `zig fmt --check src/` clean.
+- `tests/tcp_test.sh`: 124 checks, 0 failed. The fake server sends a
+  `sendonly` re-INVITE two seconds into a call, ACKs the 200 and logs it; the
+  checks cover the accepted hold, the SDP answer, `held: yes` in `status`, and
+  that a later BYE still ends the call normally. Three more send an offer
+  with only Opus on a PCMU call: it must come back `488`, be logged, and leave
+  the call up. Eight drive glare: the server drops the connection, then crosses
+  the re-anchor re-INVITE with one of its own. The caller answers that `491`,
+  waits, retries with a new CSeq, and the retry re-anchors the call. Six
+  more refuse the re-anchor with `487`: the client names the cancellation, the
+  re-anchor is reported failed, and the call stays up until BYE. A last case
+  (`IGNORE_REINVITE=1`) swallows the re-anchor re-INVITE entirely: the
+  transaction has to run into its 8 s timeout, print `re-INVITE timed out: no
+  answer`, report the re-anchor failed with the error name and not claim the
+  call was re-established, with the call still active, unheld and BYE-able.
+  Ten more (2026-12-08) answer a 4 s `SESSION_TIMER`, so the caller's refresh
+  fires two seconds into the call, and `REFRESH_GLARE=1` makes the server
+  withhold that refresh and cross it with a `sendonly` offer of its own. The
+  caller signs its own offer as pending (`re-INVITE refused as glare (ours is
+  pending)`), so the far end's offer is refused `491`; the server then answers
+  the withheld refresh, ACKs it, and retries its hold 1.5 s later, which the
+  caller accepts. `status` says `held:       yes`, the timer keeps refreshing
+  the now-held call over the same connection (`caller's re-INVITE
+  (sendonly)`), nothing times out, and BYE still ends the call.
+  Nine more (2026-12-08) refuse the caller's `sendrecv` session refresh once
+  with `491` (`REFRESH_491=1`), the far end's own offer being in flight: the
+  client logs `re-INVITE glare: retrying in`, waits the random 2.1-4 s, and
+  retries with a higher CSeq, which the server accepts and logs as `caller's
+  re-INVITE (sendrecv) cseq N`. No `session refresh failed` is logged, the
+  re-armed timer sends at least one further refresh, `status` still says
+  `state:      active` without the hold, nothing expires, and BYE ends it.
+  Refusals are checked for their ACK too (2026-12-08): the fake server now
+  records the CSeq it refused and logs `ACK for the refused INVITE (cseq N)`
+  when an ACK with that number arrives, and the cases assert it for the `487`,
+  both glare `491`s and the refused session refresh. Seven more make the glare
+  permanent (`REFRESH_491=99`): the refresh and its retry are both refused, the
+  client says `re-INVITE still colliding after the retry`, backs off with
+  `session refresh failed: CallRejected; retrying in a minute` instead of
+  hanging up, ACKs both refusals, and the call is still active and unheld when
+  BYE ends it. Five more (`REJECT_CALL=486`) refuse the call outright: the
+  command exits non-zero, prints `call rejected: 486 Busy Here` and `call
+  rejected by the far end`, the refusal is ACKed with the INVITE's own CSeq,
+  and no dialog is ever reported.
+- `tests/integration_test.sh`: 135 checks, 0 failed. Once the waiting
+  call is answered and the first one is parked, the fake PBX sends a
+  `sendonly` re-INVITE inside that parked dialog; the checks are that it was
+  sent, answered `200` rather than `488`, and applied (`re-INVITE accepted:
+  call on hold`), with the existing resume check still passing.
+- `tests/integration_test.sh`, hold audio (9 of those checks): a call is held
+  for two seconds through `ipc` (which has `hold`, the call loop does not)
+  while the fake server streams its tone and a stand-in `parec` keeps a real
+  outgoing stream going. `COUNT_CLIENT_RTP=1` makes the server drain its
+  media socket once per packet and log the count at the `sendonly` offer, the
+  `sendrecv` resume and the BYE: 273342 frames before the hold, 54 in the two
+  seconds of it (the stand-in microphone runs unpaced, so those are only the
+  frames in flight when the offer arrived), 49868 after the resume. The
+  recorded right channel has a 2.0 s stretch under the silence floor between
+  two stretches of tone, which is the hold. The case also checks the
+  `sendonly`/`sendrecv` re-INVITEs, `call on hold`/`call resumed`, and that
+  the state line the panel reads carries `"held":true` and then
+  `"held":false` - the text `status` output is checked in the TCP suite
+  instead, because `ipc status` only forces a state snapshot.
+- `tests/integration_test.sh`, held session refresh (5 of those checks): the
+  client offers `Session-Expires: 1800`, so the fake server answers
+  `SESSION_TIMER=4;refresher=uac` and echoes it on every in-dialog re-INVITE,
+  which is what re-arms the timer. The client refreshes at half the interval,
+  so the case sees `sendrecv` (the refresh before the hold), `sendonly` (the
+  hold) and another `sendonly` (the refresh while held, which repeats the
+  direction instead of resuming the audio), with no `session timer expired`
+  and a normal BYE at the end.
+- `tests/integration_test.sh`, the non-2xx ACK (12 new checks, 2026-12-08):
+  the fake UDP server can turn a call down (`REJECT_CALL=486`) and now
+  retransmits a non-2xx final response every 500 ms until the ACK arrives, the
+  way RFC 3261 17.1.2.2 has a UAS do. The refused call exits 1, prints `call
+  rejected: 486 Busy Here`, and the server logs `ACK for the refused INVITE
+  (cseq N); retransmissions: 0` with no retransmission at all. The same ACK
+  inside a dialog is covered by `REFRESH_491=1` with `SESSION_TIMER=4`: the
+  refresh is refused `491`, ACKed, retried with a higher CSeq (`72359 ->
+  72360` in the run below), never expires and still ends with a BYE - so the
+  retry path and the ACK are both exercised over UDP, not only over TCP.
+- `zig test src/main.zig -lc`: 139 tests (2 new: `dialogClaimed` accepts only
+  the matching Call-ID and our To tag, and `offerKeepsCodec` rejects an offer
+  without the settled codec or without audio).
+- `tests/gui_smoke.sh`: 11 passed, 0 failed. It no longer carries a copy of
+  the layout: with `VOIPDIALER_PANEL_LAYOUT=1` the shell prints
+  `voipdialer-panel-layout` (card, tab row, compose row, probe) through
+  `printLayout()` and again on every tab change, and the test reads those
+  coordinates. Two new checks cover that report. The probe slice was also
+  narrowed to 60 px: at 110 px it caught the button label, which sits a
+  subpixel differently after the compose row collapses, so a correct Escape
+  still looked like a failure. The pointer is parked off the panel before
+  every capture, since hovering the button tints it. One check types `1002`
+  into the open compose field and waits for the probe slice to change from
+  the placeholder text, then Escape still collapses the row.
+- `tests/panel_test.sh` 73/73 and `tests/stress_test.sh` 3/3 unchanged.
+- The whole suite was re-run on 2026-12-08 after the hold-audio and timer
+  cases: `zig test src/main.zig -lc` 139/139, integration 123/123, TCP 100/100,
+  panel 73/73, stress 3/3 (180 calls, 0 aborted).
+- The TCP suite was re-run again the same day after the refresh-`491` case:
+  109/109. The change is in `tests/fake_sip_tcp.py` and `tests/tcp_test.sh`
+  only, so the UDP integration, panel, stress and unit suites were not
+  re-run; the binary was rebuilt (`zig build`) before the run.
+- After the non-2xx ACK landed in `transact()`, the whole suite was run
+  against a rebuilt binary: `zig fmt --check src/` clean, `zig test
+  src/main.zig -lc` 139/139, integration 123/123, TCP 124/124, panel 73/73,
+  stress 3/3 (180 calls, 0 aborted). The ACK fix is exercised through the
+  fake servers rather than only by reading the code: the refused-call case
+  shows the ACK going out with the INVITE's CSeq, and the `487`/`491` cases
+  show it after a refusal inside a dialog.
+- Both suites were run again after the UDP knobs landed: integration 135/135
+  (12 new) and TCP 124/124. The unit, panel and stress suites were not
+  re-run for that change; it touches the two fake servers and the integration
+  script only.
+- `tests/gui_smoke.sh` was run again on 2026-12-08 while cutting the tag -
+  11 passed, 0 failed, no skips - so the panel was driven, not just compiled.
+
+### A real phone book, not a test fixture
+
+- The first real PBX the dialer was pointed at (`10.0.0.145`, UDP, one
+  extension) registers and calls, and its phone book is a single JSON document
+  of 41010 entries, 5.3 MB, served over plain HTTP on the LAN. Three things
+  only showed up against data that size:
+  - `contacts sync` refused it: `http.GetOptions.max_bytes` defaults to 4 MiB,
+    which is below that directory. The contacts fetch now asks for 32 MiB
+    (`contacts_response_max` in `src/cli.zig`), in both the command and the
+    panel job.
+  - Listing the cached book took 12 s in a `ReleaseSafe` build (50 s in a
+    Debug one). `appendEntry()` dropped duplicate numbers by scanning every
+    entry already collected, so 41010 entries meant 840M case-insensitive
+    comparisons. The scan is now a `std.HashMap` keyed on the number with a
+    case-insensitive context (`dedupeByNumber`), run once per parse and once
+    per cache load; listing is 0.26 s and the import went from 34 s to 2 s,
+    with byte-identical output before and after (`cmp` on two listings).
+  - The phone-book URL in the config had `https`, but the PBX serves it over
+    `http`: `https` to `10.0.0.150:8089` fails to connect and `http` answers
+    200. The comment about a self-signed certificate was wrong for this box.
+- A six-second call to voicemail (`*97`) connected and recorded: the peer's
+  audio is on the recording's right channel (rms 2998, peak 27004 over 5.7 s),
+  so signalling and the inbound media path work through this network. The left
+  channel is silent because this box has no capture source, so the outbound
+  half of the media path is still unproven on a real PBX.
+- Nothing about the account is in the repository: `dialer.toml` is ignored,
+  and only the file on this machine carries the password.
+- Suites after the contacts change: `zig fmt --check src/` clean, unit 140/140
+  (one new test: a number listed twice is kept once and the first line wins),
+  integration 135/135, panel 73/73.
+
+### The release
+
+- `v0.2.1` is tagged on `fdc6717`; the release workflow (`48114064741`) is
+  green and the release carries the same four tarballs and `SHA256SUMS` as
+  `0.2.0`. CI on that commit (run `48114060017`) is green too.
+- Both Linux tarballs were downloaded and `sha256sum -c SHA256SUMS` passes;
+  the extracted `x86_64` binary reports `voipdialer 0.2.1`.
+- `packaging/PKGBUILD` is at `pkgver=0.2.1` with the published sums, and
+  `.SRCINFO` was regenerated from it with `makepkg --printsrcinfo`.
+  `makepkg -f` built `voipdialer-bin 0.2.1-1` from the release tarball, so the
+  sums match.
+- `tests/gui_smoke.sh` was run against the `0.2.1` build after the tag: 11
+  passed, 0 failed, 0 skipped, so the panel was driven with real pointer and
+  keyboard events, not just compiled (the suite rebuilds from the checkout, so
+  this is the same binary the tag carries).
+- The `v0.2.1` release body is still the workflow's generated compare link.
+  Pasting the notes from `release-notes-0.2.0.md` needs an authenticated call
+  and this environment has neither `gh` nor a token, so that one edit is left
+  for the maintainer.
+- `v0.2.0` is tagged on `79dfdae`; the release workflow (`48007508198`) is
+  green and the release carries the four tarballs and `SHA256SUMS`.
+- CI on that commit is green too (run `48007505036`, number 34: format, both
+  builds, the Windows check and the four suites).
+- Both Linux tarballs were downloaded and `sha256sum -c SHA256SUMS` passes.
+  The extracted `x86_64` binary reports `voipdialer 0.2.0`, and its
+  `doctor --json` is `ok: false` only because this box has no SIP server to
+  answer `OPTIONS` or register against, with SRTP, contacts and AI off in the
+  default config; the version and the ten sections are the ones the tag ships.
+- `packaging/PKGBUILD` is at `pkgver=0.2.0` with the published sums, and
+  `.SRCINFO` was regenerated from it with `makepkg --printsrcinfo`.
+  `makepkg -f` built `voipdialer-bin 0.2.0-1` from the release tarball, so the
+  sums match, and the packaged binary reports `0.2.0`.
+- The `doctor` version assertion in `tests/integration_test.sh` names `0.2.0`
+  now: `zig fmt --check` clean, `zig test src/main.zig -lc` 139/139 and
+  `tests/integration_test.sh` 109/109 after the bump.
+
+### Known gaps
+
+- The retransmission the ACK prevents is still not tested: neither fake server
+  retransmits a final response, so the suites show the ACK arriving, not a
+  far end that stops resending once it does.
+- `tests/fake_sip_server.py` (UDP) has no knob for a refused in-dialog
+  re-INVITE or a refused call, so those paths are exercised only over TCP; the
+  client code is transport-agnostic, so the TCP cases cover the branches but
+  not the UDP transport.
+- The fake TCP server answers the caller's `491` with no ACK of its own when
+  the *client* refuses the server's overlapping offer: it never ACKs its own
+  refused in-dialog INVITE, which no check looks at.
+
+## Previous increment: local transcription, no API key needed (complete)
 
 The AI path could only send a recording to an OpenAI-compatible
 `/audio/transcriptions` endpoint. Anyone who wanted a transcript of a call
@@ -1318,8 +1618,8 @@ an answered call held with `a=sendonly`.
 
 - Two calls at most; no conferencing and no attended transfer (hold one
   call, dial a second, complete); the transfer is blind only.
-- The waiting call is held with our own re-INVITE: a far-end re-INVITE is
-  still answered 488, so remote hold of the parked call is not supported.
+- A far-end re-INVITE is applied to the call it addresses, active or parked;
+  only a re-offer that drops the call's settled codec is still answered 488.
 - No REFER progress reports (we ask for none), so a transfer the PBX
   accepts and then fails cannot be reported.
 - Session timers are always ours; the "the far end refreshes" branch is
@@ -2346,7 +2646,9 @@ Verified working end to end against fake servers:
   dialer restart.
 
 - SIP over UDP, TCP and TLS (RFC 3261 framing, self-signed certs with
-  `tls_verify = false`), automatic reconnect + re-register over TCP/TLS.
+  `tls_verify = false`), automatic reconnect + re-register over TCP/TLS with
+  an active call re-anchored on the new connection, session timers (RFC 4028)
+  and PRACK (RFC 3262).
 - Digest auth (MD5, `qop=auth`), OPTIONS, REGISTER, INVITE/ACK/BYE, CANCEL →
   487, duplicate INVITEs, inbound calls, RFC 4733 DTMF, MESSAGE both ways.
 - PCMU, PCMA, G.722, Opus (PT 111, 16 kHz); 20 ms packetisation, jitter
@@ -2356,29 +2658,43 @@ Verified working end to end against fake servers:
   directions.
 - H.264 video via ffmpeg/ffplay (experimental, single NAL + FU-A).
 - Contacts (JSON/HTML/CSV, chunked HTTPS responses), local call/message
-  history in JSON-lines, AI transcription + summary via an
-  OpenAI-compatible API.
+  history in JSON-lines with a search over calls and messages, AI
+  transcription (an OpenAI-compatible endpoint or a local
+  `ai.transcribe_cmd`) and summaries via the chat API.
 
-Known limitations (kept in sync with README):
+Known limitations (kept in sync with README's "Limitations" list):
 
-- One signalling connection, one call; no hold, transfer, conferencing, or
-  re-INVITE media change (re-INVITE gets `488 Not Acceptable`).
+- One signalling connection and at most two calls: an active one and one on
+  hold behind it (call waiting). A third caller gets `486`, and there is no
+  conferencing. Hold/resume, blind transfer and the session-timer refresh are
+  sent as our own re-INVITE/REFER; a re-INVITE *from* the far end is applied
+  to the call it addresses, active or parked (a re-offer that drops its codec
+  gets `488 Not Acceptable`), and a transfer's progress is not followed
+  (`Refer-Sub: false`).
 - The GUI covers dialling, contacts (with sync), message threads (with AI
-  summaries), hold, recording, call history and a Setup tab that edits the
-  config and applies it without restarting the dialer.
-- A re-INVITE *from* the far end is still answered `488`, so remote hold and
-  session timers do not work.
-- No DNS SRV/NAPTR.
-- A TCP/TLS reconnect does not preserve an active call (dialog and media end).
+  summaries), hold, recording, call history with search, and a Setup tab that
+  edits the config and applies it without restarting the dialer.
+- No DNS SRV/NAPTR (A/AAAA only).
+- A TCP/TLS reconnect re-registers and re-anchors an active call with a
+  re-INVITE; RTP keeps flowing on its separate socket. A server that ended the
+  dialog at its side rejects that re-INVITE, which is logged and leaves the
+  call up for the user to hang up.
 - RTCP is audio-only SR/RR (loss, jitter and RTT in `s`), carried as
   SRTCP on an encrypted call: no AVPF feedback, and nothing for video.
 - No ICE/STUN/TURN; SRTP is SDES-only (no DTLS-SRTP, re-keying); video is
   never encrypted.
 - Opus is mono; G.722 uses the 8 kHz interworking mode.
-- No local speech-to-text.
-- Windows: the console binary cross-compiles and uses WASAPI for audio, but it
-  has never run on real Windows, always uses the default audio devices, and
-  the Quickshell panel is Linux-only.
+- Video is H.264 only and experimental; received video needs `ffplay`.
+- Summaries still need an external chat API; only transcription can be local.
+  Speaker labels come from the two recording channels, not the model
+  (`ai.split_turns` cuts the recording into turns at one run each).
+- Windows: the console binary cross-compiles and has a WASAPI audio backend
+  plus the `%APPDATA%` config fallback, but none of it has run on real
+  Windows; it always uses the default audio devices, and the GUI there is the
+  browser panel rather than a native window.
+- The browser panel is guarded by a per-launch token in its printed URL, not
+  by a login: anyone who reads that URL can drive the dialer until the
+  process exits.
 
 ## Environment notes (this machine)
 
@@ -2439,26 +2755,25 @@ happens, `upower -d`, `journalctl -b -1 | tail` and
 
 ## Possible next steps
 
-1. Survive a TCP/TLS reconnect mid-call (rebuild the dialog, keep RTP alive).
-2. Inbound re-INVITE handling (session timers, remote hold) instead of `488`.
-3. DNS SRV/NAPTR lookup for `server.host`.
-4. Proxy authentication (407 from the proxy, separate credentials) and
+1. Inbound re-INVITE handling (session timers, remote hold) instead of `488`.
+2. DNS SRV/NAPTR lookup for `server.host`.
+3. Proxy authentication (407 from the proxy, separate credentials) and
    `Route` header support for strict-routing SBCs.
-5. RTCP for the video stream, and AVPF feedback (NACK/PLI/REMB) so a lost
+4. RTCP for the video stream, and AVPF feedback (NACK/PLI/REMB) so a lost
    frame can be asked for again.
-6. A native panel window (Win32, or Qt Quick as a cross-platform toolkit)
+5. A native panel window (Win32, or Qt Quick as a cross-platform toolkit)
    instead of the browser page, if a real window turns out to matter more than
    "works everywhere with nothing installed".
-7. A quit control on the panel (a button that stops the dialer, not only the
+6. A quit control on the panel (a button that stops the dialer, not only the
    process), and a way for a closed tab to stop it. The per-session token on
    the loopback port is done (the latest increment).
-8. A `.deb`, and signatures for the release tarballs (the checksums are
+7. A `.deb`, and signatures for the release tarballs (the checksums are
    published, nothing is signed).
-9. Publishing the AUR package: `packaging/PKGBUILD` and its `.SRCINFO` are in
+8. Publishing the AUR package: `packaging/PKGBUILD` and its `.SRCINFO` are in
    the tree, the AUR repository is not created.
-10. A daemon answer policy per caller (one global `dial.auto_answer` today),
+9. A daemon answer policy per caller (one global `dial.auto_answer` today),
    and a control channel for a headless call (DTMF, transfer, hang up).
-11. Running the aarch64 Linux, Windows and macOS binaries somewhere real;
+10. Running the aarch64 Linux, Windows and macOS binaries somewhere real;
     both the cross-build and the `-bin` package are otherwise unproven.
 
 ## Small pre-existing oddities noticed, deliberately untouched

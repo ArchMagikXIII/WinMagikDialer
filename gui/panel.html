@@ -780,6 +780,7 @@ function renderCalls() {
     return '<li data-peer="' + esc(c.peer) + '"' + (hit ? ' class="wrap"' : "") + ">" +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
       (c.talk ? '<span class="tail" title="who spoke for how long">' + esc(c.talk) + "</span>" : "") +
+      (c.turns != null ? '<span class="tail" title="how many turns the transcript was cut into">' + esc(c.turns) + " turns</span>" : "") +
       (c.summary ? '<span class="tail">' + esc(String(c.summary).slice(0, 40)) + "</span>" : "") +
       '<span class="tail">' + esc(c.status || "") +
       (c.duration ? " · " + esc(fmtDuration(c.duration)) : "") + "</span>" +
