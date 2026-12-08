@@ -66,6 +66,7 @@ pub fn run(allocator: std.mem.Allocator) !u8 {
     const rest = if (index + 1 < args.len) args[index + 1 ..] else &[_][]const u8{};
 
     if (std.mem.eql(u8, command, "init")) return cmdInit(allocator, config_path, rest);
+    if (std.mem.eql(u8, command, "import-microsip")) return cmdImportMicroSip(allocator, config_path, rest);
     if (std.mem.eql(u8, command, "version") or std.mem.eql(u8, command, "--version")) {
         std.debug.print("voipdialer {s}\n", .{version});
         return 0;
@@ -161,6 +162,10 @@ fn printUsage() !void {
         \\Commands:
         \\  init [--host H] [--port P] [--user U] [--password P] [--domain D]
         \\                        write a starter dialer.toml
+        \\  init --from-microsip [--microsip PATH] [--force]
+        \\                        import SIP account from MicroSIP.ini
+        \\  import-microsip [--path PATH] [--out dialer.toml] [--force]
+        \\                        same as init --from-microsip
         \\  register              register with the SIP server and exit
         \\  daemon                stay registered and take incoming calls headless
         \\                        (what the systemd user unit runs)
@@ -198,6 +203,11 @@ fn printUsage() !void {
 // --- init -------------------------------------------------------------------
 
 fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const []const u8) !u8 {
+    // `init --from-microsip` imports the SIP account from a MicroSIP.ini.
+    for (args) |a| {
+        if (std.mem.eql(u8, a, "--from-microsip")) return cmdImportMicroSip(allocator, config_path, args);
+    }
+
     var host: []const u8 = "pbx.example.com";
     var port: u16 = 5060;
     var user: []const u8 = "1001";
@@ -334,6 +344,355 @@ fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const
     std.debug.print("Next: edit the file, then run `voipdialer doctor` and `voipdialer register`.\n", .{});
     return 0;
 }
+
+fn cmdImportMicroSip(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const []const u8) !u8 {
+    var microsip_path: ?[]const u8 = null;
+    var out_path: []const u8 = config_path orelse "dialer.toml";
+    var force = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--from-microsip")) {
+            // optional value: --from-microsip [path]
+            if (i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "--")) {
+                microsip_path = args[i + 1];
+                i += 1;
+            }
+        } else if ((std.mem.eql(u8, a, "--microsip") or std.mem.eql(u8, a, "--path") or std.mem.eql(u8, a, "--in")) and i + 1 < args.len) {
+            microsip_path = args[i + 1];
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--out") and i + 1 < args.len) {
+            out_path = args[i + 1];
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--force")) {
+            force = true;
+        } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
+            std.debug.print(
+                \\Usage: voipdialer init --from-microsip [--microsip PATH] [--force]
+                \\       voipdialer import-microsip [--path PATH] [--out dialer.toml] [--force]
+                \\
+                \\Reads a MicroSIP.ini account and writes a voipdialer config.
+                \\Default MicroSIP path: %APPDATA%\\MicroSIP\\MicroSIP.ini
+                \\
+            , .{});
+            return 0;
+        } else {
+            // allow a bare path as first positional for `import-microsip <path>`
+            if (microsip_path == null and !std.mem.startsWith(u8, a, "--")) {
+                microsip_path = a;
+            } else {
+                util.warn("ignoring unknown option '{s}'", .{a});
+            }
+        }
+    }
+
+    const ini_path = microsip_path orelse try defaultMicroSipIniPath(allocator);
+    defer if (microsip_path == null) allocator.free(ini_path);
+
+    const raw = util.readFileAlloc(allocator, ini_path, 1 << 20) catch |e| {
+        util.err("cannot read MicroSIP config {s}: {s}", .{ ini_path, @errorName(e) });
+        if (microsip_path == null) {
+            util.err("pass the file explicitly with --microsip PATH", .{});
+        }
+        return 1;
+    };
+    defer allocator.free(raw);
+    const text = try decodeTextAlloc(allocator, raw);
+    defer allocator.free(text);
+
+    var ini = Ini.parse(allocator, text);
+    defer ini.deinit();
+
+    const account_id = ini.get("Settings", "accountId", "1");
+    const section = try std.fmt.allocPrint(allocator, "Account{s}", .{account_id});
+    defer allocator.free(section);
+
+    // MicroSIP fields
+    const server_raw = ini.get(section, "server", "");
+    const proxy = ini.get(section, "proxy", "");
+    const domain_raw = ini.get(section, "domain", "");
+    const username = ini.get(section, "username", "");
+    const auth_id = ini.get(section, "authID", "");
+    const password_raw = ini.get(section, "password", "");
+    const display_name = ini.get(section, "displayName", username);
+    const transport_raw = ini.get(section, "transport", "udp");
+    const reg_refresh = ini.getInt(section, "registerRefresh", 300);
+    const keepalive = ini.getInt(section, "keepAlive", 30);
+    const srtp_raw = ini.get(section, "SRTP", "");
+    const dialing_prefix = ini.get(section, "dialingPrefix", "");
+    const contacts_url = ini.get("Settings", "usersDirectory", "");
+
+    const host_port = parseHostPortSimple(if (server_raw.len > 0) server_raw else domain_raw);
+    const host = host_port.host;
+    const port = host_port.port;
+    const domain = if (domain_raw.len > 0) domain_raw else host;
+
+    if (host.len == 0 or username.len == 0) {
+        util.err("MicroSIP account {s} in {s} is missing server or username", .{ section, ini_path });
+        return 1;
+    }
+
+    const transport_name = normalizeTransport(transport_raw);
+    const srtp_enabled = std.ascii.eqlIgnoreCase(srtp_raw, "mandatory") or std.ascii.eqlIgnoreCase(srtp_raw, "optional");
+
+    // MicroSIP stores passwords encrypted (a long hex blob). Importing it as-is
+    // would be wrong, so we only carry over a value that looks like plaintext.
+    const password_is_encrypted = looksEncryptedMicroSipPassword(password_raw);
+    const password: []const u8 = if (password_is_encrypted) "" else password_raw;
+
+    if (!force) {
+        if (std.fs.cwd().access(out_path, .{})) |_| {
+            util.err("{s} already exists (use --force to overwrite)", .{out_path});
+            return 1;
+        } else |_| {}
+    }
+
+    const number = username;
+    const text_out = try std.fmt.allocPrint(allocator,
+        \\# voipdialer configuration (imported from MicroSIP)
+        \\# Source: {s} [{s}]
+        \\
+        \\[server]
+        \\host = "{s}"
+        \\port = {d}
+        \\domain = "{s}"
+        \\transport = "{s}"        # udp | tcp | tls
+        \\tls_verify = true
+        \\outbound_proxy = "{s}"
+        \\local_ip = ""
+        \\local_port = 0
+        \\register = true
+        \\expiry = {d}
+        \\keepalive_secs = {d}
+        \\
+        \\[account]
+        \\username = "{s}"
+        \\auth_id = "{s}"
+        \\password = "{s}"
+        \\display_name = "{s}"
+        \\number = "{s}"
+        \\
+        \\[audio]
+        \\enabled = true
+        \\capture = true
+        \\playback = true
+        \\capture_device = ""
+        \\playback_device = ""
+        \\codec = "ulaw"          # ulaw, alaw, g722 or opus
+        \\record = true
+        \\srtp = {s}
+        \\
+        \\[video]
+        \\enabled = false
+        \\source = "testsrc"
+        \\device = ""
+        \\width = 640
+        \\height = 480
+        \\fps = 15
+        \\display = true
+        \\
+        \\[ai]
+        \\enabled = false
+        \\base_url = "https://api.openai.com/v1"
+        \\api_key = ""
+        \\model = "gpt-4o-mini"
+        \\transcribe_model = "whisper-1"
+        \\transcribe_cmd = ""
+        \\transcribe_timeout_secs = 900
+        \\language = "en"
+        \\max_tokens = 400
+        \\auto_summarize = true
+        \\
+        \\[dial]
+        \\auto_answer = false
+        \\ring_timeout_secs = 45
+        \\strip_prefix = ""
+        \\dial_prefix = "{s}"
+        \\
+        \\[contacts]
+        \\url = "{s}"
+        \\tls_verify = true
+        \\
+        \\[storage]
+        \\dir = "~/.local/share/voipdialer"
+        \\
+    , .{
+        ini_path,
+        section,
+        host,
+        port,
+        domain,
+        transport_name,
+        proxy,
+        reg_refresh,
+        keepalive,
+        username,
+        auth_id,
+        password,
+        display_name,
+        number,
+        if (srtp_enabled) "true" else "false",
+        dialing_prefix,
+        contacts_url,
+    });
+
+    util.writeFileAtomic(out_path, text_out) catch |e| {
+        util.err("cannot write {s}: {s}", .{ out_path, @errorName(e) });
+        return 1;
+    };
+
+    util.info("imported MicroSIP account {s} ({s}@{s}) from {s}", .{ section, username, host, ini_path });
+    util.info("wrote {s}", .{out_path});
+    if (password_is_encrypted) {
+        util.warn("MicroSIP stores the SIP password encrypted; it cannot be imported automatically", .{});
+        util.warn("edit {s} and set [account].password before registering", .{out_path});
+    } else if (password.len == 0) {
+        util.warn("no password found; edit {s} and set [account].password before registering", .{out_path});
+    }
+    if (contacts_url.len > 0) {
+        util.info("contacts URL imported: {s}", .{contacts_url});
+    }
+    std.debug.print("Next: run `voipdialer doctor --config {s}` then `voipdialer register --config {s}`.\n", .{ out_path, out_path });
+    return 0;
+}
+
+fn defaultMicroSipIniPath(allocator: std.mem.Allocator) ![]u8 {
+    const appdata = util.envVar(allocator, "APPDATA") orelse return error.ConfigNotFound;
+    defer allocator.free(appdata);
+    // Prefer MicroSIP.ini, fall back to microsip.ini.
+    const primary = try std.fmt.allocPrint(allocator, "{s}\\MicroSIP\\MicroSIP.ini", .{appdata});
+    if (std.fs.cwd().access(primary, .{})) |_| return primary else |_| allocator.free(primary);
+    const secondary = try std.fmt.allocPrint(allocator, "{s}\\MicroSIP\\microsip.ini", .{appdata});
+    if (std.fs.cwd().access(secondary, .{})) |_| return secondary else |_| {
+        allocator.free(secondary);
+        return error.ConfigNotFound;
+    }
+}
+
+/// Decode MicroSIP config text. MicroSIP.ini is commonly UTF-16LE with a BOM.
+fn decodeTextAlloc(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    if (raw.len >= 2 and raw[0] == 0xFF and raw[1] == 0xFE) {
+        // UTF-16LE BOM
+        const bytes = raw[2..];
+        const u16_len = bytes.len / 2;
+        const tmp = try allocator.alloc(u16, u16_len);
+        defer allocator.free(tmp);
+        for (0..u16_len) |idx| {
+            const off = idx * 2;
+            tmp[idx] = std.mem.readInt(u16, bytes[off..][0..2], .little);
+        }
+        return std.unicode.utf16LeToUtf8Alloc(allocator, tmp) catch {
+            // Fallback: keep ASCII-range bytes.
+            var out = try allocator.alloc(u8, u16_len);
+            var n: usize = 0;
+            for (tmp) |ch| {
+                if (ch < 0x80) {
+                    out[n] = @intCast(ch);
+                    n += 1;
+                }
+            }
+            return allocator.realloc(out, n);
+        };
+    }
+    if (raw.len >= 3 and raw[0] == 0xEF and raw[1] == 0xBB and raw[2] == 0xBF) {
+        return allocator.dupe(u8, raw[3..]);
+    }
+    return allocator.dupe(u8, raw);
+}
+
+const HostPort = struct { host: []const u8, port: u16 };
+
+fn parseHostPortSimple(raw: []const u8) HostPort {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    if (s.len == 0) return .{ .host = "", .port = 5060 };
+    // Handle host:port (but not an IPv6 literal without brackets; unlikely here).
+    if (std.mem.lastIndexOfScalar(u8, s, ':')) |colon| {
+        // avoid mistaking an IPv6 address for host:port
+        if (std.mem.indexOfScalar(u8, s, '[') == null and std.mem.indexOfScalar(u8, s[0..colon], ':') == null) {
+            const port = std.fmt.parseInt(u16, s[colon + 1 ..], 10) catch 5060;
+            return .{ .host = s[0..colon], .port = port };
+        }
+    }
+    return .{ .host = s, .port = 5060 };
+}
+
+fn normalizeTransport(raw: []const u8) []const u8 {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(s, "tcp")) return "tcp";
+    if (std.ascii.eqlIgnoreCase(s, "tls")) return "tls";
+    return "udp";
+}
+
+fn looksEncryptedMicroSipPassword(value: []const u8) bool {
+    const s = std.mem.trim(u8, value, " \t\r\n");
+    if (s.len < 32) return false;
+    // MicroSIP encrypted passwords are long hex strings.
+    for (s) |c| {
+        if (!std.ascii.isHex(c)) return false;
+    }
+    return s.len >= 64;
+}
+
+/// Minimal INI reader for MicroSIP.ini (sections + key=value).
+const Ini = struct {
+    allocator: std.mem.Allocator,
+    map: std.StringHashMap([]const u8),
+
+    fn parse(allocator: std.mem.Allocator, text: []const u8) Ini {
+        var self = Ini{ .allocator = allocator, .map = std.StringHashMap([]const u8).init(allocator) };
+        var current_section: []const u8 = "";
+        var owned_section: ?[]u8 = null;
+
+        var it = std.mem.splitAny(u8, text, "\n");
+        while (it.next()) |raw_line| {
+            const line = std.mem.trimRight(u8, std.mem.trimRight(u8, raw_line, "\r"), " \t");
+            const trimmed = std.mem.trim(u8, line, " \t");
+            if (trimmed.len == 0 or trimmed[0] == ';' or trimmed[0] == '#') continue;
+            if (trimmed[0] == '[' and trimmed[trimmed.len - 1] == ']') {
+                if (owned_section) |s| allocator.free(s);
+                owned_section = allocator.dupe(u8, trimmed[1 .. trimmed.len - 1]) catch null;
+                current_section = owned_section orelse "";
+                continue;
+            }
+            const eq = std.mem.indexOfScalar(u8, trimmed, '=') orelse continue;
+            const key = std.mem.trim(u8, trimmed[0..eq], " \t");
+            var value = std.mem.trim(u8, trimmed[eq + 1 ..], " \t");
+            // strip surrounding quotes
+            if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
+                value = value[1 .. value.len - 1];
+            }
+            const full_key = std.fmt.allocPrint(allocator, "{s}\x00{s}", .{ current_section, key }) catch continue;
+            // replace existing
+            if (self.map.fetchRemove(full_key)) |old| {
+                allocator.free(old.key);
+            }
+            self.map.put(full_key, value) catch {
+                allocator.free(full_key);
+            };
+        }
+        if (owned_section) |s| allocator.free(s);
+        return self;
+    }
+
+    fn deinit(self: *Ini) void {
+        var it = self.map.keyIterator();
+        while (it.next()) |k| self.allocator.free(k.*);
+        self.map.deinit();
+    }
+
+    fn get(self: *const Ini, section: []const u8, key: []const u8, default: []const u8) []const u8 {
+        var buf: [256]u8 = undefined;
+        const full = std.fmt.bufPrint(&buf, "{s}\x00{s}", .{ section, key }) catch return default;
+        return self.map.get(full) orelse default;
+    }
+
+    fn getInt(self: *const Ini, section: []const u8, key: []const u8, default: i64) i64 {
+        const v = self.get(section, key, "");
+        if (v.len == 0) return default;
+        return std.fmt.parseInt(i64, v, 10) catch default;
+    }
+};
 
 // --- doctor -----------------------------------------------------------------
 
