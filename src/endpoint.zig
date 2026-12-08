@@ -6,6 +6,7 @@
 //! video on separate RTP sockets with their own threads.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const net = std.net;
 const posix = std.posix;
 
@@ -1278,6 +1279,15 @@ pub const Endpoint = struct {
     stream: ?*transport.Stream = null,
     /// Guards swaps of `stream` against sends from other threads.
     stream_mutex: std.Thread.Mutex = .{},
+    /// Windows: datagrams for the receive loop, the only thread that touches
+    /// the UDP socket while it polls. A second thread's `sendto` waits for that
+    /// loop's `select` to release the socket - a stall measured in seconds - so
+    /// `transact` deadlines were missed and a hangup could take half a minute.
+    /// Queued buffers are owned by the endpoint until they are flushed.
+    sip_tx_queue: std.ArrayList([]u8),
+    sip_tx_mutex: std.Thread.Mutex = .{},
+    sip_tx_waiting: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    rx_thread_id: std.Thread.Id = 0,
     /// Last time anything arrived on the signalling connection (keepalive
     /// timeout detection for TCP/TLS).
     last_rx_ms: u64 = 0,
@@ -1412,6 +1422,7 @@ pub const Endpoint = struct {
             .sip_port = sip_port,
             .domain = domain,
             .responses = std.ArrayList([]u8).init(allocator),
+            .sip_tx_queue = std.ArrayList([]u8).init(allocator),
             .events = std.ArrayList(Event).init(allocator),
             .outbox = std.ArrayList(OutgoingMessage).init(allocator),
             .outbox_reports = std.ArrayList(OutboxReport).init(allocator),
@@ -1439,6 +1450,9 @@ pub const Endpoint = struct {
         self.running.store(false, .release);
         if (self.rx_thread) |t| t.join();
         self.rx_thread = null;
+
+        for (self.sip_tx_queue.items) |raw| self.allocator.free(raw);
+        self.sip_tx_queue.deinit();
 
         if (self.session) |s| {
             s.stop();
@@ -3021,10 +3035,50 @@ pub const Endpoint = struct {
             return;
         }
         const sock = self.sip_sock orelse return error.NotConnected;
+        // On Windows a `sendto` from another thread waits while the receive
+        // loop's `select` holds the socket; measured at 8 to 36 seconds under
+        // load, long enough to miss every transaction deadline. The loop owns
+        // the socket, so it sends what the others hand it. Requests answered
+        // on that same thread are sent here, as the socket is free at that
+        // point.
+        if (comptime builtin.os.tag == .windows) {
+            const rx_id = self.rx_thread_id;
+            if (rx_id == 0 or std.Thread.getCurrentId() != rx_id) return self.queueSignalling(raw);
+        }
         _ = posix.sendto(sock, raw, 0, &self.server.any, self.server.getOsSockLen()) catch |e| {
             util.err("send failed: {s}", .{@errorName(e)});
             return e;
         };
+    }
+
+    /// Hand one datagram to the receive loop. The copy is owned until the loop
+    /// sends it; only Windows needs this.
+    fn queueSignalling(self: *Endpoint, raw: []const u8) !void {
+        const copy = try self.allocator.dupe(u8, raw);
+        errdefer self.allocator.free(copy);
+        self.sip_tx_mutex.lock();
+        defer self.sip_tx_mutex.unlock();
+        try self.sip_tx_queue.append(copy);
+        self.sip_tx_waiting.store(true, .release);
+    }
+
+    /// Send what the other threads queued. Only the receive loop calls this:
+    /// it is the socket's owner, so no other call can hold it.
+    fn flushSignalling(self: *Endpoint) void {
+        if (comptime builtin.os.tag != .windows) return;
+        const sock = self.sip_sock orelse return;
+        while (true) {
+            self.sip_tx_mutex.lock();
+            if (self.sip_tx_queue.items.len == 0) {
+                self.sip_tx_waiting.store(false, .release);
+                self.sip_tx_mutex.unlock();
+                return;
+            }
+            const raw = self.sip_tx_queue.orderedRemove(0);
+            self.sip_tx_mutex.unlock();
+            defer self.allocator.free(raw);
+            _ = posix.sendto(sock, raw, 0, &self.server.any, self.server.getOsSockLen()) catch {};
+        }
     }
 
     /// Send a request and wait for the final response, retransmitting like a
@@ -3137,8 +3191,15 @@ pub const Endpoint = struct {
         }
         const sock = self.sip_sock orelse return;
         var buf: [65535]u8 = undefined;
+        self.rx_thread_id = std.Thread.getCurrentId();
+        defer self.rx_thread_id = 0;
         while (self.running.load(.acquire)) {
-            if (!util.waitSocketReadable(sock, 200)) continue;
+            self.flushSignalling();
+            const wait_ms: u32 = if (comptime builtin.os.tag == .windows)
+                (if (self.sip_tx_waiting.load(.acquire)) 5 else 200)
+            else
+                200;
+            if (!util.waitSocketReadable(sock, wait_ms)) continue;
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
 
@@ -3154,6 +3215,7 @@ pub const Endpoint = struct {
             };
             if (n == 0) continue;
             self.handleDatagram(buf[0..n], src);
+            self.flushSignalling();
         }
     }
 

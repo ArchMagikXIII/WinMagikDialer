@@ -1265,8 +1265,9 @@ else:
         $ok = $false
         try {
             $doc = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+            # A released version number, not a pinned one: it follows upstream.
             $ok = ($doc.ok -eq $true) -and
-                ($doc.version -eq '0.1.1') -and
+                ($doc.version -match '^\d+\.\d+\.\d+$') -and
                 ($doc.sections[0].name -eq 'config') -and
                 ($doc.sections[1].name -eq 'network') -and
                 ($doc.sections[1].checks[0].status -eq 'ok') -and

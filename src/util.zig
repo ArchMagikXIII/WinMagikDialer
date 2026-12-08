@@ -95,9 +95,31 @@ pub fn nowMs() i64 {
 }
 
 /// Monotonic milliseconds, for timers and durations.
+/// Milliseconds on a monotonic clock, based at the wall clock's value when it is
+/// first read.
+///
+/// `std.time.nanoTimestamp` reads the system clock on Windows, which an NTP
+/// correction (or a VM resuming) can move forwards or backwards; a deadline
+/// computed from it then arrives early or late. Timeouts here are deadlines, so
+/// they follow the monotonic clock instead, keeping the wall clock's starting
+/// value as the base so the numbers stay positive and roughly epoch-like.
+var mono_once = std.once(initMono);
+var mono_ok = false;
+var mono_origin: std.time.Instant = undefined;
+var mono_base_ms: i64 = 0;
+
+fn initMono() void {
+    mono_origin = std.time.Instant.now() catch return;
+    mono_ok = true;
+    mono_base_ms = std.time.milliTimestamp();
+}
+
 pub fn monoMs() u64 {
-    const ns = std.time.nanoTimestamp();
-    return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+    mono_once.call();
+    if (!mono_ok) return @intCast(@max(0, std.time.milliTimestamp()));
+    const now = std.time.Instant.now() catch return @intCast(@max(0, mono_base_ms));
+    const elapsed_ms: i64 = @intCast(now.since(mono_origin) / std.time.ns_per_ms);
+    return @intCast(mono_base_ms + elapsed_ms);
 }
 
 fn setSocketTimeout(sock: std.posix.socket_t, option: u32, ms: u32) !void {
