@@ -50,7 +50,12 @@ SESSION_TIMER = os.environ.get("SESSION_TIMER")
 REJECT_CALL = int(os.environ.get("REJECT_CALL", "0"))
 # Refuse the caller's in-dialog re-INVITE this many times with 491 (glare).
 REFRESH_491 = int(os.environ.get("REFRESH_491", "0"))
-client_rtp = {"count": 0}
+# How long a refused INVITE waits before its first retransmission (T1, 500 ms
+# by RFC 3261). A loaded machine can leave a process unscheduled for longer
+# than that, which would make "the ACK beat the retransmission" a coin toss;
+# a test that only wants to show the ACK ends the transaction can stretch it.
+REFUSAL_T1 = float(os.environ.get("REFUSAL_T1", "0.5"))
+client_rtp = {"count": 0, "last_ms": None}
 client_rtp_lock = threading.Lock()
 # The non-2xx we last sent to an INVITE, and what happened after it: RFC 3261
 # 17.1.2.2 has the server retransmit that response until the ACK terminates
@@ -271,11 +276,23 @@ def count_client_rtp(sock, stop):
             break
         with client_rtp_lock:
             client_rtp["count"] += 1
+            client_rtp["last_ms"] = time.monotonic()
 
 
 def client_rtp_count():
     with client_rtp_lock:
         return client_rtp["count"]
+
+
+def client_rtp_idle_ms():
+    """How long no RTP has arrived from the client, in milliseconds.
+
+    A count alone cannot show where in the hold the frames were sent: a paced
+    microphone still has frames in flight when its offer arrives. The gap can.
+    """
+    with client_rtp_lock:
+        last = client_rtp["last_ms"]
+    return int((time.monotonic() - last) * 1000) if last is not None else 0
 
 
 def stream_rtp(target, stop, media=None):
@@ -601,7 +618,7 @@ def place_parked_reinvite():
     log("sent parked re-INVITE (hold)")
 
 
-def retransmit_refusal(data, addr, t1=0.5, tries=4):
+def retransmit_refusal(data, addr, t1=REFUSAL_T1, tries=4):
     """Resend a non-2xx final response until its ACK arrives."""
     for attempt in range(1, tries + 1):
         if refusal["acked"].wait(t1):
@@ -645,7 +662,7 @@ def handle_invite(req, addr):
             if direction.group(1) == "sendonly":
                 log(f"client RTP before hold: {client_rtp_count()}")
             elif direction.group(1) == "sendrecv":
-                log(f"client RTP during hold: {client_rtp_count()}")
+                log(f"client RTP during hold: {client_rtp_count()}; idle {client_rtp_idle_ms()}ms")
         port = call_state.get("media_port") or 24000
         sdp = (
             "v=0\r\n"

@@ -70,6 +70,18 @@ function Get-WebView2Package {
     return $packageDir
 }
 
+# A bundled ffmpeg has to run from where it is copied. Chocolatey's `bin`
+# holds shims that resolve `..\lib\ffmpeg\...` relative to themselves, so a
+# shim copied beside the app dies with "Cannot find file at '..\lib\...'".
+function Test-FfmpegTool([string]$Path) {
+    try {
+        $first = (& $Path -version 2>&1 | Select-Object -First 1)
+        return [bool]($first -match '(?i)^(ffmpeg|ffplay) version')
+    } catch {
+        return $false
+    }
+}
+
 $zig = Find-Zig
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) {
@@ -150,20 +162,39 @@ if ($NoFfmpeg) {
         foreach ($tool in @('ffmpeg.exe', 'ffplay.exe')) {
             $candidate = Join-Path $ffmpegSource $tool
             $target = Join-Path $dist $tool
-            if (Test-Path -LiteralPath $candidate) {
-                # A PATH that already carries the app folder finds the copy an
-                # earlier build made; copying a file onto itself fails.
-                if ([System.IO.Path]::GetFullPath($candidate) -ne [System.IO.Path]::GetFullPath($target)) {
-                    Copy-Item -LiteralPath $candidate -Destination $target -Force
-                }
-                $bundled++
+            if (-not (Test-Path -LiteralPath $candidate)) { continue }
+            # A PATH that already carries the app folder finds the copy an
+            # earlier build made; copying a file onto itself fails.
+            if ([System.IO.Path]::GetFullPath($candidate) -ne [System.IO.Path]::GetFullPath($target)) {
+                Copy-Item -LiteralPath $candidate -Destination $target -Force
             }
+            # A package-manager shim (Chocolatey's `bin\ffmpeg.exe` is one) only
+            # works from the folder that holds its `lib\` tree: copied beside
+            # the app it dies with "Cannot find file at '..\lib\...'". Ask the
+            # copy itself, so neither a broken tool nor a stale one from an
+            # earlier build is shipped and silently breaks video.
+            if (-not (Test-FfmpegTool $target)) {
+                Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                Write-Host ("$tool at $candidate is not a standalone build (a package-manager shim?); not bundled. Set `$env:FFMPEG_DIR to a real ffmpeg folder.")
+                continue
+            }
+            $bundled++
+        }
+    }
+    # A copy an earlier build made is checked too, even when no source is
+    # found now: a shim that was bundled once would otherwise stay and shadow
+    # the working ffmpeg on PATH for every later run.
+    foreach ($tool in @('ffmpeg.exe', 'ffplay.exe')) {
+        $target = Join-Path $dist $tool
+        if ((Test-Path -LiteralPath $target) -and -not (Test-FfmpegTool $target)) {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            Write-Host ("Removed the $tool in dist that does not run from there.")
         }
     }
     if ($bundled -gt 0) {
         Write-Host ('Bundled ' + $bundled + ' ffmpeg tool(s) from ' + $ffmpegSource)
     } else {
-        Write-Host 'ffmpeg not found on PATH or in %FFMPEG_DIR%; video needs it at runtime.'
+        Write-Host 'ffmpeg not bundled; video needs ffmpeg.exe and ffplay.exe on PATH, or the panel''s get video button.'
     }
 }
 Copy-Item $coreDll $dist -Force

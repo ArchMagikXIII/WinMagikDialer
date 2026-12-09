@@ -6,6 +6,9 @@ packaging/src/
 packaging/*.pkg.tar.*
 .toolchain/
 dialer.toml
+# An imported starter config (init --from-microsip --out ...) holds a real
+# account, so it stays local too.
+dialer.*.toml
 # The tracked Windows starter config (placeholder only, no credentials).
 !windows/dialer.toml
 *.wav

@@ -786,7 +786,9 @@ neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
 binary and the app window run on Windows, and `windows\integration-test.ps1`
 covers the media paths end to end there against the fake PBX (signalling,
 stereo recording, local transcription through `ai.transcribe_cmd`, H.264 in
-both directions), and drives `MagikDialer.exe` itself: it installs into a temp
+both directions, and hold: a WAV stands in for the microphone, and the check
+requires that no RTP leaves while held and that the peer is recorded as
+silence until the resume), and drives `MagikDialer.exe` itself: it installs into a temp
 folder with a stand-in ffmpeg download and uninstalls again, except on a
 machine where the app is already installed. Microphone and speaker audio
 through WASAPI still has not
@@ -886,7 +888,10 @@ RTP sockets and threads for capture, playback, recording, and optional video.
   is waited for, up to that timeout.
 - Windows: the app and the console binary run, and `windows\integration-test.ps1`
   covers registration, calls, recorded audio and H.264 in both directions
-  against the fake PBX. Microphone and speaker audio through WASAPI still has
+  against the fake PBX, hold through the audio, a held call across a session
+  timer refresh, a refused call ACKed before the refusal is retransmitted, a
+  refresh refused `491` and retried, and call waiting with the parked call's
+  re-INVITE applied. Microphone and speaker audio through WASAPI still has
   not been checked on real hardware and the default devices are always used,
   so treat local audio as untested.
 - The browser panel is a local web page guarded by a per-launch token in the

@@ -20,14 +20,19 @@ bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INV
 bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
+.\windows\integration-test.ps1  # 201 checks, the Windows app end to end (PowerShell)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
 packaging/make-dist.sh          # release tarballs for four targets + SHA256SUMS
 ```
 
-All of it except `gui_smoke.sh` runs in CI (`.github/workflows/ci.yml`) on
-every push and pull request. The test scripts use `.toolchain/zig/zig`
-when it exists and `zig` on `PATH` otherwise, which is how CI runs them.
+All of it except `gui_smoke.sh` runs in CI on every push and pull request:
+`.github/workflows/ci.yml` runs the Linux suites on `ubuntu-latest`, and
+`.github/workflows/windows.yml` builds the app on `windows-latest`, runs the
+unit tests, checks that the committed `MagikDialer.exe` reports the same
+version as the app it wraps, and then runs `windows\integration-test.ps1`.
+The test scripts use `.toolchain/zig/zig` when it exists and `zig` on `PATH`
+otherwise, which is how CI runs them.
 
 - Single static binary, no third-party Zig packages. Codecs that need C
   libraries (`libopus`, `libspandsp` for G.722) are loaded at runtime with
@@ -331,16 +336,140 @@ things to look at:
 
 ### Known gaps
 
-- The retransmission the ACK prevents is still not tested: neither fake server
-  retransmits a final response, so the suites show the ACK arriving, not a
-  far end that stops resending once it does.
-- `tests/fake_sip_server.py` (UDP) has no knob for a refused in-dialog
-  re-INVITE or a refused call, so those paths are exercised only over TCP; the
-  client code is transport-agnostic, so the TCP cases cover the branches but
-  not the UDP transport.
+- Both fake servers now retransmit a refused INVITE until it is ACKed and
+  record the ACK (`REJECT_CALL`, `REFRESH_491` on UDP and TCP), so every
+  refusal path is covered on both transports. What is not covered is an ACK
+  that is *lost*: RFC 3261 17.1.2.2 has the client repeat its ACK when the
+  final response comes again, and nothing drops a packet to force that.
 - The fake TCP server answers the caller's `491` with no ACK of its own when
   the *client* refuses the server's overlapping offer: it never ACKs its own
   refused in-dialog INVITE, which no check looks at.
+
+### Windows coverage of the same fixes (2026-12-08)
+
+The 0.2.1 fixes were checked against the Linux suites only, and the Windows
+end-to-end script had not caught up with them. It has now, and the whole script
+runs green on this machine (201 checks, 0 failed, 0 skipped) against the built
+`zig-out\bin\voipdialer.exe`:
+
+- `hold` (new): a 12 s WAV stands in for the microphone
+  (`VOIPDIALER_CAPTURE_WAV`), so capture keeps running through the hold; the
+  fake server runs with `COUNT_CLIENT_RTP=1`. The check needs both halves of a
+  hold to change, not just the signalling: no RTP leaves while held (89 frames
+  before, 11 in flight, 30 after the resume on the last run) and the peer's
+  tone is written to the stereo recording as silence for the length of the
+  hold (1.9 s on a 6.6 s recording) and comes back afterwards. `ipc`'s `held`
+  flag is read from the `state` lines the panel itself uses.
+- A count alone would not prove the stream stopped, because a paced WAV still
+  has frames in flight when the resume offer is sent. `client_rtp_idle_ms()`
+  logs how long the server had been quiet at that moment (`idle 4672 ms` on the
+  last run), and the check requires at least 3 s at the resume of a 4.5 s hold.
+- The first version of the check also required 100 frames before the hold and
+  20 after the resume. Those numbers do not hold: the WAV is paced by the call
+  clock and Windows' timer tick, and the count before a hold ranged from 14 to
+  690 across runs on this machine. The gap is the invariant; the counts are now
+  only `>= 10` before and `>= 5` after, to show the stream ran and came back.
+- `timer` (new): `SESSION_TIMER=4` makes the server answer with a 4 s timer, so
+  the client refreshes at 2 s. The direction list must contain a `sendrecv`
+  refresh before the hold, a `sendonly` for the hold, another `sendonly` while
+  held and no `sendrecv` afterwards, and the call must still end in BYE with
+  no expiry. The script holds 6 s after dialling and keeps the hold 5 s, so the
+  first refresh lands before the hold and a second one inside it.
+- `refused` (new): `REJECT_CALL=486` and `REFUSAL_T1=2`; the call exits 1,
+  names the refusal, and the server's `retransmissions: 0` shows the ACK ended
+  the transaction before even the stretched first resend.
+- `refresh-491` (new): `REFRESH_491=1` with the same 4 s timer; the client
+  names the glare, ACKs the `491`, retries with a fresh CSeq, re-arms the timer
+  and keeps the call up.
+- `waiting` (extended): the parked call's in-dialog re-INVITE is now checked to
+  be answered `200` and applied as a hold, not refused.
+- `core` (extended): `ipc`'s `history` rows carry the transcript's turn count
+  (`"turns":3`), and a call with no labelled transcript carries `null`.
+
+Test bugs found and fixed on the way:
+
+- The first version of the turn-count check called `history 20` as a CLI
+  command. There is no such command - `calls` is the console listing and
+  `history` lives on `ipc` - so it printed the usage text and failed. It now
+  drives `ipc` like the panel does.
+- `timer` is timing-sensitive. With the Linux suite's 3 s hold against a 2 s
+  refresh interval, a Windows start slow enough to push the `hold` line past
+  the refresh made the hangup race it, and only one `sendonly` appeared (seen
+  twice: once in five runs, once on a full run). The delays are now 6 s and
+  5 s, and four runs since have passed.
+- `waiting` sent a single `a` 3 s in, but the server places the second call
+  1.5 s after it answers the first, which on a slow connect arrives later. It
+  now sends `a` twice (answering nothing is refused harmlessly), so the check
+  no longer depends on start-up time.
+- `refused` measured a race it did not mean to. A client descheduled for over
+  500 ms ACKs after the first retransmission; T1 is now 2 s via `REFUSAL_T1`,
+  which leaves the point of the check (the ACK ends the transaction) intact.
+- The `hold` bound was tightened *and* widened at the same time: the hold is
+  longer (4.5 s) so the gap threshold could rise to 3 s, which a stream that
+  merely slowed down cannot fake.
+
+`windows\AssemblyInfo.cs` had been bumped to 0.2.1 but the committed
+`MagikDialer.exe` was still the 0.1.1 build, and the Windows CI job compares
+the two versions, so the installer was rebuilt with
+`./windows/make-installer.ps1` (WebView2 SDK download, ReleaseSafe backend,
+payload zip) and now reports 0.2.1.
+
+### The shim that broke video
+
+The rebuilt `dist\VoIPDialer` broke the video checks, and the reason was a real
+packaging bug rather than the test. `build-windows.ps1` took `ffmpeg.exe` from
+`PATH`; on this machine that is Chocolatey's shim, which finds its payload by
+walking up to `..\lib\ffmpeg\tools\ffmpeg\bin\ffmpeg.exe` from its own
+location. Copied into `dist\VoIPDialer`, it dies with "Cannot find file at
+'..\lib\ffmpeg\...'", so the dialer started it, got nothing, and sent no H.264
+packets. The suite puts `dist\VoIPDialer` first on `PATH`, so once the folder
+existed every later run lost video (`recv-video` skipped as well, because the
+suite's own `ffmpeg -encoders` ran the broken copy).
+
+The build now copies a candidate and then runs the copy with `-version`,
+keeping it only if it answers `ffmpeg version`/`ffplay version`; a copy that
+does not is removed with a note to set `%FFMPEG_DIR%` to a real folder, and the
+same test removes a stale copy an earlier build left in `dist`. Checked both
+ways here: Chocolatey's shim is refused, `FFMPEG_DIR=C:\ProgramData\chocolatey\
+lib\ffmpeg\tools\ffmpeg\bin` bundles the real 110 MB/112 MB pair, and
+`-NoFfmpeg` leaves neither.
+
+### A machine-wide stall, mistaken for a product bug
+
+Three `hold` runs in a row failed with every IPC line arriving 25 s late
+(`registered` at :42:42, the microphone line at :42:46, `call on hold` at
+:43:14, and the server's ACK after five RTCP reports). Nothing in the dialer
+waits 25 s, and the same binary's `timer` scenario, the `version` command
+(13 ms) and a rerun passed; SearchIndexer and conhost were busy at the time.
+So those failures were the box stalling the whole process, not the audio path,
+and no product change was made for them.
+
+A second one looked the same and was: a `hold` run started at 11:55 on 12/8
+and its server log was last written at 00:23 on 12/9, with the INVITE
+answered and nothing after it - the machine slept mid-run and the shell's
+20-minute timeout killed it. Nothing to fix beyond the timing margins above.
+
+The lesson for the next session: when several unrelated checks fail together
+and their log timestamps are seconds or hours apart, check the machine (and
+the clock) before the code.
+
+Known gaps for this pass:
+
+- The Windows suite has no TCP/TLS, SRTP-glare or video cases: the tests added
+  here run against the UDP fake server, exactly like their Linux counterparts
+  in `integration_test.sh`. `tests/tcp_test.sh` covers the TCP side of glare,
+  refusals and the held refresh, and it has no Windows port.
+- The hold check tolerates a handful of frames in flight (it needs ≥10 before
+  and ≥5 after, with a ≥3 s gap). A stream that never fully stopped could only
+  pass by also going quiet for three seconds of a 4.5 s hold.
+- The silence check works on 100 ms blocks of the right channel and requires a
+  1 s run below 100/32768. A DC offset or a very quiet peer tone would confuse
+  it; the fake server's tone is loud enough not to.
+- The refusal checks still assume the ACK arrives within T1 (now 2 s here).
+  A machine stalled for longer than that would report a retransmission even
+  though the ACK followed.
+- The `timer` margins are tuned to the 4 s test timer: the refresh is due 2 s
+  after the answer, and the 6 s / 5 s delays assume connect takes under 4 s.
 
 ## Previous increment: local transcription, no API key needed (complete)
 

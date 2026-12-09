@@ -8,6 +8,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+<<<<<<< HEAD
 - `voipdialer init --from-microsip` imports the SIP account from a local
   `MicroSIP.ini` instead of asking for the server and credentials again: the
   server (with any explicit port), domain, transport, SRTP, dial prefix,
@@ -35,6 +36,66 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   listing that directory took 12 s in a `ReleaseSafe` build and takes 0.26 s
   now, and its import went from 34 s to 2 s. The first line for a number still
   wins, and the kept entries are unchanged.
+- The Windows end-to-end suite covers the 0.2.1 signalling fixes, not only the
+  Linux suites: hold is checked through the audio as well as the SIP messages
+  (a WAV stands in for the microphone so capture keeps running, the fake server
+  counts what the dialer sends and logs how long it had been quiet when the
+  resume offer arrived, and the recording is read back to prove the peer sounds
+  silent while held and comes back on resume); a session timer is checked to
+  refresh a held call with `sendonly` instead of resuming it; a call the server
+  refuses (`486`) is checked to be ACKed before the refusal is retransmitted;
+  and a refresh answered `491` is checked to be ACKed, retried with a fresh
+  CSeq after its wait, to re-arm the timer and to leave the call up. The
+  call-waiting scenario also checks that the parked call's in-dialog re-INVITE
+  is applied rather than refused.
+- The fake server records when it last heard client RTP, and the Windows hold
+  check uses that gap (`idle N ms`) because a frame count alone cannot tell a
+  paused stream from a paced one.
+- `tests/fake_sip_server.py` takes `REFUSAL_T1` (default 0.5 s, RFC 3261's T1)
+  for how long a refused INVITE waits before its first retransmission, so a
+  suite can show the ACK ends the transaction without racing a loaded
+  machine's scheduler.
+- The core scenario checks that `ipc`'s `history` rows carry the transcript's
+  turn count (`turns: 3` for a labelled transcript, `null` when there is none),
+  and `doctor --json` now expects `0.2.1`.
+
+### Fixed
+
+- `build-windows.ps1` bundled a package-manager shim as ffmpeg: Chocolatey's
+  `bin\ffmpeg.exe` resolves `..\lib\ffmpeg\...` relative to itself, so the copy
+  in `dist\VoIPDialer` died with "Cannot find file at '..\lib\...'" and video
+  silently produced no packets. A candidate is now copied and then asked for
+  `-version`; a copy that does not answer is removed, with a note to point
+  `%FFMPEG_DIR%` at a real folder, and a stale copy an earlier build made is
+  removed the same way. A real ffmpeg (checked against the Chocolatey lib
+  folder) is still bundled.
+- The Windows `timer` check no longer depends on a prompt start. The server
+  answers before the first refresh is due, then fires it 2 s later, so the
+  hold has to arrive in that window and last past another 2 s; the delays are
+  now 6 s before the hold and 5 s of hold (the Linux suite's 3 s and 3 s were
+  tuned for a machine that connects in well under a second). That race failed
+  once locally and once on the full run.
+- The Windows `hold` check no longer assumes a frame rate. The WAV stand-in is
+  paced by the call clock and Windows' timer tick, and how many frames arrive
+  before the hold varied from 14 to 690 across runs, so absolute counts made
+  the check flaky. What does not vary is the silence the fake server reports at
+  the resume offer: the hold is now 4.5 s and the check requires a gap of at
+  least 3 s, with the counts only showing the stream ran before and resumed
+  after.
+- The Windows `refused` check stretched T1 to 2 s (`REFUSAL_T1`): a client
+  that is descheduled for more than 500 ms ACKs after the first retransmission,
+  which made "the ACK beat the retransmission" measure the machine rather than
+  the transaction.
+- The Windows `waiting` check sends `a` twice. The server places the second
+  call 1.5 s after answering the first, and a slow connect could leave nothing
+  waiting when the first `a` arrived; answering nothing is refused harmlessly,
+  so the repeat only makes the check independent of start-up time.
+
+### Changed
+
+- `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.1, so the
+  installer's metadata matches the backend it carries.
+>>>>>>> origin/main
 
 ## [0.2.1] - 2026-12-08
 
@@ -327,6 +388,12 @@ redial key, and a call that survives a dropped signalling connection.
 
 ### Fixed
 
+- `status` now prints `held: yes` for a call the far end put on hold; the flag
+  was in the status snapshot but the text output only showed the parked call.
+- The interactive shell and `ipc` printed `socket_error` after freeing it, so
+  a dropped signalling connection showed mojibake instead of the reason; the
+  message is now printed before its event is destroyed. The shell's incoming-SMS
+  line had the same ordering bug.
 - Windows sent call audio at half speed: Winsock gives a socket one lock, and the
   receive loop's `select` on it made every `sendto` from the capture thread wait
   20 to 45 ms for a 20 ms frame. The capture thread now leaves its packet in the
@@ -338,12 +405,6 @@ redial key, and a call that survives a dropped signalling connection.
 - A video call could lose its RTCP reports, and log `RTCP disabled, cannot
   bind port`, when the ephemeral RTP port chosen for video landed on the audio
   port + 1. RTCP is bound before the video socket now.
-- `status` now prints `held: yes` for a call the far end put on hold; the flag
-  was in the status snapshot but the text output only showed the parked call.
-- The interactive shell and `ipc` printed `socket_error` after freeing it, so
-  a dropped signalling connection showed mojibake instead of the reason; the
-  message is now printed before its event is destroyed. The shell's incoming-SMS
-  line had the same ordering bug.
 - `voipdialer ipc` threw away queued commands when its stdin closed. Its
   reader thread drains the pipe at once, so a piped script is already at EOF
   by the time the first command runs, and the loop stopped at the first check

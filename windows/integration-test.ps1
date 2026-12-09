@@ -7,9 +7,12 @@
 # inbox and history,
 # SRTP, an incoming call, video in both
 # directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
-# waiting, reading a stored transcript back (`transcript <id|last>`, and a piped
-# burst of `ipc` commands that used to be dropped), the daemon, a busy
-# `local_port` for every command that binds it, the panel's video notice and its
+# waiting (including the parked call's re-INVITE), hold with the peer silenced
+# and outgoing RTP stopped, a session timer refreshed while held, a refused
+# call ACKed over UDP, a 491 refresh retried, reading a stored transcript back
+# (`transcript <id|last>`, and a piped burst of `ipc` commands that used to be
+# dropped), the daemon, a busy `local_port` for every command that binds it, the
+# panel's video notice and its
 # ffmpeg download, the single-file installer, the microphone probe behind the
 # Setup tab's `test mic` button, `doctor --json`, and the timed `--transcribe`
 # probe. Each scenario gets its own
@@ -389,6 +392,35 @@ sys.exit(0 if w.getnchannels() == 2 and right > 300 else 1)
 '@
 Set-Content -LiteralPath $stereoScript -Value $stereo -Encoding ascii
 
+# A held call has to write the peer's incoming tone as silence for the length
+# of the hold, then carry on recording it. The right channel holds the peer.
+$holdScript = Join-Path $tmp 'wav_hold_silence.py'
+$silence = @'
+import struct, sys, wave
+
+w = wave.open(sys.argv[1])
+if w.getnchannels() != 2:
+    print("  not stereo")
+    sys.exit(1)
+rate = w.getframerate()
+frames = w.readframes(w.getnframes())
+samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+peer = samples[1::2]
+block = max(rate // 10, 1)
+peaks = [max(abs(s) for s in peer[i:i + block]) for i in range(0, len(peer) - block + 1, block)]
+best_start, best_len, run = 0, 0, 0
+for i, p in enumerate(peaks):
+    run = run + 1 if p < 100 else 0
+    if run > best_len:
+        best_start, best_len = i - run + 1, run
+before = any(p > 1000 for p in peaks[:best_start])
+after = any(p > 1000 for p in peaks[best_start + best_len:])
+print("  peer blocks=%d longest silence=%.1fs at %.1fs tone before=%s after=%s"
+      % (len(peaks), best_len / 10, best_start / 10, before, after))
+sys.exit(0 if best_len >= 10 and before and after else 1)
+'@
+Set-Content -LiteralPath $holdScript -Value $silence -Encoding ascii
+
 try {
     # --- registration, sms, call, recording, inbox, history -----------------
     if (Test-Scenario 'core') {
@@ -517,6 +549,15 @@ else:
         $code = Invoke-Cli -LogPath $turnList -Arguments @('--config', $turnCfg, 'calls')
         Check ($code -eq 0) 'calls lists the split-turns call'
         Check (Test-Log $turnList 'turns: 3') 'calls counts the three turns it transcribed'
+        # The turn count reaches the panel through `ipc`'s `history` (there is no
+        # `history` CLI command: `calls` is the console's listing).
+        $turnHistory = Join-Path $dir 'history-turns.log'
+        $historyRun = Invoke-Interactive -LogPath $turnHistory -Arguments @('--config', $turnCfg, 'ipc') -CloseStdin -Script @(
+            @{ DelayMs = 0; Line = 'history 20' },
+            @{ DelayMs = 0; Line = 'quit' }
+        )
+        Check ($historyRun.ExitCode -eq 0) 'history lists the split-turns call'
+        Check (Test-Log $turnHistory '"turns":3') 'the panel history carries the turn count too'
 
         # The conversation list shows one line per thread, so a word written
         # earlier is only findable through `--find`.
@@ -611,6 +652,7 @@ else:
         Check (Test-Log $burstLog '"type":"history","items":[]}') 'a word nobody said matches nothing'
         Check (Test-Log $burstLog '"type":"history","items":[{"id"') 'a word from the transcript finds the call'
         Check (Test-Log $burstLog '"match":"a recorded call"') 'a filtered call row carries the line that matched'
+        Check (Test-Log $burstLog '"turns":null') 'a call with no labelled transcript carries a null turn count'
         Check (Test-LogRegex $burstLog '"type":"threads","items":\[\{"peer":"1002"[^}]*"last":"hello from server"') 'a filtered thread row shows the message that matched'
 
         Write-Host '-- encrypted call with SRTCP'
@@ -988,19 +1030,235 @@ else:
         New-DialerConfig -Path $cfg -Port 25561 -LocalPort 25571 -DataDir (Join-Path $dir 'data')
         $server = Start-FakeServer -Port 25561 -LogPath (Join-Path $dir 'server.log') -Environment @{ SECOND_INCOMING = '1' }
 
+        # The server places the second call 1.5 s after it answers the first,
+        # which on a slow start can be later than a single fixed `a`; an `a`
+        # with nothing waiting is refused harmlessly, so it is said twice.
         $callLog = Join-Path $dir 'call.log'
         $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
-            @{ DelayMs = 3000; Line = 'a' },
-            @{ DelayMs = 2000; Line = 'h' },
+            @{ DelayMs = 4000; Line = 'a' },
+            @{ DelayMs = 1500; Line = 'a' },
+            @{ DelayMs = 1500; Line = 'h' },
             @{ DelayMs = 1000; Line = 'x' },
             @{ DelayMs = 1000; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'call waiting exits cleanly'
         Check (Test-Log $callLog 'call waiting from 1004') 'the second INVITE rings as call waiting'
         Check (Test-Log (Join-Path $dir 'server.log') 're-INVITE in dialog, direction sendonly') 'answering puts the first call on hold'
+        Check (Test-Log (Join-Path $dir 'server.log') 'sent parked re-INVITE (hold)') 'the server re-INVITEs the parked call'
+        Check (Test-Log (Join-Path $dir 'server.log') 'parked re-INVITE answered 200') 'the parked call re-INVITE is answered, not refused'
+        Check (Test-Log $callLog 're-INVITE accepted: call on hold') 'the dialer applies the hold to the parked call'
         Check (Test-Log (Join-Path $dir 'server.log') 're-INVITE in dialog, direction sendrecv') 'hanging up resumes the first call'
         Check (Test-Log $callLog 'call resumed (1002)') 'the dialer reports the resumed call'
         Check (Test-Log $callLog 'cannot swap: no call waiting') 'swap refuses when nothing waits'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- hold silences the peer and stops outgoing audio --------------------
+    # The fake server counts what the client sends and streams a tone that the
+    # recorder writes to the right channel. Both halves have to change while
+    # held, not just the signalling: no RTP leaves, and the peer sounds silent.
+    if (Test-Scenario 'hold') {
+        $dir = New-ScenarioDir 'hold'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25880 -LocalPort 25890 -DataDir (Join-Path $dir 'data') `
+            -Record $true -Capture $true
+        $server = Start-FakeServer -Port 25880 -LogPath (Join-Path $dir 'server.log') `
+            -Environment @{ COUNT_CLIENT_RTP = '1' }
+
+        # A continuous tone stands in for the microphone, so capture keeps
+        # running during the hold; the stand-in is in place for the whole call.
+        $micScript = Join-Path $dir 'microphone.py'
+        Set-Content -LiteralPath $micScript -Value @'
+import math, struct, sys, wave
+
+w = wave.open(sys.argv[1], "wb")
+w.setnchannels(1)
+w.setsampwidth(2)
+w.setframerate(8000)
+frames = bytearray()
+for i in range(12 * 8000):
+    frames += struct.pack("<h", int(6000 * math.sin(2 * math.pi * 660 * i / 8000)))
+w.writeframes(bytes(frames))
+w.close()
+'@ -Encoding ascii
+        $micWav = Join-Path $dir 'microphone.wav'
+        & (Get-Python) $micScript $micWav
+
+        # `hold` is a toggle on the IPC channel, which is also where the panel
+        # reads its `held` state from.
+        $ipcLog = Join-Path $dir 'ipc.log'
+        $savedCaptureWav = $env:VOIPDIALER_CAPTURE_WAV
+        try {
+            $env:VOIPDIALER_CAPTURE_WAV = $micWav
+            $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+                @{ DelayMs = 1000; Line = 'call 1002' },
+                @{ DelayMs = 3000; Line = 'hold' },
+                @{ DelayMs = 500; Line = 'status' },
+                @{ DelayMs = 4500; Line = 'hold' },
+                @{ DelayMs = 500; Line = 'hangup' },
+                @{ DelayMs = 1000; Line = 'quit' }
+            )
+        } finally {
+            $env:VOIPDIALER_CAPTURE_WAV = $savedCaptureWav
+        }
+        Check ($run.ExitCode -eq 0) 'the hold call exits cleanly'
+        Check (Test-Log $ipcLog 'call on hold') 'the dialer reports the hold'
+        Check (Test-Log $ipcLog 'call resumed') 'the dialer reports the resume'
+        $sawHeld = $false
+        $droppedHeld = $false
+        foreach ($line in (Get-Content -LiteralPath $ipcLog)) {
+            if ($line -match '"state":"active".*"held":true') { $sawHeld = $true }
+            elseif ($sawHeld -and $line -match '"state":"active".*"held":false') { $droppedHeld = $true }
+        }
+        Check $sawHeld 'the state line the panel reads carries held'
+        Check $droppedHeld 'the state line drops held again on resume'
+        $serverLog = Join-Path $dir 'server.log'
+        Check (Test-Log $serverLog 're-INVITE in dialog, direction sendonly') 'hold is a sendonly re-INVITE'
+        Check (Test-Log $serverLog 're-INVITE in dialog, direction sendrecv') 'resume is a sendrecv re-INVITE'
+
+        $bounds = @{}
+        foreach ($match in [regex]::Matches((Get-Content -LiteralPath $serverLog -Raw),
+                'client RTP (before hold|during hold|total): (\d+)')) {
+            $bounds[$match.Groups[1].Value] = [int]$match.Groups[2].Value
+        }
+        $counts = if ($bounds.Count -eq 3) {
+            "before=$($bounds['before hold']) held=$($bounds['during hold'] - $bounds['before hold']) " +
+                "resumed=$($bounds['total'] - $bounds['during hold'])"
+        } else { 'missing counts' }
+        # A count alone cannot carry this check here. Upstream's `parec`
+        # stand-in runs unpaced, so thousands of frames arrive before a hold and
+        # only a handful are in flight when it lands; the Windows WAV is paced
+        # by the call clock instead, and Windows' timer tick makes its rate vary
+        # run to run (14 to 690 frames arrived before the hold across runs on
+        # this machine), so any absolute count is a guess. What does not vary is
+        # the gap: the fake server logs how long the client had been quiet when
+        # the resume offer arrived, and a stream that ran through the hold
+        # cannot have gone quiet for most of a five-second one. The counts are
+        # kept only to show the stream was running before and came back after.
+        $idle = 0
+        $idleMatch = [regex]::Match((Get-Content -LiteralPath $serverLog -Raw),
+            'client RTP during hold: \d+; idle (\d+)ms')
+        if ($idleMatch.Success) { $idle = [int]$idleMatch.Groups[1].Value }
+        Check ($bounds.Count -eq 3 -and $bounds['before hold'] -ge 10 -and $idle -ge 3000 -and
+            ($bounds['total'] - $bounds['during hold']) -ge 5) `
+            "no RTP goes out while held, and it comes back on resume (idle $idle ms, $counts)"
+
+        Start-Sleep -Milliseconds 800
+        $wav = Get-FirstRecording (Join-Path $dir 'data')
+        $silenceCode = 1
+        if ($wav) {
+            try {
+                & (Get-Python) $holdScript $wav
+                $silenceCode = $LASTEXITCODE
+            } catch {}
+        }
+        Check ($silenceCode -eq 0) "the peer's audio is recorded as silence while held, and comes back ($silenceCode)"
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- a session timer refreshes a held call without resuming it ----------
+    if (Test-Scenario 'timer') {
+        $dir = New-ScenarioDir 'timer'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25900 -LocalPort 25910 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25900 -LogPath (Join-Path $dir 'server.log') `
+            -Environment @{ SESSION_TIMER = '4' }
+
+        # The timer fires at half its interval: one refresh before the hold,
+        # then the hold, then another refresh that must repeat `sendonly`.
+        # Both gaps are longer than the Linux suite's, because here the call
+        # takes a second or more to connect after the command and a loaded
+        # machine can delay a line further: the hold has to land after the
+        # first refresh (answer + 2 s) with room to spare, and last long
+        # enough for a second one.
+        $ipcLog = Join-Path $dir 'ipc.log'
+        $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 1000; Line = 'call 1002' },
+            @{ DelayMs = 6000; Line = 'hold' },
+            @{ DelayMs = 5000; Line = 'hangup' },
+            @{ DelayMs = 1000; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'the timed call exits cleanly'
+        $serverLog = Join-Path $dir 'server.log'
+        Check (Test-Log $serverLog 'session timer: 4;refresher=uac') 'the server answered with the short timer'
+        $directions = @([regex]::Matches((Get-Content -LiteralPath $serverLog -Raw),
+            're-INVITE in dialog, direction (\w+)') | ForEach-Object { $_.Groups[1].Value })
+        $ok = $false
+        $firstHold = [Array]::IndexOf($directions, 'sendonly')
+        if ($firstHold -gt 0 -and $directions.Count -gt $firstHold + 1) {
+            $before = $directions[0..($firstHold - 1)]
+            $after = $directions[($firstHold + 1)..($directions.Count - 1)]
+            $ok = ($before -contains 'sendrecv') -and ($after -contains 'sendonly') -and
+                (-not ($after -contains 'sendrecv'))
+        }
+        Check $ok "a refresh runs before the hold, repeats sendonly while held, never resumes ($($directions -join ' '))"
+        Check (-not (Test-Log $ipcLog 'session timer expired')) 'the timer never expires the held call'
+        Check (Test-Log $serverLog 'BYE') 'the held call still ends with a BYE'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- a refused call is ACKed so the refusal stops being retransmitted ----
+    if (Test-Scenario 'refused') {
+        $dir = New-ScenarioDir 'refused'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25920 -LocalPort 25930 -DataDir (Join-Path $dir 'data')
+        # T1 is stretched from 500 ms to 2 s. With a loaded machine the client
+        # can go unscheduled for longer than half a second, which made "the ACK
+        # beat the first retransmission" close to a coin toss (1 retransmission
+        # in one run). The check proves the ACK ends the transaction either way;
+        # the longer timer just stops it measuring scheduler luck.
+        $server = Start-FakeServer -Port 25920 -LogPath (Join-Path $dir 'server.log') `
+            -Environment @{ REJECT_CALL = '486'; REFUSAL_T1 = '2' }
+
+        $callLog = Join-Path $dir 'call.log'
+        $code = Invoke-Cli -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002')
+        Check ($code -eq 1) 'the refused call exits 1'
+        Check (Test-Log $callLog 'call rejected: 486 Busy Here') 'the client names the refusal'
+        $serverLog = Join-Path $dir 'server.log'
+        Check (Test-Log $serverLog 'call refused 486 Busy Here') 'the server refused the call'
+        Check (Test-Log $serverLog 'ACK for the refused INVITE (cseq') 'the refusal was ACKed'
+        Check ((Test-Log $serverLog 'retransmissions: 0') -and
+            (-not (Test-Log $serverLog 'retransmitted the refusal'))) `
+            'the ACK arrived before any retransmission'
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- a session refresh refused 491 is retried, not lost ------------------
+    if (Test-Scenario 'refresh-491') {
+        $dir = New-ScenarioDir 'refresh-491'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25940 -LocalPort 25950 -DataDir (Join-Path $dir 'data')
+        $server = Start-FakeServer -Port 25940 -LogPath (Join-Path $dir 'server.log') `
+            -Environment @{ REFRESH_491 = '1'; SESSION_TIMER = '4' }
+
+        $ipcLog = Join-Path $dir 'ipc.log'
+        $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 1000; Line = 'call 1002' },
+            @{ DelayMs = 8000; Line = 'status' },
+            @{ DelayMs = 1000; Line = 'hangup' },
+            @{ DelayMs = 1000; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'the retried call exits cleanly'
+        $serverLog = Join-Path $dir 'server.log'
+        $serverText = Get-Content -LiteralPath $serverLog -Raw
+        Check (Test-Log $serverLog 'refresh answered 491') 'the server refused the refresh'
+        Check (Test-Log $ipcLog 're-INVITE glare: retrying in') 'the client waits and retries'
+        Check (Test-Log $serverLog 'ACK for the refused INVITE (cseq') 'the refused refresh was ACKed'
+        $refused = [regex]::Match($serverText, 'refresh answered 491 \(cseq (\d+)\)')
+        $retried = [regex]::Match($serverText, 're-INVITE accepted \(cseq (\d+)\)')
+        Check ($refused.Success -and $retried.Success -and
+            [int]$retried.Groups[1].Value -gt [int]$refused.Groups[1].Value) `
+            "the retry used a fresh CSeq ($($refused.Groups[1].Value) -> $($retried.Groups[1].Value))"
+        Check (-not (Test-Log $ipcLog 'session timer expired')) 'the timer never expired the call'
+        Check (Test-Log $serverLog 'BYE') 'BYE still ended the call'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
