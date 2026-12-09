@@ -226,3 +226,9 @@ if ($SmokeTest) {
 if ($Run) {
     Start-Process -FilePath $hostExe -WorkingDirectory $dist
 }
+
+# An earlier probe (the ffmpeg `-version` check, the WebView2 SDK lookup) can
+# leave `$LASTEXITCODE` at -1 even though every step here succeeded, and
+# `make-installer.ps1` reads it to decide whether to package the folder. Every
+# step above throws on failure, so reaching this line is a successful build.
+exit 0
