@@ -55,6 +55,16 @@ REFRESH_491 = int(os.environ.get("REFRESH_491", "0"))
 # than that, which would make "the ACK beat the retransmission" a coin toss;
 # a test that only wants to show the ACK ends the transaction can stretch it.
 REFUSAL_T1 = float(os.environ.get("REFUSAL_T1", "0.5"))
+# Ring without answering while this file exists, so a caller has something to
+# withdraw. It is a file rather than an env var because the panel suite turns
+# it on and off inside one run of one server.
+NO_ANSWER_FLAG = os.environ.get("NO_ANSWER_FLAG")
+# Take a MESSAGE with 202 and say nothing about delivery while this file
+# exists. A PBX that cannot route a text answers exactly that, so the caller
+# has no way to tell a delivered text from a dropped one.
+ACCEPT_ONLY_FLAG = os.environ.get("ACCEPT_ONLY_FLAG")
+# The INVITE left ringing, waiting for the CANCEL that ends it.
+pending_invite = {"req": None, "addr": None}
 client_rtp = {"count": 0, "last_ms": None}
 client_rtp_lock = threading.Lock()
 # The non-2xx we last sent to an INVITE, and what happened after it: RFC 3261
@@ -700,6 +710,14 @@ def handle_invite(req, addr):
     send(SOCK, build_response(req, 100, "Trying"), addr)
     send(SOCK, build_response(req, 180, "Ringing"), addr)
 
+    # Leave the transaction open instead of answering. The dispatch loop is
+    # single-threaded, so blocking here would hide the CANCEL that ends it.
+    if NO_ANSWER_FLAG and os.path.exists(NO_ANSWER_FLAG):
+        pending_invite["req"] = req
+        pending_invite["addr"] = addr
+        log("ringing, no answer")
+        return
+
     media_sock, media_port, media_rtcp = open_media()
 
     # An SAVP offer gets an SDES key back, so the client turns SRTP on and
@@ -813,6 +831,10 @@ def handle_bye(req, addr):
 
 
 def handle_message(req, addr):
+    if ACCEPT_ONLY_FLAG and os.path.exists(ACCEPT_ONLY_FLAG):
+        send(SOCK, build_response(req, 202, "Accepted"), addr)
+        log("MESSAGE accepted but not delivered:", req.body.decode("utf-8", "replace"))
+        return
     send(SOCK, build_response(req, 200, "OK"), addr)
     log("MESSAGE received:", req.body.decode("utf-8", "replace"))
 
@@ -878,6 +900,15 @@ def main():
             send(SOCK, build_response(req, 200, "OK"), addr)
         elif req.method == "CANCEL":
             send(SOCK, build_response(req, 200, "OK"), addr)
+            if pending_invite["req"] is not None:
+                send(
+                    SOCK,
+                    build_response(pending_invite["req"], 487, "Request Terminated"),
+                    pending_invite["addr"],
+                )
+                pending_invite["req"] = None
+                pending_invite["addr"] = None
+                log("INVITE answered 487 after CANCEL")
         else:
             send(SOCK, build_response(req, 501, "Not Implemented"), addr)
 

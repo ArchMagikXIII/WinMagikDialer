@@ -65,7 +65,8 @@ dir = "/tmp/voipdialer-panel/data"
 EOF
 
 echo "== starting fake SIP server =="
-python3 "$here/tests/fake_sip_server.py" 25090 > "$tmp/server.log" 2>&1 &
+NO_ANSWER_FLAG="$tmp/no-answer" ACCEPT_ONLY_FLAG="$tmp/accept-only" \
+    python3 "$here/tests/fake_sip_server.py" 25090 > "$tmp/server.log" 2>&1 &
 server_pid=$!
 panel_pid=""
 trap 'kill $server_pid ${panel_pid:-} 2>/dev/null' EXIT
@@ -203,6 +204,10 @@ await '"registered":true'; check "the state stream reports the registration" "$?
 
 echo "== call, mute, hangup =="
 post "call 1002" | grep -q '"ok":true'; check "call is accepted" "$?"
+# The dialer blocks in the INVITE transaction, so it has to publish this itself
+# before it waits: without it the panel shows nothing until the call is up.
+await '"state":"dialing","registered":true,"peer":"1002"'
+check "the panel is told the call is going out" "$?"
 await '"state":"active"'; check "the state stream shows the call connected" "$?"
 grep -q "INVITE answered" "$tmp/server.log"; check "the PBX answered the invite" "$?"
 
@@ -212,6 +217,25 @@ await '"muted":true'; check "mute is reflected in the state" "$?"
 post "hangup" > /dev/null
 await '"state":"idle"'; check "hangup returns to idle" "$?"
 grep -q "BYE" "$tmp/server.log"; check "the dialer sent BYE on hangup" "$?"
+
+echo "== cancelling a call that is still ringing =="
+# The dialer is parked inside the INVITE transaction here, so this also covers
+# the hang-up reaching it from the input thread rather than the command loop.
+: > "$tmp/no-answer"
+post "call 1003" > /dev/null
+await '"state":"dialing","registered":true,"peer":"1003"'
+check "a call that is not answered shows as dialing" "$?"
+grep -q "ringing, no answer" "$tmp/server.log"; check "the PBX is ringing and has not answered" "$?"
+post "hangup" > /dev/null
+await '"state":"idle"'; check "a hangup ends the ringing call" "$?"
+grep -q "INVITE answered 487 after CANCEL" "$tmp/server.log"
+check "the INVITE was terminated with 487 after the CANCEL" "$?"
+rm -f "$tmp/no-answer"
+post "call 1002" > /dev/null
+await '"state":"active","registered":true,"peer":"1002"'
+check "the next call still connects after a cancel" "$?"
+post "hangup" > /dev/null
+await '"state":"idle"'; check "and ends cleanly" "$?"
 
 echo "== blind transfer from the panel =="
 post "call 1002" > /dev/null
@@ -225,6 +249,28 @@ echo "== text message =="
 post "sms 1002 hello from the panel" > /dev/null
 await '"event":"message_sent"' 32; check "the queued message is acknowledged" "$?"
 grep -q "MESSAGE received: hello from the panel" "$tmp/server.log"; check "the PBX received the message" "$?"
+poll | grep -q '"event":"message_sent".*"delivered":true'
+check "a 200 is reported as delivered" "$?"
+
+# A PBX answers 202 for a text it takes and cannot route (Asterisk does this
+# with no SMS gateway or message context). The panel must not call that sent
+# and delivered: the whole point is that the two verdicts look different.
+: > "$tmp/accept-only"
+post "sms 1003 text nobody can route" > /dev/null
+await '"event":"message_sent".*"delivered":false' 32
+check "a 202 is reported as accepted, not delivered" "$?"
+grep -q "MESSAGE accepted but not delivered: text nobody can route" "$tmp/server.log"
+check "the PBX took the text without delivering it" "$?"
+# The cause is the server, so the setting to change is named once per run and
+# not under every send: two 202s must produce one line.
+grep -q "give the endpoint a message context" "$tmp/panel.log"
+check "the log names the setting that would deliver texts" "$?"
+post "sms 1003 another text nobody can route" > /dev/null
+await '"event":"message_sent".*"delivered":false' 32
+check "a second 202 is still reported as accepted" "$?"
+hint_lines=$(grep -c "give the endpoint a message context" "$tmp/panel.log")
+check "and the hint is not repeated for it" "$([ "$hint_lines" = 1 ] && echo 0 || echo 1)"
+rm -f "$tmp/accept-only"
 
 echo "== finding a conversation by what was written =="
 # The inbox filter runs in the dialer for the same reason as the calls one: the

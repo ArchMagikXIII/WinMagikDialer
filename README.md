@@ -168,10 +168,10 @@ desktop entries, the icon and the docs; the Linux tarballs add the systemd
 unit. So a machine without Zig can still install it:
 
 ```bash
-tar -xzf voipdialer-0.2.1-x86_64-linux-gnu.tar.gz
-install -m 0755 voipdialer-0.2.1-x86_64-linux-gnu/voipdialer ~/.local/bin/
+tar -xzf voipdialer-0.2.4-x86_64-linux-gnu.tar.gz
+install -m 0755 voipdialer-0.2.4-x86_64-linux-gnu/voipdialer ~/.local/bin/
 install -d ~/.local/share/voipdialer/gui
-cp voipdialer-0.2.1-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
+cp voipdialer-0.2.4-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
 voipdialer doctor
 ```
 
@@ -307,6 +307,9 @@ the Calls tab gets for one of those ids
 message,
 `sync`/`summary` progress, and `event` lines for incoming calls, messages,
 delivery (`message_sent`, `message_failed`), registration and errors.
+`message_sent` carries `delivered`, which is `false` when the server only
+answered `202 Accepted`: the text left this dialer, but the server did not say
+it reached anyone.
 
 `ready` is written as soon as the channel opens, ahead of the first
 registration attempt: a server that accepts the connection and never answers
@@ -627,12 +630,12 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 137 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 106 end-to-end checks against a fake UDP SIP server
-bash tests/tcp_test.sh         # 58 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 73 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+zig build test                 # 140 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 135 end-to-end checks against a fake UDP SIP server
+bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
+bash tests/panel_test.sh       # 86 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
-bash tests/gui_smoke.sh        # 8 checks that click and type into the panel
+bash tests/gui_smoke.sh        # 11 checks that click and type into the panel
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
 ```
 
@@ -856,6 +859,20 @@ RTP sockets and threads for capture, playback, recording, and optional video.
   our side (we claim the refresher in both directions), and a transfer's
   progress is not followed: `Refer-Sub: false` means the final response to
   the `REFER` is the whole verdict, with no `NOTIFY` sipfrag reports.
+- A SIP text is only as delivered as the server makes it. `200 OK` means the
+  server handled the `MESSAGE`; `202 Accepted` (RFC 3261 21.3) only means it
+  took it, and a PBX that cannot route the text - one with no SMS gateway for
+  a PSTN number, or no message context for an extension - answers `202` and
+  drops it. The dialer says so in its log rather than claiming delivery, but
+  it cannot make a server deliver. On FreePBX/Asterisk the extension's
+  **Message Context** (Advanced tab) decides where a text goes, and it falls
+  back to the call context, whose dialplan only handles calls: set it to a
+  context that calls `MessageSend`, or the text is accepted and discarded.
+  Texting a PSTN number needs a provider that carries SIP `MESSAGE`, with the
+  outbound side routed to that trunk. The log says which setting to change the
+  first time a run sees a `202`, and `voipdialer sms <your own extension>
+  test` is the quickest way to check a fix: on a server that delivers, that
+  text comes back as an incoming message.
 - No DNS SRV/NAPTR (A/AAAA only).
 - A TCP/TLS reconnect re-registers and re-anchors an active call with a
   re-INVITE, and RTP keeps flowing because the media socket is separate. If

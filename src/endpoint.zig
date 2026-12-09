@@ -146,7 +146,13 @@ const OutgoingMessage = struct {
 
 /// How a queued message ended, drained by the control channel.
 pub const OutboxReport = union(enum) {
-    sent: struct { peer: []u8, body: []u8 },
+    sent: struct {
+        peer: []u8,
+        body: []u8,
+        /// False when the server answered `202 Accepted` - it took the text but
+        /// did not say it reached anyone (RFC 3261 21.3).
+        delivered: bool,
+    },
     failed: struct { peer: []u8, body: []u8, message: []u8 },
 
     pub fn deinit(self: *OutboxReport, allocator: std.mem.Allocator) void {
@@ -1316,6 +1322,11 @@ pub const Endpoint = struct {
     /// re-INVITE that arrives meanwhile is glare (RFC 3261 14.1) and is
     /// answered 491 instead of crossing the two offers.
     reinvite_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set from the input thread while a call is still being placed. The INVITE
+    /// transaction waits for the far end inside the caller's thread, so a
+    /// hang-up has to reach it through this flag rather than the command loop
+    /// that is blocked behind it.
+    cancel_dialing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     next_keepalive_at: u64 = 0,
 
     /// Why the last registration attempt failed, in words a frontend can show;
@@ -1679,6 +1690,27 @@ pub const Endpoint = struct {
 
     // --- messaging ----------------------------------------------------------
 
+    /// A 200 means the server handled the MESSAGE; a 202 only means it took it
+    /// (RFC 3261 21.3, "accepted for processing"). A PBX that cannot route a
+    /// text - one with no SMS gateway for a PSTN number, or no `message_context`
+    /// for an extension - can still answer 202 and drop it, so the two are not
+    /// the same thing and this must not claim the text arrived.
+    fn logMessageVerdict(status: u16, peer: []const u8) void {
+        if (status == 202) {
+            util.info("message to {s} accepted by the server (202, not a delivery receipt)", .{peer});
+            if (!told_why_accepted) {
+                told_why_accepted = true;
+                util.info("a 202 means the server will not route this text: give the endpoint a message context (FreePBX: Advanced -> Message Context)", .{});
+            }
+        } else {
+            util.info("message delivered to {s}", .{peer});
+        }
+    }
+
+    /// Said once per run: it is about the server, not about this text, so
+    /// repeating it under every send would be noise.
+    var told_why_accepted: bool = false;
+
     pub fn sendMessage(self: *Endpoint, target_input: []const u8, body: []const u8) !void {
         const target = try self.resolveTarget(target_input);
         defer self.allocator.free(target);
@@ -1695,7 +1727,7 @@ pub const Endpoint = struct {
             defer resp.deinit();
 
             if (resp.status == 200 or resp.status == 202 or resp.status == 204) {
-                util.info("message delivered to {s}", .{target_input});
+                logMessageVerdict(resp.status, target_input);
                 return;
             }
             if (resp.status == 401 or resp.status == 407) {
@@ -1746,7 +1778,7 @@ pub const Endpoint = struct {
         return self.outbox_reports.orderedRemove(0);
     }
 
-    fn finishOutbox(self: *Endpoint, failure: ?[]const u8) void {
+    fn finishOutbox(self: *Endpoint, failure: ?[]const u8, delivered: bool) void {
         if (self.outbox.items.len == 0) return;
         var m = self.outbox.orderedRemove(0);
         defer m.deinit(self.allocator);
@@ -1776,7 +1808,7 @@ pub const Endpoint = struct {
             self.allocator.free(peer);
             return;
         };
-        self.outbox_reports.append(.{ .sent = .{ .peer = peer, .body = text } }) catch {
+        self.outbox_reports.append(.{ .sent = .{ .peer = peer, .body = text, .delivered = delivered } }) catch {
             self.allocator.free(peer);
             self.allocator.free(text);
         };
@@ -1793,7 +1825,7 @@ pub const Endpoint = struct {
             m.cseq = if (m.cseq == 0) (util.randomU32() % 100000 + 1) else m.cseq +% 1;
             if (m.challenge) |chal_text| {
                 const chal = sip.parseChallenge(chal_text, m.proxy_challenge) orelse {
-                    self.finishOutbox("incomplete authentication challenge");
+                    self.finishOutbox("incomplete authentication challenge", false);
                     return;
                 };
                 if (m.auth) |a| {
@@ -1808,17 +1840,17 @@ pub const Endpoint = struct {
                     m.target,
                     m.cseq,
                 ) catch {
-                    self.finishOutbox("authentication failed");
+                    self.finishOutbox("authentication failed", false);
                     return;
                 };
             }
             const raw = self.buildMessage(m.target, m.body, m.cseq, m.auth) catch {
-                self.finishOutbox("cannot build the message");
+                self.finishOutbox("cannot build the message", false);
                 return;
             };
             self.sendRaw(raw) catch {
                 self.allocator.free(raw);
-                self.finishOutbox("send failed");
+                self.finishOutbox("send failed", false);
                 return;
             };
             self.allocator.free(m.raw);
@@ -1835,14 +1867,14 @@ pub const Endpoint = struct {
             if (resp.status < 200) return;
 
             if (resp.status == 200 or resp.status == 202 or resp.status == 204) {
-                util.info("message delivered to {s}", .{m.peer});
-                self.finishOutbox(null);
+                logMessageVerdict(resp.status, m.peer);
+                self.finishOutbox(null, resp.status != 202);
                 return;
             }
             if ((resp.status == 401 or resp.status == 407) and m.auth_tries < 2) {
                 const proxy = resp.status == 407;
                 const value = resp.get(sip.challengeHeaderName(proxy)) orelse {
-                    self.finishOutbox("authentication failed");
+                    self.finishOutbox("authentication failed", false);
                     return;
                 };
                 if (m.challenge) |old| self.allocator.free(old);
@@ -1857,7 +1889,7 @@ pub const Endpoint = struct {
             var buf: [96]u8 = undefined;
             const reason = std.fmt.bufPrint(&buf, "rejected: {d} {s}", .{ resp.status, resp.reason }) catch "rejected";
             util.err("message rejected: {d} {s}", .{ resp.status, resp.reason });
-            self.finishOutbox(reason);
+            self.finishOutbox(reason, false);
             return;
         }
 
@@ -1867,7 +1899,7 @@ pub const Endpoint = struct {
             m.resend_ms = now + @as(u64, 500) * m.attempts;
             return;
         }
-        if (now - m.started_ms > 8000) self.finishOutbox("no response from the server");
+        if (now - m.started_ms > 8000) self.finishOutbox("no response from the server", false);
     }
 
     // --- calls --------------------------------------------------------------
@@ -1900,6 +1932,9 @@ pub const Endpoint = struct {
         errdefer self.allocator.free(local_tag);
 
         self.state = .dialing;
+        // A hang-up queued before this call belongs to whatever was happening
+        // then; only one that arrives while this INVITE is out cancels it.
+        self.cancel_dialing.store(false, .release);
         var auth: ?[]u8 = null;
         defer if (auth) |a| self.allocator.free(a);
 
@@ -1916,7 +1951,9 @@ pub const Endpoint = struct {
             self.last_invite_raw = try self.allocator.dupe(u8, raw);
 
             var resp = self.transact(raw, .invite, cseq, @as(u64, self.cfg.dial.ring_timeout_secs) * 1000) catch |e| {
-                if (e == error.Timeout) self.sendCancel();
+                // A timeout and a user's cancel both leave a CANCEL owed; the
+                // transaction sends it for the cancel, but only once.
+                if (e == error.Timeout) self.sendCancel("call cancelled (no answer)");
                 self.state = .idle;
                 return e;
             };
@@ -2648,7 +2685,7 @@ pub const Endpoint = struct {
         resp.deinit();
     }
 
-    fn sendCancel(self: *Endpoint) void {
+    fn sendCancel(self: *Endpoint, reason: []const u8) void {
         const invite_raw = self.last_invite_raw orelse return;
         var req = sip.parse(self.allocator, invite_raw) catch return;
         defer req.deinit();
@@ -2671,7 +2708,13 @@ pub const Endpoint = struct {
         const raw = b.finish() catch return;
         defer self.allocator.free(raw);
         self.sendRaw(raw) catch {};
-        util.info("call cancelled (no answer)", .{});
+        util.info("{s}", .{reason});
+    }
+
+    /// Ask a call that is still being placed to give up. Safe to call from
+    /// another thread: it only raises a flag the INVITE transaction polls.
+    pub fn requestCancel(self: *Endpoint) void {
+        self.cancel_dialing.store(true, .release);
     }
 
     // --- events -------------------------------------------------------------
@@ -3092,8 +3135,15 @@ pub const Endpoint = struct {
         var attempts: u8 = 1;
 
         while (util.monoMs() < deadline) {
-            const got = self.waitResponse(method, cseq, 200);
-            if (got) |resp_in| {
+            // Only the INVITE that places a call is cancelable. A re-INVITE is
+            // sent while a call is up, when state is `.active`, so a hang-up
+            // for the call itself cannot reach in and cancel a session
+            // refresh or a hold.
+            if (method == .invite and self.state == .dialing and self.cancel_dialing.swap(false, .acq_rel)) {
+                self.sendCancel("call cancelled");
+                return error.Cancelled;
+            }
+            if (self.waitResponse(method, cseq, 200)) |resp_in| {
                 var resp = resp_in;
                 if (resp.status < 200) {
                     util.debug("provisional {d} {s}", .{ resp.status, resp.reason });

@@ -23,7 +23,7 @@ const Endpoint = endpoint.Endpoint;
 const Store = store_mod.Store;
 const Config = config.Config;
 
-const version = "0.2.1";
+const version = "0.2.4";
 
 /// A PBX phone book is one JSON document holding every shared entry. The
 /// directory this was tried against is 5.3 MB, which the general 4 MiB
@@ -1816,6 +1816,7 @@ fn cmdRedial(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 fn errorText(e: anyerror) []const u8 {
     return switch (e) {
         error.Timeout => "no answer",
+        error.Cancelled => "call cancelled",
         error.CallRejected => "call rejected by the far end",
         error.CallFailed => "call failed",
         error.AuthFailed => "authentication failed",
@@ -2741,6 +2742,17 @@ fn forwardToPanel(sig: i32) callconv(.c) void {
 /// Machine-readable control loop for the Quickshell frontend: one JSON object
 /// per line on stdout, one command per line on stdin. Human-readable logging
 /// still goes to stderr through `util`.
+/// Runs on the input thread. The command loop is parked inside `placeCall()`
+/// while an INVITE is out, so this is the only place a hang-up can reach the
+/// endpoint in time to CANCEL a call that is still ringing.
+fn ipcInputHook(ctx: ?*anyopaque, line: []const u8) void {
+    const ep: *Endpoint = @ptrCast(@alignCast(ctx orelse return));
+    var words = std.mem.tokenizeAny(u8, line, " \t");
+    const cmd = words.next() orelse return;
+    if (std.mem.eql(u8, cmd, "hangup") or std.mem.eql(u8, cmd, "cancel") or
+        std.mem.eql(u8, cmd, "end")) ep.requestCancel();
+}
+
 fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     // Strings applied from the panel's Setup tab live here, so `cfg` never owns
     // memory it would have to free one field at a time.
@@ -2755,6 +2767,10 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
     const reader = try LineReader.start(allocator);
     defer reader.stop();
+    // Saving settings rebuilds the endpoint, so this pointer is refreshed at
+    // the top of every pass rather than captured once here.
+    reader.hook = ipcInputHook;
+    reader.hook_ctx = ep;
 
     const out = std.io.getStdOut().writer();
     try ipcEvent2(out, "ready", "account", cfg.localNumber(), "domain", cfg.sipDomain());
@@ -2796,6 +2812,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     var reported_percent: u64 = 0;
 
     while (true) {
+        reader.hook_ctx = ep;
         ep.pump();
 
         // Queued messages finish inside pump(); tell the panel each verdict.
@@ -2805,7 +2822,13 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             switch (report) {
                 .sent => |s| {
                     saveMessage(store, "out", s.peer, s.body, true);
-                    try ipcEvent2(out, "message_sent", "peer", s.peer, "text", s.body);
+                    // A 202 is not a delivery receipt, so the panel is told
+                    // which verdict the server gave instead of assuming one.
+                    try out.writeAll("{\"type\":\"event\",\"event\":\"message_sent\",\"peer\":");
+                    try writeJsonString(out, s.peer);
+                    try out.writeAll(",\"text\":");
+                    try writeJsonString(out, s.body);
+                    try out.writeAll(if (s.delivered) ",\"delivered\":true}\n" else ",\"delivered\":false}\n");
                     try ipcThreads(allocator, store, out, "");
                 },
                 .failed => |f| {
@@ -2924,8 +2947,20 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             };
             const number = try resolveTarget(allocator, cfg, target);
             defer allocator.free(number);
+            // `placeCall()` waits for the final response inside this thread, so
+            // the state it sets is only written once the call is up or dead:
+            // the panel got nothing at all for the whole ring, which made the
+            // Call button look like it had done nothing. Say a call is going
+            // out before that wait starts, then force the real state out
+            // afterwards so a failed attempt clears it again.
+            const dialing = try ipcStateLine(allocator, ep, store, "dialing", number);
+            defer allocator.free(dialing);
+            try out.print("{s}\n", .{dialing});
+            force_state = true;
             ep.placeCall(number, false) catch |e| {
-                try ipcEventField(out, "error", "message", errorText(e));
+                // A hang-up while the call was still going out is not a
+                // failure to report: the panel asked for it.
+                if (e != error.Cancelled) try ipcEventField(out, "error", "message", errorText(e));
                 continue;
             };
         } else if (std.mem.eql(u8, cmd, "answer")) {
@@ -3169,15 +3204,28 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
 /// One state line: written only when the rendering differs from the last one.
 fn ipcState(allocator: std.mem.Allocator, ep: *Endpoint, store: *Store) ![]u8 {
+    return ipcStateLine(allocator, ep, store, null, null);
+}
+
+/// The `state` line with `state` and `peer` replaceable. Everything else comes
+/// from the live endpoint, so the overridden line is a full snapshot the
+/// frontends can apply without blanking the other fields.
+fn ipcStateLine(
+    allocator: std.mem.Allocator,
+    ep: *Endpoint,
+    store: *Store,
+    state: ?[]const u8,
+    peer: ?[]const u8,
+) ![]u8 {
     const info = ep.info();
     var buf = std.ArrayList(u8).init(allocator);
     errdefer buf.deinit();
     const w = buf.writer();
     try w.print("{{\"type\":\"state\",\"state\":\"{s}\",\"registered\":{s},\"peer\":", .{
-        @tagName(info.state),
+        state orelse @tagName(info.state),
         if (info.registered) "true" else "false",
     });
-    try writeJsonString(w, info.peer);
+    try writeJsonString(w, peer orelse info.peer);
     try w.print(",\"duration\":{d},\"muted\":{s},\"held\":{s},\"recording\":{s},\"unread\":{d},\"waiting\":{s},\"parked\":", .{
         info.duration_s,
         if (info.muted) "true" else "false",
@@ -3982,6 +4030,12 @@ pub const LineReader = struct {
     lines: std.ArrayList([]u8),
     closed: bool = false,
     thread: ?std.Thread = null,
+    /// Called on the reader thread for each line, before it is queued. The
+    /// command loop is parked inside a blocking SIP transaction while a call
+    /// is going out, so a hang-up only reaches the endpoint from here. Must be
+    /// quick and must not block on the reader's own mutex.
+    hook: ?*const fn (ctx: ?*anyopaque, line: []const u8) void = null,
+    hook_ctx: ?*anyopaque = null,
 
     pub fn start(allocator: std.mem.Allocator) !*LineReader {
         const self = try allocator.create(LineReader);
@@ -3998,6 +4052,7 @@ pub const LineReader = struct {
             if (line == null) break;
             const trimmed = std.mem.trim(u8, line.?, " \t\r");
             const copy = self.allocator.dupe(u8, trimmed) catch break;
+            if (self.hook) |hook| hook(self.hook_ctx, copy);
             self.mutex.lock();
             self.lines.append(copy) catch {
                 self.mutex.unlock();

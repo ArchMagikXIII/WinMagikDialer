@@ -290,16 +290,192 @@ things to look at:
 - A six-second call to voicemail (`*97`) connected and recorded: the peer's
   audio is on the recording's right channel (rms 2998, peak 27004 over 5.7 s),
   so signalling and the inbound media path work through this network. The left
-  channel is silent because this box has no capture source, so the outbound
-  half of the media path is still unproven on a real PBX.
+  channel was silent in that run; it turned out the capture source was muted
+  rather than missing, which is corrected below.
 - Nothing about the account is in the repository: `dialer.toml` is ignored,
   and only the file on this machine carries the password.
 - Suites after the contacts change: `zig fmt --check src/` clean, unit 140/140
   (one new test: a number listed twice is kept once and the first line wins),
   integration 135/135, panel 73/73.
 
+### Hold and DTMF on that PBX
+
+- A call to voicemail (`*97`) was held and resumed through the `ipc` channel,
+  and the PBX accepted both re-INVITEs: the log reads `call on hold` and then
+  `call resumed`, with `held` going true and back to false in the state
+  events, and no error or warning in the session. So hold works against this
+  box, not just against the fake server.
+- DTMF is the one thing the dialer sends that leaves no trace: nothing is
+  logged, and there is no `tcpdump` here (and not root), so the send was
+  checked with `strace -f -e trace=sendto -xx` on the dialer's own process.
+  Four digits went out as twelve RFC 2833 packets - three per digit, lasting
+  160, 320 and 480 ms - payload type 101, in a contiguous sequence, addressed
+  to `10.0.0.145:12750`, the media port from the PBX's SDP answer. What that
+  proves is the client's side: the events are built and sent where the PBX
+  asked for them. That the PBX then acted on them is still unproven, because
+  DTMF has no response in RTP and this box has no way to hear the far end.
+- The asterisk echo test (`*43`) was tried first as a way to hear the tones
+  come back, and it connects, but its recording carries no DTMF: Asterisk's
+  `Echo()` returns audio, not `telephone-event` frames. A Goertzel scan of the
+  recording's right channel found no tone at all, and the same scan reads a
+  synthetic DTMF tone correctly, so the absence is real rather than a broken
+  detector. Don't use `*43` to check DTMF.
+
+### Both directions of a real call
+
+- The earlier conclusion "this box has no capture source" was wrong. PipeWire
+  lists `alsa_input.pci-0000_05_00.6.analog-stereo` and it is the default
+  source, but it was muted: `pactl get-source-mute` said `Mute: yes` and
+  `parec` recorded 4 s of pure zeros. Unmuting it and setting the source
+  volume to 40 % gives rms 4197 with no clipped samples; at the full 100 % it
+  clipped (rms 18582, peak 32768).
+- A call to the maintainer's mobile (`352-205-2062`) was placed before and
+  after that change. Before it, the call connected and their audio arrived
+  (right channel rms 1369) while ours was silent. After it, both directions
+  carry audio: left rms 4826, right rms 1533 over 10.7 s of a connected call,
+  and the far end hung up first, which arrived as a `remote_hangup` event and
+  took the state back to `idle`. So outbound media, inbound media and a
+  far-end BYE all work through this PBX, not just through the fake servers.
+- The transmit side still peaks at full scale in that recording, so the source
+  level is worth lowering further (or the client's own capture gain checked)
+  before relying on a call sounding clean at the far end.
+
+### A call the panel can see
+
+- Pressing Call in a panel did nothing visible until the call connected. The
+  frontends were not at fault: both already draw `calling <peer>`, and the
+  Quickshell button already turns into `end call`, when they receive a
+  `dialing` state. None ever arrived. `placeCall()` sets `state = .dialing` and
+  then waits for the final response inside the `ipc` loop's own thread, and the
+  state line is written at the top of that loop, so the line was not produced
+  until the call was up or had failed. On this PBX that wait is 15 s for a
+  mobile, and it can be the full `dial.ring_timeout_secs` (45 s) for a number
+  nobody answers.
+- The fix is in the `call`/`dial` command of the `ipc` loop: a full state
+  snapshot with `state` set to `dialing` and the resolved number as `peer` is
+  written before `placeCall()` is entered, and `force_state` makes the loop
+  emit the real state afterwards, so a failed call clears the line instead of
+  leaving the panel on `calling ...` forever. `ipcState()` grew an optional
+  override for this (`ipcStateLine()`); the snapshot carries every other field
+  so the frontends never blank one.
+- Verified rather than assumed: `tests/panel_test.sh` gained a check that the
+  dialing line arrives with `"registered":true,"peer":"1002"` before the
+  active one (74/74), `tests/gui_smoke.sh` still passes 11/11 against the new
+  build, and a live call to `*97` on this PBX now logs
+  `"state":"dialing",...,"peer":"*97"` and then `"state":"active"`.
+- The panel was then watched for real: a call placed from the Quickshell
+  panel shows `calling <number>...` in the footer and the Call button turns red
+  `end call`, so the feedback is there on screen and not just in the stream.
+- Cancelling grew out of the same finding. The hang-up was queued behind the
+  blocked loop, so pressing `end call` during a ring did nothing until the
+  call resolved - 45 s on a number nobody answers. `LineReader` now has an
+  optional per-line hook that runs on the input thread, and `ipc` points it at
+  `Endpoint.requestCancel()`, which only raises an atomic flag; the INVITE
+  transaction polls it, sends `CANCEL` and returns `error.Cancelled`. The
+  check is gated on `state == .dialing`, because a hold or a session refresh is
+  also an INVITE and must never be cancelled from there, and `placeCall()`
+  clears the flag on entry so an old hang-up cannot kill the next call.
+- The fake UDP server rings without answering while a control file named by
+  `NO_ANSWER_FLAG` exists (a file, not an env var, so one server can be
+  toggled mid-run), keeps the transaction open in its single-threaded loop, and
+  answers `487` to the stored INVITE when the `CANCEL` arrives. The panel
+  suite rings a call, cancels it, checks the state is back to idle and the
+  `487` was sent, then places and ends an ordinary call to prove nothing was
+  left stuck: 80/80.
+- Mistake worth not repeating: a second `qs -p gui/shell.qml` exits when a
+  panel is already running, so clicks and keystrokes aimed at it landed in the
+  user's live panel instead. Close any running panel before driving the GUI by
+  hand, and check with `ps -eo pid,args | grep 'qs -p'` that the one being
+  clicked is the one just started.
+- `~/.local/bin/voipdialer` is the released 0.2.2 with the dialing fix
+  installed from `zig-out/`; the cancel fix needs a rebuild and reinstall
+  before the installed panel has it.
+
+### Texts the server accepts but never delivers
+
+- Reported as "texts send but they don't receive". The dialer was not lying
+  about the send: the `MESSAGE` went out and the PBX answered. It was lying
+  about the word *delivered*, which it printed for any 2xx.
+- What this PBX actually answers was taken off the wire with `strace -f -e
+  trace=recvmsg,recvfrom -s 500 -xx`: `SIP/2.0 202 Accepted`, `Server:
+  FPBX-17.0.33.2(22.11.0)`, `Content-Length: 0` and no body. RFC 3261 21.3
+  makes that "accepted for processing", not a delivery receipt, and Asterisk
+  returns it for a text it will not route; `200 OK` is what a handled one gets.
+- A text to our own extension (`102`) is the clean experiment: it was accepted
+  `202` and never came back as an incoming message, so nothing on this server
+  looped it to the registration. `calls.jsonl` shows the same shape for the
+  real ones - texts to mobile numbers (`352...`), and PSTN SMS needs an SMS
+  gateway or an SMS-capable trunk on the PBX, which this FreePBX does not have
+  for a plain SIP `MESSAGE`. Extension-to-extension texts need a message
+  context (Asterisk 20+ `message_context` on the endpoint, or a dialplan route
+  that calls `MessageSend`); without one the text is accepted and discarded.
+- What the PBX needs, from Asterisk's own `res/res_pjsip_messaging.c`:
+  `context = S_OR(endpt->message_context, endpt->context)`. With no message
+  context the text is pushed into the endpoint's *call* context, and FreePBX's
+  dialplan handles calls, not messages, so nothing routes it. The fix is the
+  extension's Advanced -> Message Context set to a custom dialplan context
+  that calls `MessageSend(<device>, ${MESSAGE(from)})`; PSTN numbers need a
+  trunk whose provider carries SIP `MESSAGE` (many expose REST APIs instead).
+  Both are server settings, so nothing in this repo can turn them on.
+- The live probe of that was cut short: this machine left the `10.0.0.0/24`
+  network mid-run (`wlan0` now `192.168.1.228`, `ping 10.0.0.145` 100% loss,
+  registration `Timeout`), so the 202 evidence here is from when it was
+  reachable.
+- Fixed on our side: `logMessageVerdict()` distinguishes the two, so a `202`
+  reads "accepted by the server (202, not a delivery receipt)" and only a
+  `200` says delivered. The panel still reports the text as sent, which is
+  true. Making a server deliver is a PBX configuration question, not a client
+  bug, and `README.md`'s limitations now say so.
+- The verdict alone still left the reader to work out the setting, so the
+  first `202` of a run is followed by one line naming it ("give the endpoint a
+  message context"). It is a container-level flag rather than a per-peer one:
+  the cause is the server, and repeating it under every send is noise. The
+  self-check in `README.md` is the experiment above turned into a command -
+  text your own extension and see whether it returns as an incoming message.
+  It cannot tell "no message context" from "routes nowhere", but it does
+  separate a server that delivers from this one.
+
 ### The release
 
+- `v0.2.4` is tagged on `428042d` (the pin commit is `0b79ca9`); the release
+  workflow and CI are green, and the published `x86_64` tarball passes
+  `sha256sum -c` and reports `voipdialer 0.2.4`. Both sums are pinned
+  (`d77a5b4a...f013` `x86_64`, `0a7ffc5c...05aa` `aarch64`), `.SRCINFO` was
+  regenerated and `makepkg -f` built `voipdialer-bin 0.2.4-1`.
+- `~/.local/bin/voipdialer` is the released `0.2.4` binary and the matching
+  `gui/shell.qml` and `panel.html` are in `~/.local/share/voipdialer/gui/`, so
+  the 202 wording is live on this machine. Nothing is left on `main` that is
+  not in the tag this time.
+- The `v0.2.4` release body is still the workflow's generated compare link
+  (no `gh`, no token). Paste-ready text is in `release-notes/v0.2.4.md`, one
+  file per tag now, so the body is written before the tag rather than after.
+- `v0.2.3` is tagged on `6a69445` (the pin commit is `f0836a8`); the release
+  workflow (`48146277709`) and CI on that commit (`48146273083`) are green.
+  `SHA256SUMS` was fetched from the release and both sums pinned:
+  `7a958e0c...4bd7` for `x86_64`, `0f96febc...fec5` for `aarch64`.
+  `.SRCINFO` was regenerated with `makepkg --printsrcinfo` and `makepkg -f`
+  built `voipdialer-bin 0.2.3-1` from the release tarball, so the sums match.
+- `~/.local/bin/voipdialer` reports `0.2.3`. It was installed from this
+  checkout's `zig-out/bin`, not the tarball, so it also carries the text-verdict
+  fix committed after the tag; the released tarball has the dialing and cancel
+  work but still prints "delivered" for a `202`.
+- The `v0.2.3` release body is still the workflow's generated compare link for
+  the same reason as below - no `gh` and no token here.
+- `v0.2.2` is tagged on `f90ff15` (the pin commit is `1d58356`); the release
+  workflow (`48127957187`) is green and carries the same four tarballs and
+  `SHA256SUMS` as `0.2.1`, and CI on that commit (`48127952725`) is green too.
+- Both Linux tarballs were downloaded and `sha256sum -c SHA256SUMS` passes;
+  the extracted `x86_64` binary reports `voipdialer 0.2.2`.
+- `packaging/PKGBUILD` is at `pkgver=0.2.2` with the published sums, and
+  `.SRCINFO` was regenerated from it with `makepkg --printsrcinfo`.
+  `makepkg -f` built `voipdialer-bin 0.2.2-1` from the release tarball, so the
+  sums match.
+- The copy on this machine was still `0.1.0` (from 2026-12-05, before the
+  audio and panel work), so it was replaced from the released tarball:
+  `~/.local/bin/voipdialer` now reports `0.2.2`, and the matching `gui/`
+  `shell.qml` and `panel.html` went into `~/.local/share/voipdialer/gui/`.
+  The `0.2.1` release body is still the workflow's generated compare link for
+  the same reason as below - no `gh` and no token here.
 - `v0.2.1` is tagged on `fdc6717`; the release workflow (`48114064741`) is
   green and the release carries the same four tarballs and `SHA256SUMS` as
   `0.2.0`. CI on that commit (run `48114060017`) is green too.

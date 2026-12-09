@@ -1026,7 +1026,9 @@ function handleLine(msg) {
     case "message_sent": {
       const text = String(msg.text || "");
       S.pending = S.pending.filter((p) => p.text !== text);
-      notice("sent to " + String(msg.peer));
+      notice(msg.delivered === false
+        ? "accepted for " + String(msg.peer) + " - the server did not confirm delivery"
+        : "sent to " + String(msg.peer));
       refresh();
       if (S.openPeer === String(msg.peer)) send("thread " + S.openPeer);
       break;

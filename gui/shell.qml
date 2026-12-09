@@ -616,7 +616,9 @@ ShellRoot {
       break
     case "message_sent":
       dropPending(String(msg.text || ""))
-      notice = "sent to " + String(msg.peer)
+      notice = msg.delivered === false
+        ? "accepted for " + String(msg.peer) + " - the server did not confirm delivery"
+        : "sent to " + String(msg.peer)
       refresh()
       if (openPeer === String(msg.peer)) send("thread " + openPeer)
       break

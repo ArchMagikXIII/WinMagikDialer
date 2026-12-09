@@ -8,7 +8,6 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-<<<<<<< HEAD
 - `voipdialer init --from-microsip` imports the SIP account from a local
   `MicroSIP.ini` instead of asking for the server and credentials again: the
   server (with any explicit port), domain, transport, SRTP, dial prefix,
@@ -16,6 +15,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   UTF-16LE and stores the SIP password encrypted, so the file is decoded and
   the password is left blank with a warning to set `[account].password`
   before registering; `import-microsip` is the same command.
+- The log names the setting to change the first time a run sees a text
+  accepted with `202`, so a PBX that will not route texts points at its
+  endpoint's message context instead of only saying the text was accepted.
 
 ### Fixed
 
@@ -57,10 +59,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   machine's scheduler.
 - The core scenario checks that `ipc`'s `history` rows carry the transcript's
   turn count (`turns: 3` for a labelled transcript, `null` when there is none),
-  and `doctor --json` now expects `0.2.1`.
-
-### Fixed
-
+  and `doctor --json` now expects `0.2.4`.
 - `build-windows.ps1` bundled a package-manager shim as ffmpeg: Chocolatey's
   `bin\ffmpeg.exe` resolves `..\lib\ffmpeg\...` relative to itself, so the copy
   in `dist\VoIPDialer` died with "Cannot find file at '..\lib\...'" and video
@@ -93,9 +92,57 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.1, so the
+- `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.4, so the
   installer's metadata matches the backend it carries.
->>>>>>> origin/main
+
+## [0.2.4] - 2026-12-09
+
+A patch so a text that never arrived stops looking like one that did.
+
+### Fixed
+
+- A text the server only accepted is no longer reported as delivered. `202
+  Accepted` means the server took the request and says nothing about the text
+  reaching anyone, and a PBX answers it even for a text it drops; the dialer
+  logged "message delivered to <peer>" for that, so a sent-but-never-received
+  text looked like a success. A `202` now reads "accepted by the server (202,
+  not a delivery receipt)" and only `200 OK` still says delivered.
+- The panel says which of the two it got. `message_sent` now carries
+  `delivered`, and both frontends read it: a `200` still shows `sent to
+  <peer>`, while a `202` shows `accepted for <peer> - the server did not
+  confirm delivery`. The panel suite answers a text with `202` from a new fake
+  server flag and checks the difference reaches the page's event stream.
+
+## [0.2.3] - 2026-12-08
+
+A patch so the panel answers the Call button, while the call is going out and
+when it should be given up.
+
+### Fixed
+
+- The panel shows a call while it is being placed. `placeCall()` waits for the
+  final response in the dialer's own thread, and the state it sets there was
+  only written once the call was up or dead, so for the whole ring - 45 s on a
+  dial that is not answered quickly - pressing Call looked like nothing had
+  happened. The dialer now publishes a `dialing` state carrying the number
+  before that wait starts, and forces the real state out afterwards so a call
+  that fails clears the line again. Both panels already drew that state as
+  `calling <number>` and the Quickshell button already turned into `end call`,
+  so no frontend changed; the panel suite now checks the line arrives, with
+  the peer, before the call connects.
+- A call that is still ringing can now be called off. While the INVITE is out
+  the dialer is parked in its transaction, so the hang-up sat in the command
+  queue until the call resolved: on a number nobody answers that is 45 s, and
+  the only way out was to wait. The input thread now raises a flag the INVITE
+  transaction polls, which sends `CANCEL` and leaves the call, so `end call`
+  in either panel cancels at once. A re-INVITE is never cancelled this way,
+  because those are sent while the call is up. The panel suite rings a call
+  the fake PBX deliberately leaves unanswered, cancels it, and checks the
+  `487` that ends the transaction.
+
+## [0.2.2] - 2026-12-08
+
+A patch so a real PBX phone book loads instead of failing outright.
 
 ## [0.2.1] - 2026-12-08
 
