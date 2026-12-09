@@ -83,7 +83,7 @@ update the Windows host and this document in the same change.
 | `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
 | `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
-| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, a two-sided call whose microphone is a WAV (`VOIPDIALER_CAPTURE_WAV`) for the turn-splitting and `turns: N` checks, SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs) and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
+| `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, a two-sided call whose microphone is a WAV (`VOIPDIALER_CAPTURE_WAV`) for the turn-splitting and `turns: N` checks (`turns` on the `ipc` `history` rows too), SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting (with the parked call's re-INVITE applied), hold through the audio (a WAV for the microphone, `COUNT_CLIENT_RTP=1` and `idle N ms` on the server, the peer's silence read back from the recording), a session timer refreshing a held call, a refused call ACKed before its retransmission, a refresh refused `491` and retried, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs) and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite (including the suite's own installer/ffmpeg round trip against the exe it just built), uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
@@ -334,25 +334,41 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-07, at `48c5116` (`origin/main` == `HEAD`, upstream
-`29a95b2` with nothing newer): the tracked `MagikDialer.exe` is rebuilt and the
-app reinstalled, `zig fmt --check`, `zig build test`, `zig build check-windows`
-and the full Windows suite pass (162 passed / 1 skipped locally, 168 / 2
-skipped on CI), and CI is green. Keep this section current - a new session
-reads it before anything else, and a stale copy is worse than none.
+State as of 2026-12-09, at `868567b` plus the committed Windows suite work
+described below: upstream `0.2.1` is merged, the tracked `MagikDialer.exe` is
+rebuilt at 0.2.1, and the full Windows suite passes (201 passed, 0 failed,
+0 skipped locally, twice in a row on a quiet box). Keep this section current -
+a new session reads it before anything else, and a stale copy is worse than
+none.
 
-What landed last (fork-only, on top of the `29a95b2` sync):
+What landed last:
 
-- Call audio on Windows went out at half speed: Winsock's per-socket lock is
-  held by `select` as well as by `recvfrom`, so every frame's `sendto` waited
-  20 to 45 ms. The capture thread now leaves its packet in `Session.tx_frame`
-  and the receive loop - the socket's only user - sends it, waiting 5 ms
-  instead of 200 ms so a frame still moves while the peer is quiet.
-- `VOIPDIALER_CAPTURE_WAV` stands in for the microphone, so the suite records a
-  two-sided call on a runner with no audio endpoint and checks `turns: N`. Its
-  frames come from the point in the file the call's clock has reached.
-- The video-tools download reports `progress`, and the panel draws a percentage
-  beside the seconds on its notice line.
+- The `0.2.1` sync (see the [Sync log](#sync-log)) brought the inbound
+  re-INVITE/disposition work and the ACK for a refused INVITE into `src/`, but
+  the Windows suite did not cover any of it.
+- So the suite now does, against the built binary on this machine: `hold`
+  through the audio (a WAV stands in for the microphone, no RTP leaves while
+  held, the peer is recorded as silence and comes back), `timer` (a 4 s session
+  timer refreshes a held call with `sendonly`, never resumes it, never
+  expires), `refused` (`486` ACKed before the server retransmits it),
+  `refresh-491` (ACKed, retried with a fresh CSeq, timer re-armed, call kept
+  up), call waiting's parked re-INVITE applied, and the `ipc` `history` turn
+  count.
+- Suite bugs fixed on the way: the turn-count check called a nonexistent
+  `history` CLI command (it is an `ipc` command); `timer` raced its own hangup
+  against the 2 s refresh (delays are now 6 s / 5 s); `hold` compared absolute
+  frame counts that swing 14-690 with Windows' timer tick (it now needs a
+  `>= 3 s` RTP gap at the resume of a 4.5 s hold); `waiting` sent one `a` and
+  could beat the server's second call (now sent twice); `refused` raced its own
+  500 ms T1 (now `REFUSAL_T1=2`).
+- `build-windows.ps1` no longer bundles a package-manager shim as ffmpeg
+  (Chocolatey's `bin\ffmpeg.exe` cannot run outside its `lib\` tree, which
+  broke video and the `recv-video` check). Each copy is run with `-version`
+  before it is kept, and a stale copy in `dist` is removed. `FFMPEG_DIR`
+  pointing at a real folder still bundles.
+- `windows/AssemblyInfo.cs` and the committed `MagikDialer.exe` are both
+  0.2.1 (the `Windows app` job compares them); `MagikDialer.exe` is rebuilt
+  from the final `dist`.
 
 Next, in the order they were suggested:
 
@@ -362,9 +378,15 @@ Next, in the order they were suggested:
 2. Chase the CI flakiness seen on `48c5116`: the first `Windows app` run failed
    `dialer sends RTCP receiver reports`, `inbound message stored`, `shell exits
    cleanly` and `call waiting exits cleanly`, and a rerun with no code change
-   passed 168 / 0 / 2 - something is timing-dependent on a loaded runner.
-3. Check upstream again and port anything after `29a95b2` (nothing was there
-   when this was written), recording it in the [Sync log](#sync-log).
+   passed 168 / 0 / 2 - something is timing-dependent on a loaded runner. The
+   `timer`/`waiting`/`refused`/`hold` races fixed here are that class; the
+   remaining fixed sleeps in `Invoke-Interactive` scripts are where to look
+   next.
+3. Port `tests/tcp_test.sh` to Windows: glare, refusals and the held refresh
+   are covered over TCP upstream only, and nothing here runs TLS or the TCP
+   reconnect paths.
+4. Check upstream again and port anything after `0.2.1`, recording it in the
+   [Sync log](#sync-log).
 
 ## Sync log
 
@@ -386,3 +408,4 @@ Next, in the order they were suggested:
 | 2026-12-07 | `8e2c734` | Merged `ce8d099` (`inbox --find <words>`, which prints the messages holding every word above `N of M messages match '<words>'`; the find box above the conversation list in both panels, sending `threads <words>`; and a filtered thread row showing the message that matched) and `8e2c734` (`match: <line>` under a filtered row in `calls`, the `match` field on a filtered `history` item, and the line drawn under the row in both panels). `gui/panel.html` conflicted in its style block only: the fork's restyled panel stays and gains upstream's `.list li.wrap` and `.list li .hit` rules for the matched line, and the fork's video notice and `get video` button stay where they were. `src/cli.zig` and `src/store.zig` merged clean but came back CRLF, normalised with `zig fmt`. `windows/integration-test.ps1` gained what the Linux suite checks: `inbox --find` with a match and with none, `match:` in the `calls` listing, `match` on a filtered `history` row in the piped `ipc` burst, a filtered `threads` row whose `last` is the message that matched, and the messages tab's find box plus the matched line in the served page. `zig fmt --check`, `zig build test`, `zig build check-windows` and the Windows suite (146 checks, 1 skipped: the installer round trip skips while the app is installed) pass, and `MagikDialer.exe` was rebuilt. |
 | 2026-12-07 | `9c934af` | Merged `ai.split_turns` (off by default): `audio.splitTurns` cuts each side at its own silences (a turn ends after 350 ms of quiet, anything under 250 ms is dropped, and more than 60 turns is refused rather than run), each turn becomes a mono WAV beside the recording, and the transcriber runs once per turn in start order so the `Me:`/`Peer:` labels alternate. `src/settings.zig` carries the key and both panels expose it. Nothing conflicted, but the fork's `WavWriter.close()` returns `!void` while upstream's new call sites assume `void`: `writeTurn` propagates the error, its `errdefer` and the four new test call sites handle it. `windows/integration-test.ps1` gained `-SplitTurns` on `New-DialerConfig` and a second call with the setting on - Windows has no stand-in capture source, so that call is one-sided and has to keep the block transcript with no `*.turn.N.wav` left; the interleaving itself is pinned by the unit tests. `zig fmt --check`, `zig build test` (133 tests), `zig build check-windows` and the Windows suite (149 checks, 1 skipped) pass, and `MagikDialer.exe` was rebuilt. |
 | 2026-12-07 | `29a95b2` | Merged `calls` printing `turns: N` under a labelled transcript (the number of transcriber runs it cost) with `summarize` logging the same count, the searched-for words marked inside a `match:` line in both panels, and `doctor --transcribe`: one timed run of `ai.transcribe_cmd` on a scratch WAV in `%TEMP%`, a per-call estimate when `ai.split_turns` is on, and a `turn splitting` line in every doctor run. `gui/panel.html` conflicted in its style block only, so the fork's black panel stays and gains `.list li .hit mark`; the fork's download notice now also counts the seconds while `get video` runs. The fork's `WavWriter.close()` returns `!void`, so `writeProbeWav` uses `try`, and the probe's unit test runs `cmd.exe /C "echo ..."` on Windows instead of `sh -c`. `windows/integration-test.ps1` gained the `doctor --transcribe` checks, a plain `doctor` run that must not start the model, and `-Installer <exe>`; the `turns:` line needs a labelled transcript, which Windows cannot record without a capture stand-in, so that count stays pinned by the unit test. CI now runs the suite's `installer` scenario against the exe it just built instead of keeping its own copy of the ffmpeg round trip. Verified: `zig fmt --check`, `zig build test`, `zig build check-windows`, the Windows suite, and `MagikDialer.exe` rebuilt. |
+| 2026-12-08 | `868567b` | Merged 0.2.1: every inbound in-dialog re-INVITE is applied instead of refused `488` (codec kept or `488`, retargeted media, `sendonly`/`inactive` as hold, echoed `Session-Expires`, Contact as the new target), glare answers `491` and retries after 2.1-4 s with a fresh CSeq, and a refused INVITE (`486`/`487`/`488`/`491`, or the `401`/`407` challenge) is ACKed inside its own transaction. `CHANGELOG.md` conflicted only. `windows/integration-test.ps1` had not covered any of it, so this pass added the `hold`, `timer`, `refused` and `refresh-491` scenarios and extended `waiting` and `core`; `tests/fake_sip_server.py` gained `client_rtp_idle_ms()` and `REFUSAL_T1`, and counts client RTP only when asked. Five suite timing bugs were fixed (nonexistent `history` CLI command, `timer` refresh race, `hold` frame counts, `waiting` single `a`, `refused` T1), `build-windows.ps1` stopped bundling a Chocolatey ffmpeg shim, the stale 0.2.1 installer was rebuilt, and the Windows suite runs 201 / 0 / 0. |
