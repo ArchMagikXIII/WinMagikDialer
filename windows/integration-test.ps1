@@ -1,4 +1,4 @@
-# End-to-end test for Windows: runs zig-out\bin\voipdialer.exe against
+﻿# End-to-end test for Windows: runs zig-out\bin\voipdialer.exe against
 # tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
@@ -230,14 +230,46 @@ function Invoke-Cli {
     return $process.ExitCode
 }
 
+# Polls a condition every 100 ms until it holds or the deadline passes.
+function Wait-Until {
+    param([scriptblock]$Condition, [int]$TimeoutMs = 20000)
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    while ($true) {
+        if (& $Condition) { return $true }
+        if ([DateTime]::UtcNow -ge $deadline) { return $false }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+# Waits for a line in the fake server's log, which it flushes as it writes.
+function Wait-ServerLog {
+    param([string]$Path, [string]$Pattern, [int]$TimeoutMs = 20000)
+    return (Wait-Until -TimeoutMs $TimeoutMs -Condition {
+            if (-not (Test-Path -LiteralPath $Path)) { return $false }
+            $text = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
+            return [bool]($text -and $text -match $Pattern)
+        })
+}
+
 # Feeds keystrokes with delays, like `( sleep 3; echo s ) | voipdialer call`.
 # The script is a list of hashtables: @{ DelayMs = 3000; Line = 's' }.
+#
+# A fixed sleep assumes the machine keeps up, which a loaded CI runner does not
+# always do: here a call connects in a second, there it can take five, and a key
+# sent too early is read as "no call" (answering nothing, hanging up nothing)
+# instead of waiting. So a step can name a line to wait for in the fake server's
+# log before its own delay: `WaitFile` and `WaitFilePattern`, with `TimeoutMs`
+# as the longest it will wait (the default is 20 s). The log is the right place
+# to look because it records what the client actually put on the wire - the
+# INVITE answered, the hold accepted, the parked call re-INVITEd. A step whose
+# line never arrives sends its key anyway after the timeout, so a real product
+# bug still fails a check rather than hanging the suite.
 function Invoke-Interactive {
     param(
         [string]$LogPath,
         [string[]]$Arguments,
         [object[]]$Script,
-        [int]$TimeoutSeconds = 45,
+        [int]$TimeoutSeconds = 60,
         # Closes stdin after the script, like a pipe that is written at once:
         # the run has to finish on EOF with nothing left queued.
         [switch]$CloseStdin
@@ -258,6 +290,12 @@ function Invoke-Interactive {
     $err = $process.StandardError.ReadToEndAsync()
 
     foreach ($step in $Script) {
+        if ($step.WaitFile -and $step.WaitFilePattern) {
+            $timeout = if ($step.TimeoutMs) { [int]$step.TimeoutMs } else { 20000 }
+            if (-not (Wait-ServerLog -Path $step.WaitFile -Pattern $step.WaitFilePattern -TimeoutMs $timeout)) {
+                Write-Host "  [harness] $($step.WaitFile) never showed '$($step.WaitFilePattern)' in $timeout ms; sending '$($step.Line)' anyway"
+            }
+        }
         if ($step.DelayMs) { Start-Sleep -Milliseconds $step.DelayMs }
         if ($null -ne $step.Line) {
             $process.StandardInput.WriteLine([string]$step.Line)
@@ -451,7 +489,7 @@ try {
         Write-Host '-- outbound call with RTP'
         $callLog = Join-Path $dir 'call.log'
         $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
-            @{ DelayMs = 3000; Line = 's' },
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 's' },
             @{ DelayMs = 1000; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'call command exits cleanly'
@@ -528,7 +566,7 @@ else:
         try {
             $env:VOIPDIALER_CAPTURE_WAV = $micWav
             $run = Invoke-Interactive -LogPath $turnLog -Arguments @('--config', $turnCfg, 'call', '1002') -Script @(
-                @{ DelayMs = 3000; Line = 's' },
+                @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 's' },
                 @{ DelayMs = 1000; Line = 'h' }
             )
         } finally {
@@ -660,7 +698,7 @@ else:
         New-DialerConfig -Path $srtpCfg -Port 25060 -LocalPort 25071 -DataDir (Join-Path $dir 'srtp-data') -Record $true -Srtp $true
         $srtpLog = Join-Path $dir 'call-srtp.log'
         $run = Invoke-Interactive -LogPath $srtpLog -Arguments @('--config', $srtpCfg, 'call', '1002') -Script @(
-            @{ DelayMs = 3000; Line = 's' },
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 's' },
             @{ DelayMs = 1000; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'encrypted call exits cleanly'
@@ -681,7 +719,8 @@ else:
 
         $shellLog = Join-Path $dir 'shell.log'
         $run = Invoke-Interactive -LogPath $shellLog -Arguments @('--config', $cfg, 'shell') -Script @(
-            @{ DelayMs = 7000; Line = 'quit' }
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'client answered incoming call'; TimeoutMs = 25000; DelayMs = 0; Line = $null },
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'sent BYE to client'; TimeoutMs = 20000; DelayMs = 500; Line = 'quit' }
         )
         Check ($run.ExitCode -eq 0) 'shell exits cleanly'
         Check (Test-Log (Join-Path $dir 'server.log') 'client answered incoming call') 'dialer answered the incoming INVITE with SDP'
@@ -703,7 +742,7 @@ else:
 
         $videoLog = Join-Path $dir 'call.log'
         $run = Invoke-Interactive -LogPath $videoLog -Arguments @('--config', $cfg, 'video', '1002') -Script @(
-            @{ DelayMs = 4000; Line = 'h' }
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3500; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'video call exits cleanly'
         Start-Sleep -Milliseconds 1000
@@ -760,7 +799,7 @@ else:
                 try {
                     $callLog = Join-Path $dir 'call.log'
                     $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'video', '1002') -Script @(
-                        @{ DelayMs = 4000; Line = 'h' }
+                        @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3500; Line = 'h' }
                     )
                 } finally {
                     $env:SDL_VIDEODRIVER = $savedDriver
@@ -1009,8 +1048,8 @@ else:
 
         $callLog = Join-Path $dir 'call.log'
         $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
-            @{ DelayMs = 3000; Line = 't 1099' },
-            @{ DelayMs = 1000; Line = $null }
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 1500; Line = 't 1099' },
+            @{ DelayMs = 1500; Line = $null }
         )
         Check ($run.ExitCode -eq 0) 'transfer command exits cleanly'
         Check (Test-Log (Join-Path $dir 'server.log') 'REFER to <sip:1099@') 'server received the REFER'
@@ -1030,15 +1069,17 @@ else:
         New-DialerConfig -Path $cfg -Port 25561 -LocalPort 25571 -DataDir (Join-Path $dir 'data')
         $server = Start-FakeServer -Port 25561 -LogPath (Join-Path $dir 'server.log') -Environment @{ SECOND_INCOMING = '1' }
 
-        # The server places the second call 1.5 s after it answers the first,
-        # which on a slow start can be later than a single fixed `a`; an `a`
-        # with nothing waiting is refused harmlessly, so it is said twice.
+        # The server places the second call 1.5 s after it answers the first, so
+        # `a` waits for the notice in the server's log rather than guessing when
+        # it lands; the repeat is kept as a harmless fallback (answering nothing
+        # is refused).
+        $serverLog = Join-Path $dir 'server.log'
         $callLog = Join-Path $dir 'call.log'
         $run = Invoke-Interactive -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002') -Script @(
-            @{ DelayMs = 4000; Line = 'a' },
-            @{ DelayMs = 1500; Line = 'a' },
-            @{ DelayMs = 1500; Line = 'h' },
-            @{ DelayMs = 1000; Line = 'x' },
+            @{ WaitFile = $serverLog; WaitFilePattern = 'sent second INVITE'; TimeoutMs = 30000; DelayMs = 500; Line = 'a' },
+            @{ WaitFile = $serverLog; WaitFilePattern = 'sent parked re-INVITE \(hold\)'; TimeoutMs = 15000; DelayMs = 500; Line = 'a' },
+            @{ WaitFile = $serverLog; WaitFilePattern = 'parked re-INVITE answered 200'; TimeoutMs = 15000; DelayMs = 500; Line = 'h' },
+            @{ WaitFile = $serverLog; WaitFilePattern = 'direction sendrecv'; TimeoutMs = 15000; DelayMs = 500; Line = 'x' },
             @{ DelayMs = 1000; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'call waiting exits cleanly'
@@ -1088,17 +1129,18 @@ w.close()
 
         # `hold` is a toggle on the IPC channel, which is also where the panel
         # reads its `held` state from.
+        $serverLog = Join-Path $dir 'server.log'
         $ipcLog = Join-Path $dir 'ipc.log'
         $savedCaptureWav = $env:VOIPDIALER_CAPTURE_WAV
         try {
             $env:VOIPDIALER_CAPTURE_WAV = $micWav
             $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
                 @{ DelayMs = 1000; Line = 'call 1002' },
-                @{ DelayMs = 3000; Line = 'hold' },
-                @{ DelayMs = 500; Line = 'status' },
-                @{ DelayMs = 4500; Line = 'hold' },
-                @{ DelayMs = 500; Line = 'hangup' },
-                @{ DelayMs = 1000; Line = 'quit' }
+                @{ WaitFile = $serverLog; WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 1500; Line = 'hold' },
+                @{ WaitFile = $serverLog; WaitFilePattern = 'direction sendonly'; TimeoutMs = 15000; DelayMs = 500; Line = 'status' },
+                @{ WaitFile = $serverLog; WaitFilePattern = 're-INVITE accepted'; TimeoutMs = 15000; DelayMs = 4500; Line = 'hold' },
+                @{ WaitFile = $serverLog; WaitFilePattern = 'direction sendrecv'; TimeoutMs = 20000; DelayMs = 500; Line = 'hangup' },
+                @{ DelayMs = 1500; Line = 'quit' }
             )
         } finally {
             $env:VOIPDIALER_CAPTURE_WAV = $savedCaptureWav
@@ -1114,7 +1156,6 @@ w.close()
         }
         Check $sawHeld 'the state line the panel reads carries held'
         Check $droppedHeld 'the state line drops held again on resume'
-        $serverLog = Join-Path $dir 'server.log'
         Check (Test-Log $serverLog 're-INVITE in dialog, direction sendonly') 'hold is a sendonly re-INVITE'
         Check (Test-Log $serverLog 're-INVITE in dialog, direction sendrecv') 'resume is a sendrecv re-INVITE'
 
@@ -1170,20 +1211,19 @@ w.close()
 
         # The timer fires at half its interval: one refresh before the hold,
         # then the hold, then another refresh that must repeat `sendonly`.
-        # Both gaps are longer than the Linux suite's, because here the call
-        # takes a second or more to connect after the command and a loaded
-        # machine can delay a line further: the hold has to land after the
-        # first refresh (answer + 2 s) with room to spare, and last long
-        # enough for a second one.
+        # The steps wait for those events in the server log rather than
+        # sleeping long enough for them: the hold is sent only after the first
+        # refresh, so it cannot race it on a slow start, and it is kept long
+        # enough for a second refresh to land inside it.
+        $serverLog = Join-Path $dir 'server.log'
         $ipcLog = Join-Path $dir 'ipc.log'
         $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
             @{ DelayMs = 1000; Line = 'call 1002' },
-            @{ DelayMs = 6000; Line = 'hold' },
-            @{ DelayMs = 5000; Line = 'hangup' },
-            @{ DelayMs = 1000; Line = 'quit' }
+            @{ WaitFile = $serverLog; WaitFilePattern = 're-INVITE in dialog, direction sendrecv'; TimeoutMs = 25000; DelayMs = 500; Line = 'hold' },
+            @{ WaitFile = $serverLog; WaitFilePattern = 're-INVITE in dialog, direction sendonly'; TimeoutMs = 15000; DelayMs = 5000; Line = 'hangup' },
+            @{ DelayMs = 1500; Line = 'quit' }
         )
         Check ($run.ExitCode -eq 0) 'the timed call exits cleanly'
-        $serverLog = Join-Path $dir 'server.log'
         Check (Test-Log $serverLog 'session timer: 4;refresher=uac') 'the server answered with the short timer'
         $directions = @([regex]::Matches((Get-Content -LiteralPath $serverLog -Raw),
             're-INVITE in dialog, direction (\w+)') | ForEach-Object { $_.Groups[1].Value })
@@ -1239,15 +1279,15 @@ w.close()
         $server = Start-FakeServer -Port 25940 -LogPath (Join-Path $dir 'server.log') `
             -Environment @{ REFRESH_491 = '1'; SESSION_TIMER = '4' }
 
+        $serverLog = Join-Path $dir 'server.log'
         $ipcLog = Join-Path $dir 'ipc.log'
         $run = Invoke-Interactive -LogPath $ipcLog -Arguments @('--config', $cfg, 'ipc') -Script @(
             @{ DelayMs = 1000; Line = 'call 1002' },
-            @{ DelayMs = 8000; Line = 'status' },
-            @{ DelayMs = 1000; Line = 'hangup' },
-            @{ DelayMs = 1000; Line = 'quit' }
+            @{ WaitFile = $serverLog; WaitFilePattern = 're-INVITE accepted'; TimeoutMs = 30000; DelayMs = 500; Line = 'status' },
+            @{ DelayMs = 500; Line = 'hangup' },
+            @{ DelayMs = 1500; Line = 'quit' }
         )
         Check ($run.ExitCode -eq 0) 'the retried call exits cleanly'
-        $serverLog = Join-Path $dir 'server.log'
         $serverText = Get-Content -LiteralPath $serverLog -Raw
         Check (Test-Log $serverLog 'refresh answered 491') 'the server refused the refresh'
         Check (Test-Log $ipcLog 're-INVITE glare: retrying in') 'the client waits and retries'

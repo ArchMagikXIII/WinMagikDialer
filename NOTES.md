@@ -629,6 +629,51 @@ The lesson for the next session: when several unrelated checks fail together
 and their log timestamps are seconds or hours apart, check the machine (and
 the clock) before the code.
 
+### The runner's clock, and a harness that waits
+
+The push of `9c2d791` ran `CI` green and `Windows app` red at its integration
+step - and `13aeb3d`, the commit before the suite work, had failed the same
+step. That made the failure look like the runner's timing rather than anything
+this pass changed, but there was no way to tell which checks failed: the job's
+log only reports a count, and the suite's per-scenario logs live in
+`%TEMP%` on a runner that is thrown away. The workflow now uploads that folder
+as a `windows-suite-logs` artifact whenever the job fails, and its timeout is
+30 minutes (it was 25, and the suite can now take longer by waiting rather than
+sleeping).
+
+The fixed sleeps were the likely cause, so `Invoke-Interactive` no longer only
+sleeps. A step can name a line to wait for in the fake server's log
+(`WaitFile`/`WaitFilePattern`, with `TimeoutMs`, default 20 s), and the key is
+sent once it appears:
+
+- `waiting` answers the second call when the server logs it was placed, hangs
+  up when the parked re-INVITE was answered `200`, and swaps once the resume
+  re-INVITE is on the wire.
+- `hold` sends the hold after the INVITE was answered, the status after the
+  `sendonly` arrived, the resume after it was accepted (then 4.5 s), and the
+  hangup after the `sendrecv` went out. The measured gap at the resume is now
+  about 5-6 s, so a 3 s threshold is easy.
+- `timer` sends the hold only after the first `sendrecv` refresh is logged and
+  hangs up 5 s after the `sendonly` hold arrived, so the second refresh lands
+  inside the hold by construction rather than by luck.
+- `refresh-491` reads `status` once the retried re-INVITE was accepted, not 8 s
+  after dialling.
+- The outbound/`turns`/SRTP calls and both video calls send `s`/`h` after the
+  INVITE was answered, and the incoming shell quits after the server's BYE.
+
+A step whose line never arrives says so on stdout and sends the key anyway, so
+a real product bug fails its check rather than hanging the suite. That was
+tested by accident: the first version of this idea read the client's output
+with `OutputDataReceived` and deadlocked (`transfer` hung until the shell
+timeout). Waiting only on the server's log, which the fake server flushes, is
+simpler and was green on every scenario.
+
+The first full run with the waits cut the `turns` and SRTP calls short (the
+`turns` recording was 65,964 bytes, ~2 s, so the second WAV burst was cut off
+and `calls` counted two turns; the SRTCP check also needs a few seconds of
+call). The calls keep their 3 s + 1 s durations - the wait is added before the
+first key, not instead of the call's length.
+
 Known gaps for this pass:
 
 - The Windows suite has no TCP/TLS, SRTP-glare or video cases: the tests added

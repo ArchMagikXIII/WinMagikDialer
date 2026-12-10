@@ -342,12 +342,15 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-09, at the sync of upstream `14db5a3` (the 0.2.2, 0.2.3 and
-0.2.4 releases): the fork is up to date with upstream, `zig fmt --check`,
-`zig build test` and `zig build check-windows` pass, the full Windows suite
-passes (193 passed, 0 failed, 3 skipped locally - this machine has no
-microphones and the app is already installed), `windows/smoke-test.ps1` passes
-(13 checks), and the tracked `MagikDialer.exe` is rebuilt at 0.2.4. Keep this
+State as of 2026-12-10, at the sync of upstream `14db5a3` (the 0.2.2, 0.2.3 and
+0.2.4 releases) plus the batch of test-harness work described below: the fork is
+up to date with upstream, `zig fmt --check`, `zig build test` and
+`zig build check-windows` pass, the full Windows suite passes (193 passed,
+0 failed, 3 skipped locally - this machine has no microphones and the app is
+already installed), `windows/smoke-test.ps1` passes (13 checks), and the tracked
+`MagikDialer.exe` is rebuilt at 0.2.4. The `Windows app` job failed its
+integration step on `9c2d791` and on `13aeb3d` before it with no way to see
+which checks; the workflow now uploads the suite's logs on a failure. Keep this
 section current - a new
 session reads it before anything else, and a stale copy is worse than none.
 
@@ -404,6 +407,17 @@ What landed last (Windows work on top of the 0.2.1 sync):
   earlier probe set it), so `make-installer.ps1` without `-SkipBuild` threw
   "build-windows.ps1 failed" after `dist` had been built. It now exits 0,
   which is what the packaging step reads.
+- `Invoke-Interactive` waits for events instead of only sleeping: a step can
+  name a `WaitFile`/`WaitFilePattern` (a line the fake server logs and flushes)
+  and a `TimeoutMs`, so hold/resume/hangup land after the `INVITE answered`,
+  `sendonly`/`sendrecv` and `re-INVITE accepted` lines. `hold`, `timer`,
+  `waiting`, `transfer`, `refresh-491`, the outbound/`turns`/SRTP calls, both
+  video calls and the incoming shell use it, and a step whose line never
+  arrives prints `[harness] ... never showed ...` and sends its key anyway, so
+  a real bug still fails a check rather than hanging the suite.
+- `.github/workflows/windows.yml` uploads `%TEMP%\voipdialer-integration` as a
+  `windows-suite-logs` artifact on failure (the job log only gives a count),
+  and its timeout is 30 min.
 
 Next, in the order they were suggested:
 
@@ -414,11 +428,17 @@ Next, in the order they were suggested:
    fake server leaves ringing (`NO_ANSWER_FLAG`) cancelled from `ipc`, and a
    text answered `202` (`ACCEPT_ONLY_FLAG`) arriving as `delivered:false`. The
    fake server already supports both; `tests/panel_test.sh` is the model.
-3. Port `tests/tcp_test.sh` to Windows: glare, refusals and the held refresh
+3. Read `windows-suite-logs` from the next failing `Windows app` run: the fixed
+   sleeps in `Invoke-Interactive` are gone, so a failure there now means either
+   a real bug or a genuine timeout, and the `[harness] ... never showed ...`
+   line on stdout says which step gave up. `48c5116`'s failures (`RTCP receiver
+   reports`, `inbound message stored`, `shell exits cleanly`, `call waiting
+   exits cleanly`) are the ones to keep in mind.
+4. Port `tests/tcp_test.sh` to Windows: glare, refusals and the held refresh
    are covered over TCP upstream only, and nothing here runs TLS or the TCP
    reconnect paths.
-4. The remaining fixed sleeps in `Invoke-Interactive` scripts are the last CI
-   flakiness class; tighten them whenever a run goes red on a loaded runner.
+5. Check upstream again and port anything after `0.2.4`, recording it in the
+   [Sync log](#sync-log).
 
 ## Sync log
 

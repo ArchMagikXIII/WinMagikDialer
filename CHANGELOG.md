@@ -60,6 +60,24 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The core scenario checks that `ipc`'s `history` rows carry the transcript's
   turn count (`turns: 3` for a labelled transcript, `null` when there is none),
   and `doctor --json` now expects `0.2.4`.
+
+### Changed
+
+- `windows/integration-test.ps1`'s interactive helper waits for the event a key
+  depends on instead of only sleeping. Each step can name a line to wait for in
+  the fake server's log (`WaitFile`/`WaitFilePattern`, `TimeoutMs`), so a hold is
+  sent after the call is answered and a hangup after the hold was accepted,
+  rather than after a fixed delay that a loaded runner can outrun. A step whose
+  event never arrives sends its key anyway after the timeout, so a product bug
+  still fails a check instead of hanging the suite.
+- `.github/workflows/windows.yml` uploads `%TEMP%\voipdialer-integration` as a
+  `windows-suite-logs` artifact when the job fails. The step's own output only
+  says how many checks failed; the per-scenario logs say why. The job's timeout
+  is 30 minutes, since the suite waits on events now rather than racing a fixed
+  clock.
+
+### Fixed
+
 - `build-windows.ps1` bundled a package-manager shim as ffmpeg: Chocolatey's
   `bin\ffmpeg.exe` resolves `..\lib\ffmpeg\...` relative to itself, so the copy
   in `dist\VoIPDialer` died with "Cannot find file at '..\lib\...'" and video

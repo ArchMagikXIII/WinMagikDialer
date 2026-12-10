@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build standalone app
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -117,6 +117,17 @@ jobs:
       - name: Integration test
         shell: pwsh
         run: ./windows/integration-test.ps1 -SkipBuild
+
+      # The suite only says how many checks failed; the per-scenario server,
+      # client and recorder logs in %TEMP%\voipdialer-integration are what say
+      # why. They are gone when the runner is, so keep them on a failure.
+      - name: Upload the suite's logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-suite-logs
+          path: ${{ runner.temp }}/voipdialer-integration
+          if-no-files-found: ignore
 
       - name: Upload app
         uses: actions/upload-artifact@v4
