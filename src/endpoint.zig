@@ -3267,6 +3267,11 @@ pub const Endpoint = struct {
             self.handleDatagram(buf[0..n], src);
             self.flushSignalling();
         }
+        // Threads queue their last datagram and return - an ACK for a refused
+        // INVITE, or a final BYE - and the process may exit at once. The queue
+        // is drained before the loop goes, or `deinit` frees what was never
+        // sent. The socket is still open: `deinit` closes it after the join.
+        self.flushSignalling();
     }
 
     fn rxLoopStream(self: *Endpoint) void {

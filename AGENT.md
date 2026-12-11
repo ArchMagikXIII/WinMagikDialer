@@ -361,6 +361,11 @@ What landed last (Windows work on top of the 0.2.1 sync):
   8 to 36 seconds under load - which delayed REGISTERs, INVITEs and BYEs past
   their transaction deadlines and made a hangup take half a minute. The core
   suite's call checks now run in seconds instead of timing out.
+- `Endpoint.rxLoop` drains the signalling queue once more before it exits.
+  `deinit` stopped and joined the loop and then freed the queue, so a datagram
+  queued as the process shut down - the ACK for a refused INVITE, or a last
+  BYE - was freed unsent. The Windows `refused` check caught it after the
+  0.2.2-0.2.4 sync.
 - `util.monoMs` follows a monotonic clock based at the wall clock's first
   reading. It used `std.time.nanoTimestamp`, which is the system clock on
   Windows, so an NTP correction could expire a timeout early or late.
@@ -418,6 +423,10 @@ What landed last (Windows work on top of the 0.2.1 sync):
 - `.github/workflows/windows.yml` uploads `%TEMP%\voipdialer-integration` as a
   `windows-suite-logs` artifact on failure (the job log only gives a count),
   and its timeout is 30 min.
+- The two `src/ai.zig` turn tests the upstream sync brought in called `sh`, so
+  they failed on Windows. They now write a `turn.bat` that reads the scratch
+  file's name (`findstr %~1`) and a `t.bat` that prints a fixed line; the
+  expectations are unchanged (`zig build test`: 145 passed, 3 skipped).
 
 Next, in the order they were suggested:
 

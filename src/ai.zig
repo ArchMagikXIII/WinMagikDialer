@@ -785,18 +785,9 @@ test "turns are labelled in the order they were spoken" {
     }
     try w.close();
 
-    // The path is appended to the command, so it arrives as $1, and the turn
-    // number is in the name.
-    try tmp.dir.writeFile(.{ .sub_path = "turn.sh", .data = 
-        \\case "$1" in
-        \\  *.turn.0.wav) printf 'first words' ;;
-        \\  *.turn.1.wav) printf 'second words' ;;
-        \\  *.turn.2.wav) printf 'third words' ;;
-        \\  *) printf 'whole side' ;;
-        \\esac
-        \\
-    });
-
+    // The path is appended to the command, so it arrives as an argument, and
+    // the turn number is in the name. Windows gets a batch stand-in: `sh` is
+    // not there, and cmd.exe reads the turn from the scratch file's name.
     var cfg = config.Config{
         .allocator = allocator,
         .table = @import("toml.zig").Table.init(allocator),
@@ -805,8 +796,42 @@ test "turns are labelled in the order they were spoken" {
     defer cfg.deinit();
     cfg.ai.enabled = true;
     cfg.ai.split_turns = true;
-    cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "sh {s}/turn.sh", .{dir_path});
-    defer allocator.free(cfg.ai.transcribe_cmd);
+    var owned_cmd: ?[]u8 = null;
+    defer if (owned_cmd) |cmd| allocator.free(cmd);
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "turn.bat", .data = "@echo off\r\n" ++
+            "echo %~1 | findstr /C:\".turn.0.wav\" >nul\r\n" ++
+            "if not errorlevel 1 goto first\r\n" ++
+            "echo %~1 | findstr /C:\".turn.1.wav\" >nul\r\n" ++
+            "if not errorlevel 1 goto second\r\n" ++
+            "echo %~1 | findstr /C:\".turn.2.wav\" >nul\r\n" ++
+            "if not errorlevel 1 goto third\r\n" ++
+            "echo whole side\r\n" ++
+            "exit /b 0\r\n" ++
+            ":first\r\n" ++
+            "echo first words\r\n" ++
+            "exit /b 0\r\n" ++
+            ":second\r\n" ++
+            "echo second words\r\n" ++
+            "exit /b 0\r\n" ++
+            ":third\r\n" ++
+            "echo third words\r\n" ++
+            "exit /b 0\r\n" });
+        owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/turn.bat\"", .{dir_path});
+        cfg.ai.transcribe_cmd = owned_cmd.?;
+    } else {
+        try tmp.dir.writeFile(.{ .sub_path = "turn.sh", .data =
+            \\case "$1" in
+            \\  *.turn.0.wav) printf 'first words' ;;
+            \\  *.turn.1.wav) printf 'second words' ;;
+            \\  *.turn.2.wav) printf 'third words' ;;
+            \\  *) printf 'whole side' ;;
+            \\esac
+            \\
+        });
+        cfg.ai.transcribe_cmd = try std.fmt.allocPrint(allocator, "sh {s}/turn.sh", .{dir_path});
+        owned_cmd = cfg.ai.transcribe_cmd;
+    }
 
     var client = Client.init(allocator, &cfg);
     const text = try client.transcribeWav(wav_path);
@@ -1030,7 +1055,15 @@ test "the side that spoke first is printed first, with how long each spoke" {
     };
     defer cfg.deinit();
     cfg.ai.enabled = true;
-    cfg.ai.transcribe_cmd = "sh -c \"printf 'both sides say'\"";
+    var owned_cmd: ?[]u8 = null;
+    defer if (owned_cmd) |cmd| allocator.free(cmd);
+    if (comptime builtin.os.tag == .windows) {
+        try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\necho both sides say\r\n" });
+        owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/t.bat\"", .{dir_path});
+        cfg.ai.transcribe_cmd = owned_cmd.?;
+    } else {
+        cfg.ai.transcribe_cmd = "sh -c \"printf 'both sides say'\"";
+    }
     var client = Client.init(allocator, &cfg);
 
     const text = try client.transcribeWav(wav_path);

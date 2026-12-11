@@ -674,6 +674,30 @@ and `calls` counted two turns; the SRTCP check also needs a few seconds of
 call). The calls keep their 3 s + 1 s durations - the wait is added before the
 first key, not instead of the call's length.
 
+### An ACK freed before it was sent
+
+The first suite run on the rebased 0.2.2-0.2.4 tree went green except for
+`refused`: the server logged `call refused 486` and never the ACK, and the
+client logged the rejection and exited. The refusal itself was fine, so this
+was the Windows signalling queue added for the slow-send fix - `Endpoint.deinit`
+sets `running` false, joins the receive loop, and only then frees
+`sip_tx_queue`. The ACK is queued by the transaction thread while it unwinds,
+the loop sees `running` false and returns without a final drain, and `deinit`
+frees exactly what was never sent. The same shape would lose a last BYE.
+
+`rxLoop` now calls `flushSignalling()` once more after the loop ends, while the
+socket is still open (`deinit` closes it after the join). Re-running `refused`
+twice logged `ACK for the refused INVITE ...; retransmissions: 0` both times,
+and the full suite went back to 201 passed.
+
+Two `src/ai.zig` unit tests that the 0.2.2-0.2.4 sync brought in were written
+for a POSIX shell: `sh` does not exist here, so both failed their first Windows
+run. The turn-ordering test now writes a `turn.bat` that reads the scratch
+file's name with `findstr %~1` and prints the matching turn, and the
+peer-spoke-first test writes a `t.bat` that prints a fixed line. Neither test's
+expectation changed - only the stand-in changed - so they still check the same
+labels and talk time (145 passed, 3 skipped).
+
 Known gaps for this pass:
 
 - The Windows suite has no TCP/TLS, SRTP-glare or video cases: the tests added

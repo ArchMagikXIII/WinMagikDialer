@@ -27,6 +27,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   miss its deadline and hanging up could take half a minute. The signalling
   socket now has one owner there, as call audio already did: the calling thread
   queues its datagram and the receive loop sends it. Linux is unchanged.
+- On Windows, a datagram queued just before shutdown could still be freed
+  unsent: `Endpoint.deinit` stopped and joined the receive loop, then released
+  the signalling queue, so the ACK for a refused INVITE (and a last BYE) could
+  be dropped. The loop now drains the queue once more before it exits. The
+  Windows suite's `refused` check caught this after the 0.2.2-0.2.4 sync.
 - `util.monoMs` used `std.time.nanoTimestamp`, which reads the system clock on
   Windows, so an NTP correction or a resuming VM could move a deadline and make
   a timeout expire early or late. Timeouts now follow a monotonic clock.

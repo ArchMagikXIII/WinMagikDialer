@@ -1,4 +1,4 @@
-﻿# End-to-end test for Windows: runs zig-out\bin\voipdialer.exe against
+# End-to-end test for Windows: runs zig-out\bin\voipdialer.exe against
 # tests\fake_sip_server.py, the same way tests\integration_test.sh does on Linux.
 #
 # It covers registration and digest auth, SMS, an outgoing call with RTP, the
