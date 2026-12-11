@@ -29,14 +29,18 @@ jobs:
       # Video pipes frames through ffmpeg; installing it here both bundles it
       # into the app folder and lets the integration suite check H.264 on the
       # wire. %FFMPEG_DIR% keeps the real binaries off the shim in choco's bin.
+      #
+      # The archive comes from a GitHub release rather than gyan.dev, which is
+      # a single mirror: it answered 503 for a whole job on fd206d1, before any
+      # build step ran. A GitHub-hosted asset is served by the same
+      # infrastructure the runner is already using. It is the static GPL build:
+      # the shared one needs its DLLs beside it, and the app folder only gets
+      # ffmpeg.exe and ffplay.exe.
       - name: Install ffmpeg
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          # gyan.dev is one mirror and does answer 503 under load. A push cannot
-          # rerun the job on its own, so try again before failing the build:
-          # a partial file from a failed attempt is removed first.
-          $uri = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          $uri = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip'
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             try {
               if (Test-Path $zip) { Remove-Item $zip -Force }

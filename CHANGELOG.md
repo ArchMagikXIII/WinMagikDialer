@@ -80,6 +80,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   says how many checks failed; the per-scenario logs say why. The job's timeout
   is 30 minutes, since the suite waits on events now rather than racing a fixed
   clock.
+- The Windows workflow's `Install ffmpeg` step downloads a static GPL build
+  from the BtbN/FFmpeg-Builds GitHub release instead of gyan.dev, retries three
+  times, and fails with a clear message if the archive holds no `ffmpeg.exe`.
+  gyan.dev is one mirror and answered 503 for a whole job on `fd206d1`, before
+  any build step ran.
 
 ### Fixed
 
