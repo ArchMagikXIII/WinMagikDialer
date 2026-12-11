@@ -820,7 +820,7 @@ test "turns are labelled in the order they were spoken" {
         owned_cmd = try std.fmt.allocPrint(allocator, "cmd.exe /C \"{s}/turn.bat\"", .{dir_path});
         cfg.ai.transcribe_cmd = owned_cmd.?;
     } else {
-        try tmp.dir.writeFile(.{ .sub_path = "turn.sh", .data =
+        try tmp.dir.writeFile(.{ .sub_path = "turn.sh", .data = 
             \\case "$1" in
             \\  *.turn.0.wav) printf 'first words' ;;
             \\  *.turn.1.wav) printf 'second words' ;;
