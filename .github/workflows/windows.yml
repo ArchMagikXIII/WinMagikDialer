@@ -33,11 +33,26 @@ jobs:
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' `
-            -OutFile $zip -UseBasicParsing
+          # gyan.dev is one mirror and does answer 503 under load. A push cannot
+          # rerun the job on its own, so try again before failing the build:
+          # a partial file from a failed attempt is removed first.
+          $uri = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              if (Test-Path $zip) { Remove-Item $zip -Force }
+              Invoke-WebRequest -Uri $uri -OutFile $zip -UseBasicParsing
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Write-Host "ffmpeg download failed ($($_.Exception.Message)); retrying"
+              Start-Sleep -Seconds 10
+            }
+          }
           $root = Join-Path $env:RUNNER_TEMP 'ffmpeg'
           Expand-Archive -Path $zip -DestinationPath $root -Force
-          $bin = (Get-ChildItem -Path $root -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+          $exe = Get-ChildItem -Path $root -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'the ffmpeg archive has no ffmpeg.exe' }
+          $bin = $exe.DirectoryName
           "FFMPEG_DIR=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
