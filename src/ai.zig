@@ -796,7 +796,7 @@ test "turns are labelled in the order they were spoken" {
     defer cfg.deinit();
     cfg.ai.enabled = true;
     cfg.ai.split_turns = true;
-    var owned_cmd: ?[]u8 = null;
+    var owned_cmd: ?[]const u8 = null;
     defer if (owned_cmd) |cmd| allocator.free(cmd);
     if (comptime builtin.os.tag == .windows) {
         try tmp.dir.writeFile(.{ .sub_path = "turn.bat", .data = "@echo off\r\n" ++
@@ -1055,7 +1055,7 @@ test "the side that spoke first is printed first, with how long each spoke" {
     };
     defer cfg.deinit();
     cfg.ai.enabled = true;
-    var owned_cmd: ?[]u8 = null;
+    var owned_cmd: ?[]const u8 = null;
     defer if (owned_cmd) |cmd| allocator.free(cmd);
     if (comptime builtin.os.tag == .windows) {
         try tmp.dir.writeFile(.{ .sub_path = "t.bat", .data = "@echo off\r\necho both sides say\r\n" });

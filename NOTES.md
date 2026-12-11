@@ -711,6 +711,15 @@ Known gaps for this pass:
   1 s run below 100/32768. A DC offset or a very quiet peer tone would confuse
   it; the fake server's tone is loud enough not to.
 - The refusal checks still assume the ACK arrives within T1 (now 2 s here).
+- `windows/smoke-test.ps1` cannot finish on this machine since the WebView2
+  runtime went missing: the registry still lists 145.0.3800.97, but
+  `C:\Program Files (x86)\Microsoft\EdgeWebView\Application` is gone, so the
+  host shows "Couldn't find a compatible Webview2 Runtime installation" in a
+  modal box (which also disables the main window, so `CloseMainWindow()` sends
+  nothing and the last two checks fail). The build from `HEAD` before this
+  pass fails the same way, and a `WM_CLOSE` posted to the window still exits
+  cleanly and takes the backend with it, so the app is fine; reinstalling the
+  Evergreen runtime is what restores the test.
   A machine stalled for longer than that would report a retransmission even
   though the ACK followed.
 - The `timer` margins are tuned to the 4 s test timer: the refresh is due 2 s

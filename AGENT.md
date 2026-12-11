@@ -131,6 +131,24 @@ zig build check-windows            # compile-only Windows cross-check
 .\windows\integration-test.ps1     # end-to-end against tests/fake_sip_server.py
 ```
 
+A `comptime builtin.os.tag == .windows` branch is only analysed on the platform
+it selects, so a type error hidden in the other branch passes `zig build test`
+here and fails CI's Linux job. Type-check that branch from Windows without a
+Linux machine or container:
+
+```powershell
+zig test src/main.zig -target x86_64-linux-gnu -fno-emit-bin
+```
+
+That is how `fd206d1`'s `?[]u8` / `[]const u8` mismatch in `src/ai.zig` was
+found: the check reports `src/ai.zig:833:27: error: expected type '?[]u8',
+found '[]const u8'`. `-fno-emit-bin` means nothing runs, so POSIX-only tests
+that shell out (`sh`, `parec`) are fine.
+
+When a test must use a shell, do it the way the older ones here do: `sh ...` on
+POSIX and `cmd.exe /C "....bat"` on Windows, selected with
+`comptime builtin.os.tag == .windows`. Assertions stay the same across both.
+
 The build refuses to run while `VoIPDialer.exe` is open, so a locked backend
 cannot leave a half-updated `dist\`. Close the window before rebuilding.
 
@@ -342,13 +360,17 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-10, at the sync of upstream `14db5a3` (the 0.2.2, 0.2.3 and
+State as of 2026-12-11, at the sync of upstream `14db5a3` (the 0.2.2, 0.2.3 and
 0.2.4 releases) plus the batch of test-harness work described below: the fork is
-up to date with upstream, `zig fmt --check`, `zig build test` and
-`zig build check-windows` pass, the full Windows suite passes (193 passed,
-0 failed, 3 skipped locally - this machine has no microphones and the app is
-already installed), `windows/smoke-test.ps1` passes (13 checks), and the tracked
-`MagikDialer.exe` is rebuilt at 0.2.4. The `Windows app` job failed its
+up to date with upstream, `zig fmt --check`, `zig build test` (145 passed, 3
+skipped - upstream's POSIX-only cases) and `zig build check-windows` pass, the
+full Windows suite passes (201 passed, 0 failed, 0 skipped on the last run), and
+the tracked `MagikDialer.exe` is rebuilt at 0.2.4. `windows/smoke-test.ps1`
+passed 13 checks before this machine lost the WebView2 runtime: the host now
+shows "Couldn't find a compatible Webview2 Runtime installation", so its last
+two checks (closing the window, the backend exiting with it) cannot pass here
+until that runtime is reinstalled. The previously committed build behaves the
+same, so it is the machine, not the code. The `Windows app` job failed its
 integration step on `9c2d791` and on `13aeb3d` before it with no way to see
 which checks; the workflow now uploads the suite's logs on a failure. Keep this
 section current - a new
