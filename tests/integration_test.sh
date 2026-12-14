@@ -581,7 +581,7 @@ import json, sys
 
 doc = json.load(open(sys.argv[1]))
 assert doc["ok"] is True, doc
-assert doc["version"] == "0.2.4", doc
+assert doc["version"] == "0.2.5", doc
 names = [section["name"] for section in doc["sections"]]
 assert names[:2] == ["config", "network"], names
 network = doc["sections"][1]["checks"][0]

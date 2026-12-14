@@ -164,8 +164,16 @@ stand-in URL, records the folder in the Apps entry, and its `-Uninstall`
 removes the entry and keeps only `dialer.toml`. The scenario skips while a real
 install stands, so the app was uninstalled first and reinstalled afterwards with
 `install-windows.ps1 -SkipBuild`; the installed `dialer.toml` came through
-byte-identical, and the installed backend reports 0.2.4, the version in the
-repo.
+byte-identical, and the installed backend reports the version in the repo.
+
+### 0.2.5
+
+The version moved to 0.2.5 in `src/cli.zig`, `windows\AssemblyInfo.cs` and the
+`doctor --json` assertion in `tests/integration_test.sh`, `CHANGELOG.md`'s
+`[Unreleased]` heading became `[0.2.5] - 2026-12-14`, and `MagikDialer.exe` was
+rebuilt from that tree, so the installer's metadata and the backend it carries
+agree. `packaging/PKGBUILD` stays at 0.2.4 until 0.2.5 is published and its
+tarballs exist; no tag was made.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 

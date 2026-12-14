@@ -23,7 +23,7 @@ const Endpoint = endpoint.Endpoint;
 const Store = store_mod.Store;
 const Config = config.Config;
 
-const version = "0.2.4";
+const version = "0.2.5";
 
 /// A PBX phone book is one JSON document holding every shared entry. The
 /// directory this was tried against is 5.3 MB, which the general 4 MiB

@@ -78,9 +78,10 @@ $ voipdialer calls
   mute/hold/recording/DTMF, a transfer field, `swap` while a
   call waits, keyboard dialling and automatic restart of the dialer, driven by
   `voipdialer ipc`, a JSON-lines control
-  channel. `voipdialer panel` shows the same panel in a browser on any
-  platform (Windows included) with nothing installed but the browser, and
-  `gui` falls back to it when Quickshell is missing.
+  channel. `voipdialer panel` serves the same panel on a loopback port: in a
+  browser on Linux and macOS with nothing installed but the browser, and for
+  the desktop app, `VoIPDialer.exe`, on Windows, where `gui` starts that window
+  instead.
 - **Headless mode** — `voipdialer daemon` stays registered and takes calls
   with nobody at the keyboard (one call at a time, per `dial.auto_answer`, or
   a decline after `dial.ring_timeout_secs`), under the systemd user unit in
@@ -102,8 +103,8 @@ $ voipdialer calls
   the build works without them; missing libraries just disable those codecs.
   `voipdialer doctor` shows what is available.
 - Optional: `quickshell` 0.3+ (and its `qs` command) for the Wayland panel.
-  `voipdialer panel` needs only a browser, so the GUI works without it (and on
-  Windows).
+  `voipdialer panel` needs only a browser, so off Windows the GUI works without
+  it; Windows has its own window.
 - Network access to your SIP server (UDP/TCP 5060 or TLS 5061), directly or
   through a VPN such as WireGuard.
 
@@ -334,12 +335,12 @@ report back when they finish; neither task touches the event loop.
 
 `voipdialer panel` serves that same panel from the binary on a loopback port and
 opens the default browser (`http://127.0.0.1:<port>/<token>/`). It needs nothing but a
-browser — no Quickshell, no QML runtime, no toolkit — so it is the GUI on
-Windows and macOS and works on any Linux desktop. `voipdialer gui` opens it
-automatically when `qs` is not installed. On Windows it opens the desktop app
-window instead — `VoIPDialer.exe`, WebView2, its own window with no browser —
-and only falls back to the browser page when that host is not beside the
-binary.
+browser — no Quickshell, no QML runtime, no toolkit — so it is the GUI on macOS
+and on any Linux desktop, and `voipdialer gui` opens it automatically when `qs`
+is not installed. On Windows the GUI is the desktop app instead —
+`VoIPDialer.exe`, WebView2, its own window with no browser — and `gui` starts
+it. `panel` there only serves the page that app shows: no browser is opened,
+and a build without the window says the window is missing.
 
 The page is only a view, exactly like the QML one: it polls `api/poll` for
 state changes and posts each button to `api/command`, which is the same
@@ -640,7 +641,7 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 140 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+zig build test                 # 147 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 135 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 86 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
@@ -705,7 +706,9 @@ panel when `qs` is missing, that a second panel, a `gui`, the `daemon` and
 `register` on a pinned port each say which port is busy and exit 1 instead of
 opening an empty tab or a panel whose dialer died, that the frontends and the
 daemon print the identical sentence, and that SIGTERM takes the dialer child
-with it. The page's JavaScript itself needs a browser and is not covered there.
+with it. The page's own JavaScript is not covered there: `tests/panel_dom_test.mjs`
+drives it against a stub DOM, and the Windows suite runs that when node is
+available.
 
 The stress suite (`tests/stress_test.sh`) is about the allocator every thread
 allocates through: four processes, each with its own fake PBX and SIP port,

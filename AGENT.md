@@ -418,7 +418,7 @@ What landed last (Windows work on top of the 0.2.1 sync):
   before it is kept, and a stale copy in `dist` is removed. `FFMPEG_DIR`
   pointing at a real folder still bundles.
 - `windows/AssemblyInfo.cs` and the committed `MagikDialer.exe` are both
-  0.2.4 (the `Windows app` job compares them); `MagikDialer.exe` is rebuilt
+  0.2.5 (the `Windows app` job compares them); `MagikDialer.exe` is rebuilt
   from the final `dist`.
 - Upstream `0.2.2`-`0.2.4` are in (see the [Sync log](#sync-log)): a call
   publishes a `dialing` state before the INVITE wait starts, so the panel shows

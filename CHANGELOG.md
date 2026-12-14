@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.5] - 2026-12-14
 
 ### Added
 
@@ -109,7 +109,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   machine's scheduler.
 - The core scenario checks that `ipc`'s `history` rows carry the transcript's
   turn count (`turns: 3` for a labelled transcript, `null` when there is none),
-  and `doctor --json` now expects `0.2.4`.
+  and `doctor --json` now expects `0.2.5`.
 
 ### Changed
 
@@ -182,7 +182,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.4, so the
+- `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.5, so the
   installer's metadata matches the backend it carries.
 
 ## [0.2.4] - 2026-12-09
