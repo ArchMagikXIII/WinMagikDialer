@@ -97,6 +97,7 @@ const list = $("#threadlist").innerHTML;
 check(list.includes("Ada Lovelace"), "a row names the contact it was sent to");
 check(list.includes('<span class="num">3522052062</span>'), "the number sits under the name");
 check(list.includes('data-peer="3525028194"'), "a number nobody saved is a row too");
+check(list.includes('title="Ada Lovelace \u00b7 3522052062"'), "a row keeps the whole name for its tooltip");
 check(!$("#msgs-index").classList.contains("hidden"), "the conversation list is never hidden");
 check(!$("#msgs-thread").classList.contains("hidden"), "the thread pane is always there");
 check($("#threadpeer").textContent === "no conversation open", "an empty pane says so");

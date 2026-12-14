@@ -804,7 +804,7 @@ function renderThreads() {
   const rows = S.threads.map((t) => {
     const peer = String(t.peer);
     const label = threadLabel(peer);
-    return '<li class="wrap' + (peer === S.openPeer ? " open" : "") + '" data-peer="' + esc(peer) + '">' +
+    return '<li class="wrap' + (peer === S.openPeer ? " open" : "") + '" data-peer="' + esc(peer) + '" title="' + esc(label) + '">' +
       '<span class="name">' + esc(label) + "</span>" +
       (t.unread > 0 ? '<span class="unread">' + t.unread + "</span>" : "") +
       '<span class="tail">' + esc(fmtTime(t.at)) + "</span>" +

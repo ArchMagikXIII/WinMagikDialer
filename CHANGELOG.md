@@ -116,9 +116,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `voipdialer gui` opened a browser tab on Windows even though the desktop app
   is its own WebView2 window. It now starts `VoIPDialer.exe` from the folder the
   dialer runs in, stays with the window until it closes, and hands it the
-  config the command line resolved (`VOIPDIALER_CONFIG`). The browser page is
-  still the fallback for a plain build with no host beside the binary, and
-  `panel` still opens it directly.
+  config the command line resolved (`VOIPDIALER_CONFIG`). A Windows build
+  without that window no longer opens a browser tab: `gui` names the missing
+  window and exits, and `panel` serves the page without launching a browser,
+  because the desktop app is the only GUI there. Off Windows both commands
+  behave as before.
 - The messages tab keeps its conversation list beside an open thread instead of
   hiding it, and marks the row that is open, so another conversation is one
   click away. Every row names who was contacted: the phone book's name with the
@@ -126,7 +128,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thread open the pane says `pick a conversation` and its composer is off. The
   column is narrow, so its find box asks for `find messages` and the
   new-conversation field and button each take a full line rather than being
-  squeezed to a few characters.
+  squeezed to a few characters. A long contact name is cut with an ellipsis so
+  the time stays on the row, and the row's tooltip keeps the whole name.
 - `windows/integration-test.ps1`'s interactive helper waits for the event a key
   depends on instead of only sleeping. Each step can name a line to wait for in
   the fake server's log (`WaitFile`/`WaitFilePattern`, `TimeoutMs`), so a hold is

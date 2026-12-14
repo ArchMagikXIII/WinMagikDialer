@@ -195,9 +195,10 @@ fn printUsage() !void {
         \\  audio-test [--seconds N]
         \\                        record from the mic and play a test tone
         \\  shell                 interactive mode (default)
-        \\  gui                   open the Quickshell panel, the VoIP Dialer window
-        \\                        on Windows, or the browser panel as a fallback
-        \\  panel                 open the cross-platform panel in a browser
+        \\  gui                   open the Quickshell panel, or the VoIP Dialer
+        \\                        window on Windows (its only GUI there)
+        \\  panel                 serve the panel page; opens a browser off
+        \\                        Windows, and waits for the desktop app on it
         \\  ipc                   JSON-lines control channel (used by the panel)
         \\  version | help
         \\
@@ -2643,10 +2644,19 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 
 /// The WebView2 host that ships beside the backend: `VoIPDialer.exe` in the same
 /// folder. Null when there is none - a plain `zig build` has only the console
-/// binary - and the browser panel is what is left.
+/// binary - and `gui` says the window is missing instead of opening a browser.
 fn windowsHost(allocator: std.mem.Allocator, exe: []const u8) !?[]u8 {
     const dir = std.fs.path.dirname(exe) orelse return null;
     const path = try std.fs.path.join(allocator, &.{ dir, "VoIPDialer.exe" });
+    // A file system that ignores case - Windows - hands the console binary the
+    // same path as the window when it is named `voipdialer.exe`, so it would
+    // find itself here and spawn the dialer again instead of a window. The
+    // packaged app names its backend `voipdialer-backend.exe`, which is a
+    // different file from `VoIPDialer.exe` and is what this looks beside.
+    if (std.ascii.eqlIgnoreCase(path, exe)) {
+        allocator.free(path);
+        return null;
+    }
     if (std.fs.cwd().access(path, .{})) |_| {
         return path;
     } else |_| {
@@ -2689,13 +2699,14 @@ fn runWindowsHost(allocator: std.mem.Allocator, cfg: *const Config, host: []cons
 /// Start the Quickshell panel. The GUI itself is `gui/shell.qml`, a Quickshell
 /// config that keeps a `voipdialer ipc` child alive, so this only has to find
 /// the QML, hand quickshell the path, and tell the child which binary and
-/// config to use. Quickshell runs on Wayland only, so on Windows (or when `qs`
-/// is not installed) the cross-platform browser panel opens instead.
+/// config to use. Quickshell runs on Wayland only: on Windows the GUI is the
+/// desktop app, `VoIPDialer.exe`, and elsewhere a missing `qs` falls back to
+/// the browser panel.
 fn cmdGui(allocator: std.mem.Allocator, cfg: *Config) !u8 {
     // Windows has no quickshell: the panel is its own WebView2 window,
     // `VoIPDialer.exe`, which starts the backend itself. `gui` opens that
-    // window, not a browser tab; the browser stays the fallback for a plain
-    // build that has no host beside the dialer.
+    // window and nothing else - a browser tab is not the app - so a build
+    // without the window says how to get it rather than falling back.
     if (builtin.os.tag == .windows) {
         const exe = std.fs.selfExePathAlloc(allocator) catch |e| {
             util.err("cannot locate the voipdialer binary: {s}", .{@errorName(e)});
@@ -2707,8 +2718,8 @@ fn cmdGui(allocator: std.mem.Allocator, cfg: *Config) !u8 {
             defer allocator.free(path);
             return runWindowsHost(allocator, cfg, path);
         }
-        util.info("no VoIPDialer.exe beside the dialer - opening the browser panel instead", .{});
-        return panel.run(allocator, cfg);
+        util.err("no VoIPDialer.exe beside the dialer: the Windows GUI is that window - run the installer, or build it with build-windows.ps1", .{});
+        return 1;
     }
 
     // The dialer this panel starts - Quickshell's `ipc` child, or the browser
@@ -4354,15 +4365,28 @@ test "gui finds the desktop host beside the dialer" {
     util.ensureDir(dir) catch {};
     defer std.fs.cwd().deleteTree(dir) catch {};
 
-    // A plain build has only the console binary: no window to open, so the
-    // caller keeps the browser page as its fallback.
-    try std.testing.expect((try windowsHost(std.testing.allocator, dir ++ "/voipdialer.exe")) == null);
+    // A plain build has only the console binary: no window to open, so `gui`
+    // says the window is missing instead of opening a browser.
+    try std.testing.expect((try windowsHost(std.testing.allocator, dir ++ "/voipdialer-backend.exe")) == null);
 
     const expected = try std.fs.path.join(std.testing.allocator, &.{ dir, "VoIPDialer.exe" });
     defer std.testing.allocator.free(expected);
     const file = try std.fs.cwd().createFile(expected, .{});
     file.close();
-    const found = (try windowsHost(std.testing.allocator, dir ++ "/voipdialer.exe")).?;
+    // The packaged app runs its backend as `voipdialer-backend.exe`, which is a
+    // different file from the window even where names ignore case.
+    const found = (try windowsHost(std.testing.allocator, dir ++ "/voipdialer-backend.exe")).?;
     defer std.testing.allocator.free(found);
     try std.testing.expectEqualStrings(expected, found);
+}
+
+test "gui does not take its own binary for the desktop host" {
+    const dir = "zig-cache-test/gui-self";
+    util.ensureDir(dir) catch {};
+    defer std.fs.cwd().deleteTree(dir) catch {};
+
+    // `voipdialer.exe` and `VoIPDialer.exe` are one path on a file system that
+    // ignores case, so a console binary named that way must not be found as the
+    // window: spawning it would run the dialer again rather than open a window.
+    try std.testing.expect((try windowsHost(std.testing.allocator, dir ++ "/voipdialer.exe")) == null);
 }

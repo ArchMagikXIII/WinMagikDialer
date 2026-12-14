@@ -13,14 +13,14 @@ Last updated: 2026-12-14.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, 145 passed, 4 skipped
+zig test src/main.zig -lc       # same tests, 147 passed, 4 skipped
 bash tests/integration_test.sh  # 135 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
-.\windows\integration-test.ps1  # 202 checks, the Windows app end to end (PowerShell)
+.\windows\integration-test.ps1  # 203 checks, the Windows app end to end (PowerShell)
 .\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
@@ -111,9 +111,52 @@ interpreter `Get-Python` found first on `PATH` before it starts a scenario, and
 `-Only core` (60/60) and `-Only doctor` (8/8) pass with the stub still on
 `PATH`.
 
-Not verified: the panel was not rendered in a browser, so the slider layout
-is unchecked visually, and `windows/integration-test.ps1` as a whole (video,
-installer, daemon) was not run.
+Not verified at the time: the panel was not rendered in a browser, so the
+slider layout was unchecked visually, and `windows/integration-test.ps1` as a
+whole (video, installer, daemon) was not run. Both were done later in this
+increment, below.
+
+### The Windows GUI is the WebView2 window, and only that
+
+`voipdialer gui` used to fall back to a browser tab whenever `VoIPDialer.exe`
+was not beside the binary, so a plain `zig build`, or an install that lost its
+host, opened the app as a page in whatever browser the machine defaults to. On
+Windows there is no browser frontend now: `gui` starts `VoIPDialer.exe` from its
+own folder and waits with it, and without that window it names where the window
+comes from (the installer, or `build-windows.ps1`) and exits 1. `panel` has to
+stay - it is the server the host runs - but on Windows it only serves and says
+so instead of launching a browser. Off Windows nothing changes.
+
+Looking for the host found a Windows-only trap: `voipdialer.exe` and
+`VoIPDialer.exe` are the same path on a file system that ignores case, so a
+console binary named that way "found" itself and re-ran the dialer instead of
+opening a window. `windowsHost` now refuses a candidate that is the running
+binary, and two tests pin both sides: the packaged layout (a
+`voipdialer-backend.exe` beside the window) finds it, and a `voipdialer.exe`
+never does.
+
+The messages list also got room for its own controls. The column is about a
+third of the card, where the find box asked for `find conversations - words that
+were written` and the new-conversation field was squeezed beside its button. The
+find box asks for `find messages`, the field and button take a full line each,
+and a long contact name is cut with an ellipsis so the time stays on the row,
+with the whole name in the row's tooltip.
+
+Verified: `zig fmt --check build.zig src/` clean; `zig test src/main.zig -lc`
+147 passed, 4 skipped, 0 failed; `zig build` exit 0; `node
+tests/panel_dom_test.mjs` 23/23; `windows/integration-test.ps1 -SkipBuild` 203
+passed, 0 failed, 3 skipped; `gui` in a `zig-out/bin` tree (where the window is
+not a separate file) exits 1 with the message, and `panel` logs the serving line
+with no browser process started; the packaged
+`dist\VoIPDialer\voipdialer-backend.exe gui` opened the window and blocked until
+killed; the reinstalled app (`install-windows.ps1 -SkipBuild`, installed
+`dialer.toml` kept) opened through that same command, with its backend and
+WebView2 children and no browser, and its Msgs tab shows the new controls and
+the real conversations. The frame was captured with `PrintWindow`, driven to the
+Msgs tab through UI Automation.
+
+Not verified: the installer itself was not rebuilt (`make-installer.ps1`) after
+these changes; `dist` and the installed copy carry the new backend and page.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 

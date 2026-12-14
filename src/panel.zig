@@ -3,10 +3,10 @@
 //!
 //! The QML panel needs Quickshell, which is Wayland-only, so it does not exist
 //! on Windows or macOS. This frontend is the same page everywhere: the binary
-//! serves it on 127.0.0.1, opens the browser, and the page talks to the same
-//! JSON-lines control channel the QML panel uses. Only a browser is needed at
-//! runtime, so `voipdialer panel` is the GUI on Windows and on any Linux box
-//! without Quickshell.
+//! serves it on 127.0.0.1, opens the browser (everywhere but Windows), and the
+//! page talks to the same JSON-lines control channel the QML panel uses. On
+//! Windows the page is only ever shown by the desktop app, `VoIPDialer.exe`,
+//! which runs this command for the server and puts the page in its own window.
 //!
 //! The server is deliberately plain: HTTP/1.1 with `Connection: close`, one
 //! thread per request (a browser preconnect socket must not stall a poll), and
@@ -40,7 +40,7 @@ const max_connections = 32;
 
 /// Start the panel and serve it until the dialer exits or the process is
 /// stopped. The browser is opened unless `VOIPDIALER_NO_BROWSER` is set (tests
-/// and headless boxes).
+/// and headless boxes) or this is Windows, where the desktop app shows the page.
 pub fn run(allocator: std.mem.Allocator, cfg: *const Config) !u8 {
     if (warnIfPortInUse(cfg)) return 1;
 
@@ -138,7 +138,15 @@ pub fn run(allocator: std.mem.Allocator, cfg: *const Config) !u8 {
     view.* = .{ .bridge = bridge, .html = html, .token = token, .host = host, .origin = origin };
 
     util.info("panel: {s}  (Ctrl+C or closing this process closes the dialer)", .{url});
-    if (!noBrowser(allocator)) openBrowser(allocator, url);
+    // Windows has no browser frontend: the desktop app is the window, and it
+    // starts this command for the server alone. Serving is all that is left.
+    if (!noBrowser(allocator)) {
+        if (builtin.os.tag == .windows) {
+            util.info("panel: serving for the VoIP Dialer window - run VoIPDialer.exe to see it", .{});
+        } else {
+            openBrowser(allocator, url);
+        }
+    }
 
     while (!bridge.gone.load(.acquire)) {
         if (!connectionReady(server.stream.handle, 500)) continue;

@@ -356,7 +356,9 @@ page in the same browser cannot post button presses to the dialer.
 - The address — token included — is printed on stderr and printed only once
   per launch. Treat it like a password: a restart prints a new URL, and the old
   one stops working. `VOIPDIALER_NO_BROWSER=1` skips opening the browser, for a
-  headless box or a test, and the page can be opened by hand.
+  headless box or a test, and the page can be opened by hand. On Windows no
+  browser is opened at all: the page is served for the desktop app, which is
+  the window there.
 - On Windows, `build-windows.ps1` packages this panel in a standalone WebView2
   window instead of a browser tab; see [Windows and other targets](#windows-and-other-targets).
 - It binds to 127.0.0.1 only, and a request without the token is a 404 while a
@@ -416,8 +418,8 @@ signalling.
 | `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
-| `gui` | Open the Quickshell panel, the VoIP Dialer window on Windows, or the browser panel when neither is available |
-| `panel` | Open the panel in a browser — works on any platform |
+| `gui` | Open the Quickshell panel, or the VoIP Dialer window on Windows — its only GUI there |
+| `panel` | Serve the panel page: it opens a browser off Windows, and on Windows it is what the desktop app runs |
 | `ipc` | JSON-lines control channel for the GUI (commands on stdin, state on stdout) |
 
 In-call keys: `h` hang up, `m` mute/unmute, `d<digits>` send DTMF, `s` status
@@ -757,8 +759,8 @@ as a console program:
   them; `-NoFfmpeg` leaves them out for a smaller artifact, and the panel says
   on its notice line when video is enabled but ffmpeg cannot be found, and
   offers a `get video` button there that downloads both tools. `voipdialer gui`
-  starts this window when `VoIPDialer.exe` sits beside the dialer, and only
-  falls back to a browser tab in a plain build that has no host.
+  starts this window when `VoIPDialer.exe` sits beside the dialer; a build
+  without it says the window is missing instead of opening a browser tab.
 
 `install-windows.ps1` installs the built app for the current user: it builds
 first (or installs the existing `dist\VoIPDialer` with `-SkipBuild`), copies it
@@ -817,7 +819,7 @@ been checked on real hardware, so treat local audio as untested.
 src/
   main.zig        arena allocator, entry point
   cli.zig         argv parsing, commands, interactive shell and call UI
-  panel.zig       loopback HTTP server for the browser panel (ipc bridge)
+  panel.zig       loopback HTTP server behind the panel page (ipc bridge)
   config.zig      typed config + validation
   toml.zig        small TOML subset parser
   sip.zig         SIP message parse/build, URIs, digest auth
@@ -925,7 +927,7 @@ RTP sockets and threads for capture, playback, recording, and optional video.
   re-INVITE applied. Microphone and speaker audio through WASAPI still has
   not been checked on real hardware and the default devices are always used,
   so treat local audio as untested.
-- The browser panel is a local web page guarded by a per-launch token in the
+- The panel page is a local web page guarded by a per-launch token in the
   printed URL, not by a login: whoever can read that URL can drive the dialer
   for as long as the process runs, so treat it as a capability, keep it out of
   screenshots and tickets, and do not expose the port.
