@@ -253,6 +253,13 @@ the same symptom), `rxLoopStream` did not, and the ACK is queued on Windows
 rather than written. Every exit path out of `rxLoopStream` now drains it while
 the stream is still open.
 
+Run `49395166566` (`b54d200`) is the first green `Windows app` job since 2026-12-08:
+unit 7 passed, integration 210 passed / 0 failed / 2 skipped, `windows/tcp-test.ps1`
+100 passed / 0 failed / 3 skipped, and no `FAIL` line anywhere in the log. `CI`
+(Linux) is green on the same commit. The machine here has been rebuilt and
+reinstalled from that tree (backend and panel byte-identical to `dist`), and
+`MagikDialer.exe` is repacked from it.
+
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 
 Every in-dialog re-INVITE used to be answered `488 Not Acceptable`, whatever

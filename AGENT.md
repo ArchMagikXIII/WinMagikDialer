@@ -373,8 +373,10 @@ harness races rather than protocol bugs. The log artifact had been empty
 because the suites write to `%TEMP%` and the upload looked in `runner.temp`;
 the TCP scenario killed the server while the client's ACK was still in flight;
 and the video was a single ~40 ms burst that a busy machine missed. All three
-are fixed (`Wait-Log`, a repeating stream, a staging step), so the next run
-says whether they hold. `windows/smoke-test.ps1`
+are fixed (`Wait-Log`, a repeating stream, a staging step, and the drain in
+`rxLoopStream`), and run `49395166566` is the first green `Windows app` job
+since 2026-12-08: 7, 210 passed / 0 failed / 2 skipped and 100 / 0 / 3, no
+`FAIL` line in the log. `windows/smoke-test.ps1`
 passed 13 checks before this machine lost the WebView2 runtime: the host now
 shows "Couldn't find a compatible Webview2 Runtime installation", so its last
 two checks (closing the window, the backend exiting with it) cannot pass here
