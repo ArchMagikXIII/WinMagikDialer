@@ -3090,11 +3090,17 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
         } else if (std.mem.eql(u8, cmd, "threads")) {
             try ipcThreads(allocator, store, out, ipcRest(line, cmd));
         } else if (std.mem.eql(u8, cmd, "thread")) {
-            const peer = words.next() orelse {
+            // The whole rest of the line, so a contact name with spaces works,
+            // and resolved the way `sms` resolves it: a conversation lives under
+            // the number, which is where a message sent from it is stored.
+            const asked = std.mem.trim(u8, ipcRest(line, cmd), " \t");
+            if (asked.len == 0) {
                 try ipcEventField(out, "error", "message", "usage: thread <peer>");
                 continue;
-            };
-            try ipcThread(allocator, store, out, peer);
+            }
+            const peer = try resolveTarget(allocator, cfg, asked);
+            defer allocator.free(peer);
+            try ipcThread(allocator, store, out, asked, peer);
         } else if (std.mem.eql(u8, cmd, "sms")) {
             const rest = ipcRest(line, cmd);
             const split = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
@@ -3400,8 +3406,17 @@ fn ipcThreads(allocator: std.mem.Allocator, store: *Store, out: anytype, query: 
     try out.writeAll("]}\n");
 }
 
-/// Full conversation with one peer, oldest first, and mark it read.
-fn ipcThread(allocator: std.mem.Allocator, store: *Store, out: anytype, peer: []const u8) !void {
+/// Full conversation with one peer, oldest first, and mark it read. `asked` is
+/// what the page typed and `peer` the number it resolved to; the reply carries
+/// both, so a thread opened by name settles on the number the messages live
+/// under instead of staying on the name.
+fn ipcThread(
+    allocator: std.mem.Allocator,
+    store: *Store,
+    out: anytype,
+    asked: []const u8,
+    peer: []const u8,
+) !void {
     const msgs = try store.messagesWith(peer);
     defer {
         for (msgs) |*m| m.deinit(allocator);
@@ -3410,6 +3425,10 @@ fn ipcThread(allocator: std.mem.Allocator, store: *Store, out: anytype, peer: []
 
     try out.writeAll("{\"type\":\"thread\",\"peer\":");
     try writeJsonString(out, peer);
+    if (!std.mem.eql(u8, asked, peer)) {
+        try out.writeAll(",\"asked\":");
+        try writeJsonString(out, asked);
+    }
     try out.writeAll(",\"items\":[");
     for (msgs, 0..) |m, i| {
         if (i > 0) try out.writeByte(',');
@@ -3808,7 +3827,7 @@ test "ipc conversation and history lines are valid json" {
     defer buf.deinit();
 
     try ipcThreads(std.testing.allocator, &store, buf.writer(), "");
-    try ipcThread(std.testing.allocator, &store, buf.writer(), peer_ref);
+    try ipcThread(std.testing.allocator, &store, buf.writer(), peer_ref, peer_ref);
     try ipcHistory(&store, buf.writer(), 10, &.{});
     // A word only the newest transcript holds: the older call drops out.
     try ipcHistory(&store, buf.writer(), 10, &[_][]const u8{"HELLO"});

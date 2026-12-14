@@ -220,11 +220,16 @@ wherever you like on the screen; the position is remembered for next time
 - **Contacts** — the cached phone book with incremental search; picking an
   entry fills the number field, and `sync` downloads `contacts.url` in the
   background without freezing the panel.
-- **Msgs** — conversations with unread counts and the last line, one thread at
-  a time with bubbles and a composer, plus a `call` shortcut and `ai` for a
-  summary of the thread (produced off the UI thread). `+ new message` opens a
-  composer for a number or contact name that has no conversation yet. The
-  find box above the list searches the message text - the dialer filters it,
+- **Msgs** — the conversation list stays beside the open thread and marks the
+  row that is open, so another conversation is one click away. Each row names
+  who was contacted - the phone book's name over the number that was dialled -
+  with the last line, the time and an unread count. A thread shows every
+  message stored for that number as bubbles, with a composer plus a `call`
+  shortcut and `ai` for a summary of the thread (produced off the UI thread).
+  With no thread open the pane says `pick a conversation` and its composer is
+  off. The field above the list opens a conversation for a number or contact
+  name that has none yet. The find box above the list searches the message text
+  - the dialer filters it,
   since the messages live in its store - and each row then shows the message
   that matched. Sent messages appear as a faded bubble until the server
   accepts them, and the composer stays usable while that is in flight.

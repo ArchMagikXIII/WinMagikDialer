@@ -41,6 +41,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The messages tab could open a thread with nothing in it. Opening a
+  conversation by contact name asked the dialer for the first word only (peer
+  `Ada` from `Ada Lovelace`) and never resolved the name, so the messages, which
+  are stored under the number, did not match. `thread <peer>` now takes the
+  whole argument, resolves a contact name the way `sms` already did, and answers
+  with both the text that was typed and the number it resolved to, which the
+  page keeps from then on: the header names the person and shows the number that
+  was contacted. A conversation also opens from the same number written another
+  way (`tel:1001`, `1 0 0 1`), not just the exact string it was stored under.
 - The contacts list sent to the panel stopped at 500 entries, so a larger book
   looked truncated even after a successful sync. A snapshot now carries up to
   5000; the book on disk was never capped.
@@ -94,6 +103,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The messages tab keeps its conversation list beside an open thread instead of
+  hiding it, and marks the row that is open, so another conversation is one
+  click away. Every row names who was contacted: the phone book's name with the
+  number that was dialled under it, then the last line and the time. With no
+  thread open the pane says `pick a conversation` and its composer is off.
 - `windows/integration-test.ps1`'s interactive helper waits for the event a key
   depends on instead of only sleeping. Each step can name a line to wait for in
   the fake server's log (`WaitFile`/`WaitFilePattern`, `TimeoutMs`), so a hold is

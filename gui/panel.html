@@ -329,10 +329,21 @@
   }
   #configpath { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  #tab-msgs, #msgs-index, #msgs-thread { height: 100%; }
-  #msgs-index, #msgs-thread { display: flex; flex-direction: column; gap: 10px; }
+  /* The conversation list stays beside an open thread, so the rest of them are
+     one click away and the list never covers what was sent to whom. */
+  #tab-msgs { flex-direction: row; align-items: stretch; gap: 10px; height: 100%; }
+  #msgs-index, #msgs-thread { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  #msgs-index { flex: 0 0 36%; min-width: 116px; }
+  #msgs-thread { flex: 1; min-width: 0; }
   #msgs-index .list { flex: 1; min-height: 0; overflow-y: auto; }
   #msgs-thread .bubbles { flex: 1; min-height: 0; overflow-y: auto; }
+  /* The open conversation in the list, and the number under a name: a thread is
+     the number that was contacted, even when the book knows whose it is. */
+  .list li.open { background: rgba(var(--accent-rgb), .08); box-shadow: inset 2px 0 0 var(--accent); }
+  .list li .num {
+    flex-basis: 100%; color: var(--dim); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
   footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: #000; }
   #notice { flex: 1; color: var(--sub); font-size: 11px; }
@@ -451,10 +462,9 @@
         </div>
         <ul class="list" id="threadlist"></ul>
       </div>
-      <div id="msgs-thread" class="hidden" style="height:100%">
+      <div id="msgs-thread">
         <div class="row">
-          <button id="threadback" class="ghost">‹</button>
-          <b class="grow" id="threadpeer"></b>
+          <b class="grow" id="threadpeer">no conversation open</b>
           <button id="threadcall">call</button>
           <button id="threadai">ai</button>
         </div>
@@ -783,22 +793,53 @@ function renderThreads() {
     setHTML("#threadlist", '<li class="muted">no conversations match</li>');
     return;
   }
-  setHTML("#threadlist", S.threads.map((t) =>
-    '<li data-peer="' + esc(t.peer) + '">' +
-      '<span class="name">' + esc(t.peer) + "</span>" +
-      '<span class="tail">' + esc(String(t.last || "").slice(0, 28)) + "</span>" +
+  // Every row says who was contacted: the book's name for the number, with the
+  // number itself on the line under it, then the last thing written. The open
+  // thread is marked, so the list beside it says which conversation is on
+  // screen.
+  const rows = S.threads.map((t) => {
+    const peer = String(t.peer);
+    const label = threadLabel(peer);
+    return '<li class="wrap' + (peer === S.openPeer ? " open" : "") + '" data-peer="' + esc(peer) + '">' +
+      '<span class="name">' + esc(label) + "</span>" +
       (t.unread > 0 ? '<span class="unread">' + t.unread + "</span>" : "") +
       '<span class="tail">' + esc(fmtTime(t.at)) + "</span>" +
-    "</li>").join(""));
+      (label === peer ? "" : '<span class="num">' + esc(peer) + "</span>") +
+      '<span class="num">' + esc(String(t.last || "").slice(0, 48)) + "</span>" +
+    "</li>";
+  }).join("");
+  // Marking a row must not scroll the list back to the top.
+  const top = $("#threadlist").scrollTop;
+  setHTML("#threadlist", rows);
+  $("#threadlist").scrollTop = top;
+}
+
+// The header names the person when the phone book knows the number, and always
+// shows the number that was contacted.
+function threadLabel(peer) {
+  const hit = S.contacts.find((c) => String(c.number) === String(peer));
+  return hit && hit.name && hit.name !== peer ? hit.name + " · " + peer : peer;
 }
 
 function renderThread() {
   const open = S.openPeer.length > 0;
-  $("#msgs-index").classList.toggle("hidden", open);
-  $("#msgs-thread").classList.toggle("hidden", !open);
-  if (!open) return;
+  // The list stays visible, so an empty pane says how to fill it rather than
+  // disappearing, and nothing that sends is live until a thread is open.
+  $("#threadpeer").textContent = open ? threadLabel(S.openPeer) : "no conversation open";
+  $("#threadcall").disabled = !open;
+  $("#threadai").disabled = !open || S.summarising;
+  $("#threadai").textContent = S.summarising ? "…" : "ai";
+  $("#draft").disabled = !open;
+  $("#send").disabled = !open;
+  $("#draft").placeholder = open ? "message" : "pick a conversation";
+  const summary = $("#summary");
+  summary.classList.toggle("hidden", !S.summaryText);
+  summary.textContent = S.summaryText;
+  if (!open) {
+    setHTML("#bubbles", '<div class="muted">pick a conversation from the list</div>');
+    return;
+  }
 
-  $("#threadpeer").textContent = S.openPeer;
   const bubbles = S.threadItems.map((m) =>
     '<div class="bubble ' + (m.dir === "out" ? "out" : "in") + '">' + esc(m.text) +
       '<span class="at">' + esc(fmtTime(m.at)) + "</span></div>");
@@ -813,12 +854,6 @@ function renderThread() {
     const list = $("#bubbles");
     list.scrollTop = list.scrollHeight;
   }
-
-  const summary = $("#summary");
-  summary.classList.toggle("hidden", !S.summaryText);
-  summary.textContent = S.summaryText;
-  $("#threadai").textContent = S.summarising ? "…" : "ai";
-  $("#threadai").disabled = S.summarising;
 }
 
 function renderCalls() {
@@ -949,13 +984,18 @@ function applyState(msg) {
 }
 
 function openThread(peer) {
-  S.openPeer = peer;
+  // A name the book knows becomes its number before anything is sent, so the
+  // thread opens on the key the messages are stored under.
+  S.openPeer = resolveComposed(peer);
   S.threadItems = [];
   S.summaryText = "";
   S.summarising = false;
   S.pending = [];
   dropRendered("#bubbles");
-  send("thread " + peer);
+  // The list marks the row straight away; the reply fills the bubbles.
+  renderThreads();
+  renderThread();
+  send("thread " + S.openPeer);
 }
 
 // What was typed becomes a peer. An exact contact name resolves to the number
@@ -1016,8 +1056,14 @@ function handleLine(msg) {
   }
   if (msg.type === "thread") {
     const peer = String(msg.peer || "");
-    if (S.openPeer.length === 0) S.openPeer = peer;
-    if (peer !== S.openPeer) return;
+    const asked = String(msg.asked || peer);
+    // A thread opened by a contact name answers with the number it resolved to,
+    // so accept either spelling and stay on the number from then on.
+    if (peer !== S.openPeer && asked !== S.openPeer) return;
+    if (peer !== S.openPeer) {
+      S.openPeer = peer;
+      dropRendered("#bubbles");
+    }
     S.threadItems = msg.items || [];
     // Anything the dialer already stored is no longer pending.
     const stored = new Set(S.threadItems.filter((m) => m.dir === "out").map((m) => m.text));
@@ -1346,15 +1392,6 @@ function wire() {
   $("#newopen").addEventListener("click", openComposed);
   $("#newpeer").addEventListener("keydown", (event) => {
     if (event.key === "Enter") openComposed();
-  });
-  $("#threadback").addEventListener("click", () => {
-    S.openPeer = "";
-    S.threadItems = [];
-    S.pending = [];
-    S.summaryText = "";
-    dropRendered("#bubbles");
-    send(threadsCommand());
-    render();
   });
   $("#threadcall").addEventListener("click", () => {
     if (S.openPeer) send("call " + S.openPeer);

@@ -459,9 +459,32 @@ fn messageMatches(rec: MessageRecord, words: []const []const u8) bool {
     return true;
 }
 
+/// Whether a stored message belongs to the conversation asked for. The same
+/// number can be spelled several ways - `1001`, `tel:1001`, `1 0 0 1` - so a
+/// match on digits alone is a match too, which is what makes a thread open from
+/// a number typed with punctuation.
 fn peerMatches(stored: []const u8, wanted: []const u8) bool {
     if (std.mem.eql(u8, stored, wanted)) return true;
-    return std.ascii.eqlIgnoreCase(stored, wanted);
+    if (std.ascii.eqlIgnoreCase(stored, wanted)) return true;
+    return sameDigits(stored, wanted);
+}
+
+/// True when both strings carry digits and the same sequence of them. Two
+/// strings with no digits at all never match on this alone.
+fn sameDigits(a: []const u8, b: []const u8) bool {
+    var ia: usize = 0;
+    var ib: usize = 0;
+    var digits: usize = 0;
+    while (true) {
+        while (ia < a.len and !std.ascii.isDigit(a[ia])) ia += 1;
+        while (ib < b.len and !std.ascii.isDigit(b[ib])) ib += 1;
+        if (ia == a.len and ib == b.len) return digits > 0;
+        if (ia == a.len or ib == b.len) return false;
+        if (a[ia] != b[ib]) return false;
+        digits += 1;
+        ia += 1;
+        ib += 1;
+    }
 }
 
 fn objField(obj: std.json.ObjectMap, key: []const u8) ?std.json.Value {
@@ -669,6 +692,20 @@ test "thread summaries are one row per peer, newest first" {
     try std.testing.expectEqualStrings("1001", found[0].peer);
     try std.testing.expectEqual(@as(usize, 1), found[0].count);
     try std.testing.expectEqualStrings("first", found[0].last_body);
+
+    // The same conversation opens from the number spelled another way, which is
+    // how a thread typed as `tel:1001` used to come back empty.
+    const spelled = try store.messagesWith("tel:1001");
+    defer {
+        for (spelled) |*m| m.deinit(allocator);
+        allocator.free(spelled);
+    }
+    try std.testing.expectEqual(@as(usize, 2), spelled.len);
+    try std.testing.expectEqualStrings("first", spelled[0].body);
+    // A name is not a number: two peers with no digits are different people.
+    const nobody = try store.messagesWith("someone");
+    defer allocator.free(nobody);
+    try std.testing.expectEqual(@as(usize, 0), nobody.len);
 
     // The message search reads every conversation, newest first, and every word
     // has to be there - not next to each other, just somewhere in the text.

@@ -61,6 +61,16 @@ is `contact add <number> [name]` — number first so a name may contain spaces �
 and `Book.upsert` renames an existing entry with the same digits instead of
 adding a second line. The messages tab's new-conversation row is always
 visible, so starting a chat no longer sits behind a `+ new message` click.
+Opening a conversation had the same asymmetry: `sms` resolved a contact name to
+its number, but `thread` took the first word of the line and resolved nothing,
+so `thread Ada Lovelace` asked for the peer `Ada` - no such messages - while a
+message sent from that view was stored under the number. `thread` now takes the
+rest of the line, resolves through `resolveTarget` like `sms`, and the reply
+carries `peer` (the number) plus `asked` (what was typed) so the page can settle
+on the number. `Store.peerMatches` also compares digits, so `tel:1001` and
+`1 0 0 1` open the conversation stored under `1001`; two peers without digits
+still never match, which a test pins down.
+
 A contacts snapshot carries up to 5000 entries (`max_contacts_snapshot`); it
 used to stop at 500, which truncated a larger PBX directory in the panel even
 though the cache on disk held every entry. The page filters the snapshot
@@ -2116,6 +2126,15 @@ call history, and the Setup form - over the same behaviour model
   the page never parses or writes TOML.
 - Draft bubbles appear faded until `message_sent`, as in the QML, and opening
   a thread marks it read (`thread <peer>`).
+- The messages tab keeps its conversation list beside the open thread (a 36%
+  column, at least 116 px) instead of swapping it out, and marks the open row,
+  so the `‹` back button is gone: the list is always there to pick from. A row
+  is the contact's name over the number it was sent to, then the last line and
+  the time; a number the book does not know is its own label and is not printed
+  twice. The list repaints only when its contents change, and the open row's
+  mark is part of them, so its `scrollTop` is saved and restored around it.
+- With no thread open the pane reads `pick a conversation` and the composer,
+  `call` and `ai` are disabled, so nothing can be aimed at no peer.
 - Lists and the form are only repainted when their contents change, so a poll
   every 350 ms cannot wipe out a half-typed value.
 - `VOIPDIALER_NO_BROWSER=1` skips `xdg-open`/`open`/`start` (tests, headless
