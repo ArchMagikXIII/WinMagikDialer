@@ -88,20 +88,40 @@ def response(req, code, reason, body=b"", extra=()):
 
 
 _SRTP_SUITE = "AES_CM_128_HMAC_SHA1_80"
-_crypto = ctypes.CDLL("libcrypto.so.3")
+_crypto = None
 
 
 class _AesKey(ctypes.Structure):
     _fields_ = [("rd_key", ctypes.c_uint * 60), ("rounds", ctypes.c_int)]
 
 
+def _libcrypto():
+    """Load libcrypto on first use, so the non-SRTP cases run without it.
+
+    Linux names it libcrypto.so.3; a Windows Python has no such library, and
+    the SRTP case is skipped there rather than failing the whole server.
+    """
+    global _crypto
+    if _crypto is None:
+        for name in ("libcrypto.so.3", "libcrypto-3-x64.dll", "libcrypto-3.dll"):
+            try:
+                _crypto = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        if _crypto is None:
+            raise RuntimeError("libcrypto is required for SRTP")
+    return _crypto
+
+
 def _aes_block(key, block):
     """One AES-128 block, straight from libcrypto."""
     ks = _AesKey()
-    if _crypto.AES_set_encrypt_key(key, 128, ctypes.byref(ks)) != 0:
+    crypto = _libcrypto()
+    if crypto.AES_set_encrypt_key(key, 128, ctypes.byref(ks)) != 0:
         raise RuntimeError("AES_set_encrypt_key failed")
     out = ctypes.create_string_buffer(16)
-    _crypto.AES_encrypt(block, out, ctypes.byref(ks))
+    crypto.AES_encrypt(block, out, ctypes.byref(ks))
     return out.raw
 
 
@@ -212,7 +232,15 @@ def answer_sdp():
 
 def opus_tone():
     """Encode one 20 ms 440 Hz frame with libopus (48 kHz mono)."""
-    lib = ctypes.CDLL("libopus.so.0")
+    lib = None
+    for name in ("libopus.so.0", "opus.dll"):
+        try:
+            lib = ctypes.CDLL(name)
+            break
+        except OSError:
+            continue
+    if lib is None:
+        raise RuntimeError("libopus is required for the opus case")
     lib.opus_encoder_create.restype = ctypes.c_void_p
     lib.opus_encoder_create.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
     lib.opus_encode.restype = ctypes.c_int32
@@ -250,7 +278,11 @@ TONE = bytes(
     lin2ulaw(int(9000 * math.sin(2 * 3.14159265 * 440 * i / 8000)))
     for i in range(160)
 )
-OPUS_TONE = opus_tone() if CODEC == "opus" else b""
+try:
+    OPUS_TONE = opus_tone() if CODEC == "opus" else b""
+except RuntimeError as exc:
+    print(f"fake sip tcp: {exc}", file=sys.stderr)
+    raise SystemExit(1)
 
 
 class Media:

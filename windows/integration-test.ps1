@@ -6,7 +6,8 @@
 # microphone is a WAV (`ai.split_turns` and the `turns: N` line it produces),
 # inbox and history,
 # SRTP, an incoming call, video in both
-# directions, CANCEL, outbound-proxy routing, IPC save-settings, transfer, call
+# directions, CANCEL, outbound-proxy routing, IPC save-settings, a call cancelled
+# while it rings and a 202 text arriving as not delivered, transfer, call
 # waiting (including the parked call's re-INVITE), hold with the peer silenced
 # and outgoing RTP stopped, a session timer refreshed while held, a refused
 # call ACKed over UDP, a 491 refresh retried, reading a stored transcript back
@@ -91,6 +92,10 @@ function Get-Zig {
 }
 
 function Get-Python {
+    # Prefer a full install: the Microsoft Store alias on PATH is a stub that
+    # cannot run a script (it prints "Python was not found").
+    $known = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'
+    if (Test-Path -LiteralPath $known) { return $known }
     $command = Get-Command python -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
     throw 'python is required to run tests\fake_sip_server.py'
@@ -1034,6 +1039,58 @@ else:
         } finally {
             $listener.Stop()
         }
+
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+    }
+
+    # --- the panel sees a ringing call and a 202 text -----------------------
+    # 0.2.3 made a call publish `dialing` before its INVITE wait and let a
+    # hangup cancel the parked transaction; 0.2.4 made a `202` arrive as
+    # `delivered:false`. `ipc` is the panel's channel, so this drives the same
+    # events the page reads, with `NO_ANSWER_FLAG`/`ACCEPT_ONLY_FLAG` making
+    # the fake PBX behave like one that rings out and one that cannot route.
+    if (Test-Scenario 'panel-events') {
+        $dir = New-ScenarioDir 'panel-events'
+        $cfg = Join-Path $dir 'dialer.toml'
+        New-DialerConfig -Path $cfg -Port 25660 -LocalPort 25670 -DataDir (Join-Path $dir 'data')
+        $noAnswer = Join-Path $dir 'no-answer'
+        $acceptOnly = Join-Path $dir 'accept-only'
+        New-Item -ItemType File -Path $noAnswer -Force | Out-Null
+        $server = Start-FakeServer -Port 25660 -LogPath (Join-Path $dir 'server.log') `
+            -Environment @{ NO_ANSWER_FLAG = $noAnswer; ACCEPT_ONLY_FLAG = $acceptOnly }
+        $serverLog = Join-Path $dir 'server.log'
+
+        Write-Host '-- cancelling a call that is still ringing'
+        $cancelLog = Join-Path $dir 'ipc-cancel.log'
+        $run = Invoke-Interactive -LogPath $cancelLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 2000; Line = 'call 1003' },
+            @{ DelayMs = 1500; Line = 'hangup' },
+            @{ DelayMs = 1500; Line = 'sms 1002 hello from the panel' },
+            @{ DelayMs = 2500; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'the call can be cancelled while it rings'
+        Check (Test-Log $cancelLog '"state":"dialing","registered":true,"peer":"1003"') `
+            'the panel is told the call is going out'
+        Check (Test-Log $serverLog 'ringing, no answer') 'the PBX left the call ringing'
+        Check (Test-Log $serverLog 'INVITE answered 487 after CANCEL') 'the ring ended with 487 after the CANCEL'
+        Check (Test-LogRegex $cancelLog '"event":"message_sent".*"delivered":true') `
+            'a 200 is still reported as delivered'
+
+        Write-Host '-- a text the server only accepts (202)'
+        New-Item -ItemType File -Path $acceptOnly -Force | Out-Null
+        $acceptLog = Join-Path $dir 'ipc-accept.log'
+        $run = Invoke-Interactive -LogPath $acceptLog -Arguments @('--config', $cfg, 'ipc') -Script @(
+            @{ DelayMs = 2000; Line = 'sms 1003 text nobody can route' },
+            @{ DelayMs = 2500; Line = 'quit' }
+        )
+        Check ($run.ExitCode -eq 0) 'ipc still exits cleanly after a 202'
+        Check (Test-LogRegex $acceptLog '"event":"message_sent".*"delivered":false') `
+            'a 202 arrives as accepted, not delivered'
+        Check (Test-Log $serverLog 'MESSAGE accepted but not delivered: text nobody can route') `
+            'the PBX took the text without delivering it'
+        Check (Test-Log $acceptLog 'give the endpoint a message context') `
+            'the log names the setting that would deliver texts'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500

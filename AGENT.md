@@ -452,23 +452,13 @@ What landed last (Windows work on top of the 0.2.1 sync):
 
 Next, in the order they were suggested:
 
-1. Give video the same treatment as audio: the encoder thread still sends on
-   the socket its receive loop selects on, so a video call pays the same lock
-   (survivable at 10 fps, not at 30).
-2. Cover the 0.2.3 and 0.2.4 panel behaviour in the Windows suite: a call the
-   fake server leaves ringing (`NO_ANSWER_FLAG`) cancelled from `ipc`, and a
-   text answered `202` (`ACCEPT_ONLY_FLAG`) arriving as `delivered:false`. The
-   fake server already supports both; `tests/panel_test.sh` is the model.
-3. Read `windows-suite-logs` from the next failing `Windows app` run: the fixed
+1. Read `windows-suite-logs` from the next failing `Windows app` run: the fixed
    sleeps in `Invoke-Interactive` are gone, so a failure there now means either
    a real bug or a genuine timeout, and the `[harness] ... never showed ...`
    line on stdout says which step gave up. `48c5116`'s failures (`RTCP receiver
    reports`, `inbound message stored`, `shell exits cleanly`, `call waiting
    exits cleanly`) are the ones to keep in mind.
-4. Port `tests/tcp_test.sh` to Windows: glare, refusals and the held refresh
-   are covered over TCP upstream only, and nothing here runs TLS or the TCP
-   reconnect paths.
-5. Check upstream again and port anything after `0.2.4`, recording it in the
+2. Check upstream again and port anything after `0.2.4`, recording it in the
    [Sync log](#sync-log).
 
 ## Sync log

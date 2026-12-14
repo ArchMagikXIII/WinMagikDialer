@@ -786,7 +786,10 @@ G.711 always works. G.722 and Opus are loaded at runtime and the Windows names
 (`opus.dll`, `spandsp-2.dll`) are tried, but only if those libraries are
 installed. The config is looked up in `%APPDATA%/voipdialer/dialer.toml` when
 neither `--config`, `$VOIPDIALER_CONFIG` nor `./dialer.toml` applies. The
-binary and the app window run on Windows, and `windows\integration-test.ps1`
+binary and the app window run on Windows, `windows\tcp-test.ps1` repeats the
+TCP/TLS signalling suite (`tests/tcp_test.sh`) against that binary (100 checks,
+with Opus, SRTP-over-TCP and the capture-source check reporting SKIP), and
+`windows\integration-test.ps1`
 covers the media paths end to end there against the fake PBX (signalling,
 stereo recording, local transcription through `ai.transcribe_cmd`, H.264 in
 both directions, and hold: a WAV stands in for the microphone, and the check

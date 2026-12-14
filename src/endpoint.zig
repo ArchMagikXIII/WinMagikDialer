@@ -254,6 +254,12 @@ pub const Session = struct {
     tx_len: usize = 0,
     tx_remote: ?net.Address = null,
     tx_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// One video packet waiting for the receive loop to send it (Windows).
+    video_tx_mutex: std.Thread.Mutex = .{},
+    video_tx_frame: [rtp.header_len + 1400]u8 = undefined,
+    video_tx_len: usize = 0,
+    video_tx_remote: ?net.Address = null,
+    video_tx_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     video_in_count: u64 = 0,
 
     pub fn create(
@@ -542,7 +548,9 @@ pub const Session = struct {
             enc.running.store(true, .release);
             self.video_tx_thread = std.Thread.spawn(.{}, Session.videoTxLoop, .{ self, enc }) catch null;
         }
-        if (self.decoder != null) {
+        // Windows sends the encoder's packets from this loop too, so it has to
+        // run even when the call is not displaying video (see sendVideoPacket).
+        if (self.decoder != null or comptime win_audio.enabled) {
             self.video_rx_thread = std.Thread.spawn(.{}, Session.videoRxLoop, .{self}) catch null;
         }
     }
@@ -630,6 +638,9 @@ pub const Session = struct {
         while (i < self.frame_samples) : (i += 1) {
             samples[i] = std.mem.readInt(i16, pcm[i * 2 ..][0..2], .little);
         }
+        // The slider scales what the far end hears (and the recording with it),
+        // so a quiet microphone can be lifted without touching the mixer.
+        applyGain(samples[0..self.frame_samples], self.ep.mic_gain.load(.acquire));
         self.recordLocal(samples[0..self.frame_samples]);
 
         if (!self.muted.load(.acquire) and !self.held.load(.acquire)) {
@@ -657,7 +668,12 @@ pub const Session = struct {
                     for (decoded, 0..) |sample, i| {
                         std.mem.writeInt(i16, pcm[i * 2 ..][0..2], sample, .little);
                     }
-                    self.writeOutput(pcm[0 .. decoded.len * 2]);
+                    // The speaker slider scales only what is played: the
+                    // recording keeps the peer's own level.
+                    var out: [audio.max_frame_pcm_bytes]u8 = undefined;
+                    @memcpy(out[0 .. decoded.len * 2], pcm[0 .. decoded.len * 2]);
+                    applyGainPcm(out[0 .. decoded.len * 2], self.ep.speaker_gain.load(.acquire));
+                    self.writeOutput(out[0 .. decoded.len * 2]);
                     self.recordRemote(pcm[0 .. decoded.len * 2]);
                 } else |_| {
                     self.writeOutput(silence[0..self.frame_pcm_bytes]);
@@ -756,7 +772,6 @@ pub const Session = struct {
 
     fn sendVideoPacket(ctx: *anyopaque, payload: []const u8, marker: bool, timestamp: u32) void {
         const self: *Session = @ptrCast(@alignCast(ctx));
-        const sock = self.video_sock orelse return;
         const remote = self.remote_video orelse return;
         const pt: u7 = @intCast(self.video_pt orelse 96);
 
@@ -770,30 +785,65 @@ pub const Session = struct {
             .ssrc = self.vssrc,
         };
         const n = rtp.write(&buf, h, payload) orelse return;
-        _ = posix.sendto(sock, buf[0..n], 0, &remote.any, remote.getOsSockLen()) catch return;
+        if (comptime win_audio.enabled) {
+            // The video receive loop owns this socket on Windows, and a send
+            // from here waits on its `select`: the encoder thread hands the
+            // packet over instead, as call audio does. One slot is enough - a
+            // newer frame replaces an older one rather than queueing behind it.
+            self.video_tx_mutex.lock();
+            defer self.video_tx_mutex.unlock();
+            @memcpy(self.video_tx_frame[0..n], buf[0..n]);
+            self.video_tx_len = n;
+            self.video_tx_remote = remote;
+            self.video_tx_pending.store(true, .release);
+        } else {
+            const sock = self.video_sock orelse return;
+            _ = posix.sendto(sock, buf[0..n], 0, &remote.any, remote.getOsSockLen()) catch return;
+        }
         self.vseq +%= 1;
+    }
+
+    /// Send the frame the encoder thread left, if there is one. Only the video
+    /// receive loop calls this: it owns the socket, so the two never contend.
+    fn flushVideo(self: *Session) void {
+        if (!self.video_tx_pending.swap(false, .acquire)) return;
+        self.video_tx_mutex.lock();
+        defer self.video_tx_mutex.unlock();
+        const sock = self.video_sock orelse return;
+        const remote = self.video_tx_remote orelse return;
+        if (self.video_tx_len == 0) return;
+        _ = posix.sendto(sock, self.video_tx_frame[0..self.video_tx_len], 0, &remote.any, remote.getOsSockLen()) catch return;
     }
 
     fn videoRxLoop(self: *Session) void {
         const sock = self.video_sock orelse return;
         var buf: [4096]u8 = undefined;
-        var decoder = &(self.decoder orelse return);
-        var depack = &(self.depacketizer orelse return);
+        const decoder: ?*video.Decoder = if (self.decoder) |*d| d else null;
+        const depack: ?*video.Depacketizer = if (self.depacketizer) |*d| d else null;
 
         while (self.running.load(.acquire)) {
-            if (!util.waitSocketReadable(sock, 200)) continue;
+            // Windows sends the encoder's frame from here, so the wait is short
+            // enough to keep 30 fps moving while the peer is quiet.
+            const wait_ms: u32 = if (comptime win_audio.enabled) 5 else 200;
+            if (!util.waitSocketReadable(sock, wait_ms)) {
+                if (comptime win_audio.enabled) self.flushVideo();
+                continue;
+            }
+            if (comptime win_audio.enabled) self.flushVideo();
             var src: net.Address = net.Address.initIp4(.{ 0, 0, 0, 0 }, 0);
             var src_len: posix.socklen_t = src.getOsSockLen();
             const n = posix.recvfrom(sock, &buf, 0, &src.any, &src_len) catch |e| switch (e) {
                 error.WouldBlock => continue,
                 else => break,
             };
+            const d = decoder orelse continue;
+            const p = depack orelse continue;
             const packet = rtp.parse(buf[0..n]) orelse continue;
             if (self.video_pt) |pt| {
                 if (packet.header.payload_type != pt) continue;
             }
-            if (depack.push(packet.payload) catch null) |nal| {
-                decoder.write(nal);
+            if (p.push(packet.payload) catch null) |nal| {
+                d.write(nal);
                 self.video_in_count += 1;
             }
         }
@@ -1054,6 +1104,28 @@ pub const Session = struct {
         self.allocator.destroy(self);
     }
 };
+
+/// Scale 16-bit samples in place by a percentage (0-100). Volume lives in the
+/// PCM domain on both platforms, so one multiply per sample covers WASAPI and
+/// the pipe backends alike.
+fn applyGain(samples: []i16, percent: i32) void {
+    if (percent == 100) return;
+    for (samples) |*sample| sample.* = scaleSample(sample.*, percent);
+}
+
+fn applyGainPcm(pcm: []u8, percent: i32) void {
+    if (percent == 100) return;
+    var i: usize = 0;
+    while (i + 1 < pcm.len) : (i += 2) {
+        const sample = std.mem.readInt(i16, pcm[i..][0..2], .little);
+        std.mem.writeInt(i16, pcm[i..][0..2], scaleSample(sample, percent), .little);
+    }
+}
+
+fn scaleSample(sample: i16, percent: i32) i16 {
+    const scaled = @divTrunc(@as(i32, sample) * percent, 100);
+    return @intCast(std.math.clamp(scaled, -32768, 32767));
+}
 
 fn bindRtpSocket(sock_out: *posix.socket_t, port_out: *u16) !void {
     const sock = try posix.socket(posix.AF.INET, posix.SOCK.DGRAM | posix.SOCK.CLOEXEC, posix.IPPROTO.UDP);
@@ -1328,6 +1400,11 @@ pub const Endpoint = struct {
     /// that is blocked behind it.
     cancel_dialing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     next_keepalive_at: u64 = 0,
+
+    /// The panel's Mic and Speaker sliders, in percent. Held on the endpoint
+    /// rather than a session so the next call starts at the level on screen.
+    mic_gain: std.atomic.Value(i32) = std.atomic.Value(i32).init(100),
+    speaker_gain: std.atomic.Value(i32) = std.atomic.Value(i32).init(100),
 
     /// Why the last registration attempt failed, in words a frontend can show;
     /// empty after a success. The app has no visible log, so a bare
@@ -1625,6 +1702,17 @@ pub const Endpoint = struct {
         var resp = self.transact(raw, .register, self.reg_cseq, 3000) catch return;
         resp.deinit();
         self.registered.store(false, .release);
+    }
+
+    /// Volume from the panel, 0-100. Capture is scaled before encoding and
+    /// playback before it reaches the speaker, so both the WASAPI path and the
+    /// pipe backends follow the sliders.
+    pub fn setMicVolume(self: *Endpoint, percent: u8) void {
+        self.mic_gain.store(@min(@as(i32, percent), 100), .release);
+    }
+
+    pub fn setSpeakerVolume(self: *Endpoint, percent: u8) void {
+        self.speaker_gain.store(@min(@as(i32, percent), 100), .release);
     }
 
     /// Periodic work: re-register before expiry and keep NAT mappings alive.
@@ -3071,6 +3159,12 @@ pub const Endpoint = struct {
         defer self.stream_mutex.unlock();
 
         if (self.stream) |s| {
+            // The same Winsock contention as below: a send from another thread
+            // waits while the receive loop is inside select on this socket.
+            if (comptime builtin.os.tag == .windows) {
+                const rx_id = self.rx_thread_id;
+                if (rx_id == 0 or std.Thread.getCurrentId() != rx_id) return self.queueSignalling(raw);
+            }
             s.send(raw) catch |e| {
                 util.err("send failed: {s}", .{@errorName(e)});
                 return e;
@@ -3109,7 +3203,6 @@ pub const Endpoint = struct {
     /// it is the socket's owner, so no other call can hold it.
     fn flushSignalling(self: *Endpoint) void {
         if (comptime builtin.os.tag != .windows) return;
-        const sock = self.sip_sock orelse return;
         while (true) {
             self.sip_tx_mutex.lock();
             if (self.sip_tx_queue.items.len == 0) {
@@ -3120,7 +3213,13 @@ pub const Endpoint = struct {
             const raw = self.sip_tx_queue.orderedRemove(0);
             self.sip_tx_mutex.unlock();
             defer self.allocator.free(raw);
-            _ = posix.sendto(sock, raw, 0, &self.server.any, self.server.getOsSockLen()) catch {};
+            // Only the receive loop reaches here, so reading `stream` without
+            // its mutex is safe: reconnect() runs on that same thread.
+            if (self.stream) |s| {
+                s.send(raw) catch {};
+            } else if (self.sip_sock) |sock| {
+                _ = posix.sendto(sock, raw, 0, &self.server.any, self.server.getOsSockLen()) catch {};
+            }
         }
     }
 
@@ -3275,7 +3374,13 @@ pub const Endpoint = struct {
     }
 
     fn rxLoopStream(self: *Endpoint) void {
+        self.rx_thread_id = std.Thread.getCurrentId();
+        defer self.rx_thread_id = 0;
         while (self.running.load(.acquire)) {
+            // Signalling from other threads is queued rather than written
+            // there: a concurrent select on this socket stalls a send for
+            // seconds on Windows.
+            self.flushSignalling();
             if (self.streamIdle()) {
                 self.connectionLost("no reply to keepalives");
                 if (!self.reconnect()) return;

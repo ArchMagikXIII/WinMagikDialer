@@ -34,6 +34,7 @@ bash tests/tcp_test.sh                         # TCP/TLS/Opus/glare against test
 bash tests/panel_test.sh                       # loopback panel HTTP API, token and origin checks
 bash tests/stress_test.sh                      # concurrent calls sharing an allocator
 bash tests/gui_smoke.sh                        # drives the real panel UI (needs a display)
+powershell -File windows/tcp-test.ps1          # the TCP/TLS suite against the Windows binary
 ```
 
 The shell suites start their own fake servers and need `python3`, `openssl`,

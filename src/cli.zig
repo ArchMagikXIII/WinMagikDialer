@@ -180,6 +180,7 @@ fn printUsage() !void {
         \\  sms <target> [text]   send a SIP text message
         \\  contacts [list]       show the cached phone book
         \\  contacts sync         download it from contacts.url
+        \\  contacts add <number> [name]  save a contact here
         \\  contacts find <name>  search the phone book
         \\  inbox [peer] [--find words] [--summarize]
         \\                        read messages; --find searches what was written
@@ -2345,6 +2346,28 @@ fn cmdContacts(allocator: std.mem.Allocator, cfg: *Config, args: []const []const
         return 0;
     }
 
+    if (std.mem.eql(u8, action, "add") or std.mem.eql(u8, action, "save")) {
+        if (args.len < 2) {
+            util.err("usage: voipdialer contacts add <number> [name]", .{});
+            return 2;
+        }
+        const number = args[1];
+        // A name holds spaces, so the rest of the words are joined back.
+        const name = try std.mem.join(allocator, " ", args[2..]);
+        defer allocator.free(name);
+
+        book.upsert(name, number) catch |e| {
+            util.err("cannot save the contact: {s}", .{@errorName(e)});
+            return 1;
+        };
+        book.save() catch |e| {
+            util.err("cannot save the contact cache: {s}", .{@errorName(e)});
+            return 1;
+        };
+        util.info("{s} saved as {s}", .{ number, if (name.len == 0) number else name });
+        return 0;
+    }
+
     if (std.mem.eql(u8, action, "find")) {
         const query = if (args.len > 1) args[1] else "";
         if (query.len == 0) {
@@ -2971,6 +2994,49 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             ep.hangup("answered");
         } else if (std.mem.eql(u8, cmd, "mute")) {
             _ = ep.mute();
+        } else if (std.mem.eql(u8, cmd, "mic") or std.mem.eql(u8, cmd, "speaker")) {
+            // The panel's sliders: percent, clamped, no round trip needed.
+            const percent = std.fmt.parseInt(u8, words.next() orelse "", 10) catch {
+                try ipcEventField(out, "error", "message", "usage: mic|speaker <0-100>");
+                continue;
+            };
+            if (percent > 100) {
+                try ipcEventField(out, "error", "message", "volume is 0-100");
+                continue;
+            }
+            const device = if (std.mem.eql(u8, cmd, "mic")) "mic" else "speaker";
+            if (std.mem.eql(u8, cmd, "mic")) ep.setMicVolume(percent) else ep.setSpeakerVolume(percent);
+            var value_buf: [8]u8 = undefined;
+            const value = try std.fmt.bufPrint(&value_buf, "{d}", .{percent});
+            try ipcEvent2(out, "volume", "device", device, "value", value);
+        } else if (std.mem.eql(u8, cmd, "contact")) {
+            // `contact add <number> [name]`: the name is the rest of the line,
+            // so a name with spaces needs no quoting.
+            const args = ipcRest(line, cmd);
+            var it = std.mem.tokenizeScalar(u8, args, ' ');
+            const action = it.next() orelse "";
+            const number = it.next() orelse "";
+            if (!std.mem.eql(u8, action, "add") or number.len == 0) {
+                try ipcEventField(out, "error", "message", "usage: contact add <number> [name]");
+                continue;
+            }
+            const after = std.mem.indexOf(u8, args, number) orelse args.len;
+            const name = std.mem.trim(u8, args[after + number.len ..], " \t");
+
+            var book = contacts_mod.Book.init(allocator, cfg.storage.dir) catch |e| {
+                try ipcEventField(out, "error", "message", @errorName(e));
+                continue;
+            };
+            defer book.deinit();
+            book.upsert(name, number) catch |e| {
+                try ipcEventField(out, "error", "message", @errorName(e));
+                continue;
+            };
+            book.save() catch |e| {
+                try ipcEventField(out, "error", "message", @errorName(e));
+                continue;
+            };
+            try ipcEvent2(out, "contact_added", "number", number, "name", if (name.len == 0) number else name);
         } else if (std.mem.eql(u8, cmd, "hold")) {
             if (ep.toggleHold()) |_| {
                 force_state = true;
@@ -3194,7 +3260,7 @@ fn cmdIpc(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
             try writeJsonString(out, peer);
             try out.writeAll(",\"state\":\"started\"}\n");
         } else {
-            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, hold, record, dtmf, register, contacts, threads, thread, sms, history, transcript, probe, video-tools, sync, summary)");
+            try ipcEventField(out, "error", "message", "unknown command (try call, answer, decline, hangup, mute, mic, speaker, hold, record, dtmf, register, contacts, contact add, threads, thread, sms, history, transcript, probe, video-tools, sync, summary)");
         }
     }
 
@@ -3277,6 +3343,11 @@ fn ipcRest(line: []const u8, cmd: []const u8) []const u8 {
     return std.mem.trim(u8, line[start..], " \t");
 }
 
+/// How many entries one contacts snapshot may carry. The panel filters the
+/// list locally, so the cap only keeps a very large book from turning a single
+/// request into megabytes of JSON; it is not the size of the book itself.
+const max_contacts_snapshot: usize = 5000;
+
 /// Snapshot of the cached phone book, optionally filtered by name or number.
 /// The GUI filters locally; the query form is there for scripting.
 fn ipcContacts(allocator: std.mem.Allocator, cfg: *Config, out: anytype, query: []const u8) !void {
@@ -3298,7 +3369,7 @@ fn ipcContacts(allocator: std.mem.Allocator, cfg: *Config, out: anytype, query: 
         try writeJsonString(out, entry.number);
         try out.writeByte('}');
         shown += 1;
-        if (shown >= 500) break;
+        if (shown >= max_contacts_snapshot) break;
     }
     try out.writeAll("]}\n");
 }
@@ -3821,6 +3892,46 @@ test "ipc conversation and history lines are valid json" {
     var empty = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
     defer empty.deinit();
     try std.testing.expect(empty.value.object.get("text").? == .null);
+}
+
+test "the contacts snapshot carries a large book and stops at the cap" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(root);
+
+    var cfg: Config = undefined;
+    cfg.storage = .{ .dir = root };
+
+    // More than the 500 entries the snapshot used to stop at.
+    var book = try contacts_mod.Book.init(std.testing.allocator, root);
+    defer book.deinit();
+    var number_buf: [32]u8 = undefined;
+    for (0..1200) |i| {
+        const number = try std.fmt.bufPrint(&number_buf, "10{d:0>4}", .{i});
+        try book.upsert("Person", number);
+    }
+    try book.save();
+
+    var buf = std.ArrayList(u8).init(std.testing.allocator);
+    defer buf.deinit();
+    try ipcContacts(std.testing.allocator, &cfg, buf.writer(), "");
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1200), parsed.value.object.get("items").?.array.items.len);
+
+    // Past the cap the reply stops, so one request cannot grow without bound.
+    for (1200..5200) |i| {
+        const number = try std.fmt.bufPrint(&number_buf, "10{d:0>4}", .{i});
+        try book.upsert("Person", number);
+    }
+    try book.save();
+
+    buf.clearRetainingCapacity();
+    try ipcContacts(std.testing.allocator, &cfg, buf.writer(), "");
+    var capped = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
+    defer capped.deinit();
+    try std.testing.expectEqual(max_contacts_snapshot, capped.value.object.get("items").?.array.items.len);
 }
 
 test "ipc json strings are escaped" {

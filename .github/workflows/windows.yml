@@ -137,6 +137,12 @@ jobs:
         shell: pwsh
         run: ./windows/integration-test.ps1 -SkipBuild
 
+      # The TCP/TLS half of the Linux suite, which had no Windows form: reconnect
+      # paths, in-dialog re-INVITEs, glare and the session-timer collisions.
+      - name: TCP test
+        shell: pwsh
+        run: ./windows/tcp-test.ps1 -SkipBuild
+
       # The suite only says how many checks failed; the per-scenario server,
       # client and recorder logs in %TEMP%\voipdialer-integration are what say
       # why. They are gone when the runner is, so keep them on a failure.

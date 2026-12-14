@@ -18,15 +18,41 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The log names the setting to change the first time a run sees a text
   accepted with `202`, so a PBX that will not route texts points at its
   endpoint's message context instead of only saying the text was accepted.
+- The browser panel has Mic and Speaker sliders directly under Call/End, in
+  two equal columns that match the buttons above. They are real controls, not
+  decoration: `mic <0-100>` and `speaker <0-100>` over the IPC channel scale
+  captured PCM before it is encoded and decoded PCM before it reaches the
+  speaker (the recording keeps the peer's own level), so a quiet microphone can
+  be lifted without touching the system mixer. The level is kept on the
+  endpoint, so the next call starts where the sliders are, and the page
+  remembers it in the browser.
+- Contacts can be saved from the panel: a name and number row above the list
+  writes the entry (`contact add <number> [name]`, or `voipdialer contacts add`
+  on the CLI) and refreshes the list. Saving a number that is already there
+  renames that entry instead of adding a second line.
+- The messages tab needs one fewer click: the new-conversation field and its
+  button are always visible instead of appearing behind `+ new message`.
+- The TCP/TLS suite runs on Windows: `windows/tcp-test.ps1` repeats the
+  `tests/tcp_test.sh` cases against the Windows binary (plain and TLS calls,
+  the reconnect paths, inbound re-INVITEs, glare and its retry, refused and
+  crossed session refreshes, 486/487 and an unanswered re-INVITE), and CI runs
+  it after the UDP suite. Opus and SRTP-over-TCP report SKIP there, because a
+  Windows Python ships neither library; both stay covered over UDP.
 
 ### Fixed
 
+- The contacts list sent to the panel stopped at 500 entries, so a larger book
+  looked truncated even after a successful sync. A snapshot now carries up to
+  5000; the book on disk was never capped.
 - Windows sent SIP slower than its transactions could wait: a `sendto` from the
   calling thread waited for the receive loop's `select` to release the socket,
   measured at 8 to 36 seconds under load, so a REGISTER, INVITE or BYE could
-  miss its deadline and hanging up could take half a minute. The signalling
-  socket now has one owner there, as call audio already did: the calling thread
-  queues its datagram and the receive loop sends it. Linux is unchanged.
+  miss its deadline and hanging up could take half a minute. A `send` on the
+  TCP/TLS stream collided the same way: session refreshes left the client up to
+  22 seconds late and their answers came back as slowly, which is what made the
+  TCP refresh test flake. The signalling socket now has one owner there, as
+  call audio already did: the calling thread queues its message and the receive
+  loop sends it. Linux is unchanged.
 - On Windows, a datagram queued just before shutdown could still be freed
   unsent: `Endpoint.deinit` stopped and joined the receive loop, then released
   the signalling queue, so the ACK for a refused INVITE (and a last BYE) could

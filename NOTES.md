@@ -5,7 +5,7 @@ changed most recently, how it was verified, and what is known to be missing.
 User-facing documentation lives in `README.md`; this file is the record of
 decisions and state.
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-14.
 
 ## Build and test
 
@@ -13,7 +13,7 @@ Last updated: 2026-12-08.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, prints "All 140 tests passed"
+zig test src/main.zig -lc       # same tests, 145 passed, 4 skipped
 bash tests/integration_test.sh  # 135 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
@@ -21,6 +21,7 @@ bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
 .\windows\integration-test.ps1  # 201 checks, the Windows app end to end (PowerShell)
+.\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
 packaging/make-dist.sh          # release tarballs for four targets + SHA256SUMS
@@ -47,7 +48,60 @@ otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: an inbound re-INVITE is applied, not refused (complete)
+## Latest increment: panel volume and contacts, and the TCP/TLS suite on Windows (complete)
+
+### The panel's sliders and contacts
+
+Mic and Speaker sliders sit under Call/End as real controls, not decoration:
+the `mic` and `speaker` IPC commands scale captured PCM before encoding and
+decoded PCM on its way to the speaker, while the recording keeps the peer's
+raw level. Gain lives on the `Endpoint`, so the next call starts where the
+sliders are, and the page keeps the level in `localStorage`. Saving a contact
+is `contact add <number> [name]` — number first so a name may contain spaces —
+and `Book.upsert` renames an existing entry with the same digits instead of
+adding a second line. The messages tab's new-conversation row is always
+visible, so starting a chat no longer sits behind a `+ new message` click.
+A contacts snapshot carries up to 5000 entries (`max_contacts_snapshot`); it
+used to stop at 500, which truncated a larger PBX directory in the panel even
+though the cache on disk held every entry. The page filters the snapshot
+locally, so the cap is only a bound on the size of one JSON reply.
+
+### `windows/tcp-test.ps1`
+
+The Windows port of `tests/tcp_test.sh` drives `voipdialer.exe` against
+`tests/fake_sip_tcp.py`: a plain TCP and a TLS call, the idle and mid-call
+reconnect paths, applied and refused inbound re-INVITEs, glare and its retry,
+a refused session refresh, a crossed far-end offer, a 486, a 487 and a
+re-INVITE that is never answered. Opus and SRTP-over-TCP report SKIP because a
+Windows Python ships neither library; `windows/integration-test.ps1` covers
+both over UDP. CI runs the suite after the UDP one.
+
+### The refresh-after-491 case was not a timer bug
+
+The suite failed its refresh-after-491 check about one run in six: the retry
+was accepted, then no further refresh reached the server for the rest of the
+call. `monoMs` timings and timestamps on the fake server showed the client
+logging "refreshing" while the request reached the server 9 s later, and a 491
+answered 20 s after that. On Windows a `send` on a socket whose receive loop
+is inside `select` waits for it — the contention `sendRaw` already documents
+for `sendto` (measured at 8-36 s there). TCP messages now take the same route
+as UDP: the calling thread queues the message and the receive loop
+(`rxLoopStream`) writes it, so the socket has one owner. The same run then
+sent a refresh every 2-3 s.
+
+Verified: `windows/tcp-test.ps1` 100 passed, 0 failed, 3 skipped, twice in a
+row; `refresh-retry` alone 6/6, with 8-9 refresh sends per call against 2-5
+before. `zig test src/main.zig -lc` 144 passed, 4 skipped, `zig fmt --check`
+clean. UDP is unchanged by construction (it already queued), and
+`windows/integration-test.ps1 -Only core` passed 60/60 with a real `python` on
+PATH; without one its 14 local-transcription checks fail because the
+configured `transcribe_cmd` calls the Microsoft Store stub.
+
+Not verified: the panel was not rendered in a browser, so the slider layout
+is unchecked visually, and `windows/integration-test.ps1` as a whole (video,
+installer, daemon) was not run.
+
+## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 
 Every in-dialog re-INVITE used to be answered `488 Not Acceptable`, whatever
 it offered. Hold/resume and session refreshes were only ever sent by us, so a

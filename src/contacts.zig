@@ -648,6 +648,23 @@ pub const Book = struct {
         self.entries.appendSliceAssumeCapacity(list);
     }
 
+    /// Save one contact from a frontend: an entry on the same number is
+    /// renamed in place, so saving the same person twice does not add a second
+    /// line. An empty name falls back to the number, as a parsed entry does.
+    pub fn upsert(self: *Book, name: []const u8, number: []const u8) !void {
+        const clean_number = std.mem.trim(u8, number, " \t\r\n");
+        const clean_name = std.mem.trim(u8, name, " \t\r\n");
+
+        for (self.entries.items) |*entry| {
+            if (!sameDigits(entry.number, clean_number)) continue;
+            const fresh = try self.allocator.dupe(u8, if (clean_name.len == 0) clean_number else clean_name);
+            self.allocator.free(entry.name);
+            entry.name = fresh;
+            return;
+        }
+        try appendEntry(self.allocator, &self.entries, clean_name, clean_number);
+    }
+
     /// Look a name up: exact match first, then prefix, then substring.
     /// The entry that owns `number`, comparing digits only, so `055 123-4567`
     /// and `0551234567` are the same line. Used to label a thread with the name
