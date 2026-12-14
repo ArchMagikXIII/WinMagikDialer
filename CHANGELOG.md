@@ -123,7 +123,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hiding it, and marks the row that is open, so another conversation is one
   click away. Every row names who was contacted: the phone book's name with the
   number that was dialled under it, then the last line and the time. With no
-  thread open the pane says `pick a conversation` and its composer is off.
+  thread open the pane says `pick a conversation` and its composer is off. The
+  column is narrow, so its find box asks for `find messages` and the
+  new-conversation field and button each take a full line rather than being
+  squeezed to a few characters.
 - `windows/integration-test.ps1`'s interactive helper waits for the event a key
   depends on instead of only sleeping. Each step can name a line to wait for in
   the fake server's log (`WaitFile`/`WaitFilePattern`, `TimeoutMs`), so a hold is

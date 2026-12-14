@@ -335,6 +335,10 @@
   #msgs-index, #msgs-thread { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
   #msgs-index { flex: 0 0 36%; min-width: 116px; }
   #msgs-thread { flex: 1; min-width: 0; }
+  /* The index column is narrow: the new-conversation field takes its own line
+     and the button sits under it, so neither is squeezed to a few characters. */
+  #msgs-index .row { flex-wrap: wrap; }
+  #newpeer, #newopen { flex: 1 0 100%; }
   #msgs-index .list { flex: 1; min-height: 0; overflow-y: auto; }
   #msgs-thread .bubbles { flex: 1; min-height: 0; overflow-y: auto; }
   /* The open conversation in the list, and the number under a name: a thread is
@@ -454,10 +458,10 @@
     <section id="tab-msgs" class="hidden">
       <div id="msgs-index">
         <div class="row">
-          <input id="threadfind" class="grow" placeholder="find conversations - words that were written">
+          <input id="threadfind" class="grow" placeholder="find messages">
         </div>
         <div class="row">
-          <input id="newpeer" class="grow" placeholder="text a number or contact">
+          <input id="newpeer" class="grow" placeholder="new message to">
           <button id="newopen" class="primary">new</button>
         </div>
         <ul class="list" id="threadlist"></ul>
