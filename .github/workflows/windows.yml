@@ -138,8 +138,11 @@ jobs:
         run: ./windows/integration-test.ps1 -SkipBuild
 
       # The TCP/TLS half of the Linux suite, which had no Windows form: reconnect
-      # paths, in-dialog re-INVITEs, glare and the session-timer collisions.
+      # paths, in-dialog re-INVITEs, glare and the session-timer collisions. It
+      # runs even when the UDP suite above fails: the build is done by then, and
+      # a skipped step leaves no way to tell whether this half works.
       - name: TCP test
+        if: always()
         shell: pwsh
         run: ./windows/tcp-test.ps1 -SkipBuild
 
