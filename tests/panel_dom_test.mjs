@@ -102,6 +102,9 @@ check(!$("#msgs-index").classList.contains("hidden"), "the conversation list is 
 check(!$("#msgs-thread").classList.contains("hidden"), "the thread pane is always there");
 check($("#threadpeer").textContent === "no conversation open", "an empty pane says so");
 check($("#draft").disabled === true, "the composer is off with nothing open");
+check($("#send").disabled === true, "so is send, with nothing open");
+check($("#threadcall").disabled === true, "call is off with nothing open");
+check($("#threadai").disabled === true, "ai is off with nothing open");
 check($("#bubbles").innerHTML.includes("pick a conversation"), "the empty pane says what to do");
 
 openThread("Ada Lovelace");
@@ -109,6 +112,7 @@ check(S.openPeer === "3522052062", "a contact name opens the number, got " + S.o
 check($("#threadpeer").textContent === "Ada Lovelace · 3522052062", "the header carries name and number");
 check($("#threadlist").innerHTML.includes('class="wrap open"'), "the open row is marked");
 check($("#draft").disabled === false, "the composer is live in a thread");
+check($("#send").disabled === false && $("#threadcall").disabled === false, "send and call come back with the thread");
 check(!$("#msgs-index").classList.contains("hidden"), "the list stays visible beside the open thread");
 check(!$("#msgs-thread").classList.contains("hidden"), "and so does the thread");
 
@@ -126,6 +130,15 @@ openThread("3525028194");
 check(S.openPeer === "3525028194", "the next conversation opens from the list");
 check($("#threadlist").innerHTML.split('class="wrap open"').length === 2, "exactly one row is marked");
 check($("#bubbles").innerHTML.includes("no messages yet"), "the previous bubbles are gone");
+
+// The index column is narrow, so its controls have to be laid out for it: the
+// find box asks for less, and the new-conversation field and button each take a
+// full line instead of shrinking beside each other.
+check(PAGE_HTML.includes('placeholder="find messages"'), "the find box asks for messages, not a sentence");
+check(/id="newpeer"[^>]*placeholder="new message to"/.test(PAGE_HTML), "the new-conversation field says what it is for");
+check(/#msgs-index \.row \{ flex-wrap: wrap; \}/.test(PAGE_HTML), "the index column wraps its controls");
+check(/#newpeer, #newopen \{ flex: 1 0 100%; \}/.test(PAGE_HTML), "the field and its button take a full line each");
+check(PAGE_HTML.indexOf('id="newpeer"') < PAGE_HTML.indexOf('id="newopen"'), "the field comes before the button");
 
 const before = $("#threadlist").innerHTML;
 render();
@@ -150,9 +163,11 @@ const sandbox = {
   localStorage: { getItem: () => null, setItem() {} },
   URLSearchParams,
   console,
-  // Read by the probe: the selectors with no element, and the page under test.
+  // Read by the probe: the selectors with no element, the page under test, and
+  // its markup for the layout the stub DOM cannot measure.
   MISSING: missing,
   PAGE_PATH: page,
+  PAGE_HTML: html,
 };
 
 new Function(...Object.keys(sandbox), body + probe)(...Object.values(sandbox));

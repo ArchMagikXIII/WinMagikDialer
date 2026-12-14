@@ -144,8 +144,9 @@ with the whole name in the row's tooltip.
 
 Verified: `zig fmt --check build.zig src/` clean; `zig test src/main.zig -lc`
 147 passed, 4 skipped, 0 failed; `zig build` exit 0; `node
-tests/panel_dom_test.mjs` 23/23; `windows/integration-test.ps1 -SkipBuild` 203
-passed, 0 failed, 3 skipped; `gui` in a `zig-out/bin` tree (where the window is
+tests/panel_dom_test.mjs` 32/32 (the page tests now also pin the empty thread's
+disabled controls and the narrow column's layout rules);
+`windows/integration-test.ps1 -SkipBuild` 203 passed, 0 failed, 3 skipped; `gui` in a `zig-out/bin` tree (where the window is
 not a separate file) exits 1 with the message, and `panel` logs the serving line
 with no browser process started; the packaged
 `dist\VoIPDialer\voipdialer-backend.exe gui` opened the window and blocked until
@@ -155,8 +156,16 @@ WebView2 children and no browser, and its Msgs tab shows the new controls and
 the real conversations. The frame was captured with `PrintWindow`, driven to the
 Msgs tab through UI Automation.
 
-Not verified: the installer itself was not rebuilt (`make-installer.ps1`) after
-these changes; `dist` and the installed copy carry the new backend and page.
+The single-file installer was rebuilt from that `dist` and round-tripped:
+`windows/make-installer.ps1` wrote a 1.3 MB `MagikDialer.exe`, and the suite's
+`installer` scenario (`-Only installer -Installer .\MagikDialer.exe`) passed 7/7
+- it unpacks the app into a chosen folder, fetches both video tools from the
+stand-in URL, records the folder in the Apps entry, and its `-Uninstall`
+removes the entry and keeps only `dialer.toml`. The scenario skips while a real
+install stands, so the app was uninstalled first and reinstalled afterwards with
+`install-windows.ps1 -SkipBuild`; the installed `dialer.toml` came through
+byte-identical, and the installed backend reports 0.2.4, the version in the
+repo.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 
