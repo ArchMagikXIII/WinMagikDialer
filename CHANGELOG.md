@@ -50,6 +50,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   page keeps from then on: the header names the person and shows the number that
   was contacted. A conversation also opens from the same number written another
   way (`tel:1001`, `1 0 0 1`), not just the exact string it was stored under.
+- A Windows build could put a live SIP account into `dist\VoIPDialer`: when
+  that folder had no `dialer.toml`, `build-windows.ps1` copied the checkout's,
+  and that file holds the account password. `dist` is what
+  `windows\make-installer.ps1` packs into `MagikDialer.exe`, so the password
+  would travel to whoever ran the installer. A config with a
+  `password = "..."` is now replaced there by the starter
+  `windows\dialer.toml` (and the checkout's is only copied when it has no
+  password), and the installer stops rather than pack a `dist` config that
+  still has one. An installed copy is untouched: `install-windows.ps1` keeps
+  the `dialer.toml` already in `%LOCALAPPDATA%\Programs\VoIPDialer`.
 - The contacts list sent to the panel stopped at 500 entries, so a larger book
   looked truncated even after a successful sync. A snapshot now carries up to
   5000; the book on disk was never capped.
@@ -103,6 +113,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `voipdialer gui` opened a browser tab on Windows even though the desktop app
+  is its own WebView2 window. It now starts `VoIPDialer.exe` from the folder the
+  dialer runs in, stays with the window until it closes, and hands it the
+  config the command line resolved (`VOIPDIALER_CONFIG`). The browser page is
+  still the fallback for a plain build with no host beside the binary, and
+  `panel` still opens it directly.
 - The messages tab keeps its conversation list beside an open thread instead of
   hiding it, and marks the row that is open, so another conversation is one
   click away. Every row names who was contacted: the phone book's name with the

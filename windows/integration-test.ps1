@@ -1057,6 +1057,27 @@ else:
         Start-Sleep -Milliseconds 500
     }
 
+    # --- the messages page's own logic --------------------------------------
+    # The page is the one part of the messages tab written in JavaScript, so
+    # `tests/panel_dom_test.mjs` runs it against a stub DOM: the conversation
+    # list stays beside an open thread, every row names the contact with the
+    # number under it, and a thread opened by name settles on the number. It
+    # needs no dialer and no PBX, only node, which every Windows runner has.
+    if (Test-Scenario 'panel-page') {
+        $dir = New-ScenarioDir 'panel-page'
+        $node = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $node) {
+            Skip 'the messages page keeps its list and names each thread (node is not installed)'
+        } else {
+            $pageLog = Join-Path $dir 'panel-page.log'
+            $output = & $node.Source (Join-Path $root 'tests\panel_dom_test.mjs') (Join-Path $root 'gui\panel.html') 2>&1
+            $code = $LASTEXITCODE
+            $output | Set-Content -LiteralPath $pageLog
+            $output | Write-Host
+            Check ($code -eq 0) 'the messages page keeps its list and names each thread'
+        }
+    }
+
     # --- the panel sees a ringing call and a 202 text -----------------------
     # 0.2.3 made a call publish `dialing` before its INVITE wait and let a
     # hangup cancel the parked transaction; 0.2.4 made a `202` arrive as

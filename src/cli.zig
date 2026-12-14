@@ -195,8 +195,8 @@ fn printUsage() !void {
         \\  audio-test [--seconds N]
         \\                        record from the mic and play a test tone
         \\  shell                 interactive mode (default)
-        \\  gui                   open the Quickshell panel (the browser panel when
-        \\                        quickshell is missing, and always on Windows)
+        \\  gui                   open the Quickshell panel, the VoIP Dialer window
+        \\                        on Windows, or the browser panel as a fallback
         \\  panel                 open the cross-platform panel in a browser
         \\  ipc                   JSON-lines control channel (used by the panel)
         \\  version | help
@@ -2641,6 +2641,49 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
     return 0;
 }
 
+/// The WebView2 host that ships beside the backend: `VoIPDialer.exe` in the same
+/// folder. Null when there is none - a plain `zig build` has only the console
+/// binary - and the browser panel is what is left.
+fn windowsHost(allocator: std.mem.Allocator, exe: []const u8) !?[]u8 {
+    const dir = std.fs.path.dirname(exe) orelse return null;
+    const path = try std.fs.path.join(allocator, &.{ dir, "VoIPDialer.exe" });
+    if (std.fs.cwd().access(path, .{})) |_| {
+        return path;
+    } else |_| {
+        allocator.free(path);
+        return null;
+    }
+}
+
+/// Start the desktop window and stay with it, the way `gui` stays with the
+/// Quickshell panel: closing the window ends the command. The config this run
+/// resolved travels in `VOIPDIALER_CONFIG`, so `gui --config X` opens the
+/// account the command line named rather than the one next to the app.
+fn runWindowsHost(allocator: std.mem.Allocator, cfg: *const Config, host: []const u8) !u8 {
+    var env = try std.process.getEnvMap(allocator);
+    defer env.deinit();
+    try env.put("VOIPDIALER_CONFIG", cfg.path);
+
+    var child = std.process.Child.init(&[_][]const u8{host}, allocator);
+    child.env_map = &env;
+    child.stdin_behavior = .Ignore;
+    child.stdout_behavior = .Ignore;
+    child.stderr_behavior = .Ignore;
+    child.spawn() catch |e| {
+        util.err("cannot start {s}: {s}", .{ host, @errorName(e) });
+        return 1;
+    };
+    util.info("opening the VoIP Dialer window ({s})", .{host});
+    const term = child.wait() catch |e| {
+        util.err("cannot wait for {s}: {s}", .{ host, @errorName(e) });
+        return 1;
+    };
+    return switch (term) {
+        .Exited => |code| code,
+        else => 0,
+    };
+}
+
 // --- GUI (Quickshell panel, or the browser panel) ---------------------------
 
 /// Start the Quickshell panel. The GUI itself is `gui/shell.qml`, a Quickshell
@@ -2649,8 +2692,24 @@ fn cmdShell(allocator: std.mem.Allocator, cfg: *Config, store: *Store) !u8 {
 /// config to use. Quickshell runs on Wayland only, so on Windows (or when `qs`
 /// is not installed) the cross-platform browser panel opens instead.
 fn cmdGui(allocator: std.mem.Allocator, cfg: *Config) !u8 {
-    // Nothing to look for: there is no quickshell on Windows.
-    if (builtin.os.tag == .windows) return panel.run(allocator, cfg);
+    // Windows has no quickshell: the panel is its own WebView2 window,
+    // `VoIPDialer.exe`, which starts the backend itself. `gui` opens that
+    // window, not a browser tab; the browser stays the fallback for a plain
+    // build that has no host beside the dialer.
+    if (builtin.os.tag == .windows) {
+        const exe = std.fs.selfExePathAlloc(allocator) catch |e| {
+            util.err("cannot locate the voipdialer binary: {s}", .{@errorName(e)});
+            return 1;
+        };
+        defer allocator.free(exe);
+        const host = try windowsHost(allocator, exe);
+        if (host) |path| {
+            defer allocator.free(path);
+            return runWindowsHost(allocator, cfg, path);
+        }
+        util.info("no VoIPDialer.exe beside the dialer - opening the browser panel instead", .{});
+        return panel.run(allocator, cfg);
+    }
 
     // The dialer this panel starts - Quickshell's `ipc` child, or the browser
     // panel's - binds `server.local_port`, so a port another instance holds is
@@ -4288,4 +4347,22 @@ test "TOML strings are escaped" {
     const quoted = try tomlString(std.testing.allocator, "pa\"ss\\word");
     defer std.testing.allocator.free(quoted);
     try std.testing.expectEqualStrings("\"pa\\\"ss\\\\word\"", quoted);
+}
+
+test "gui finds the desktop host beside the dialer" {
+    const dir = "zig-cache-test/gui-host";
+    util.ensureDir(dir) catch {};
+    defer std.fs.cwd().deleteTree(dir) catch {};
+
+    // A plain build has only the console binary: no window to open, so the
+    // caller keeps the browser page as its fallback.
+    try std.testing.expect((try windowsHost(std.testing.allocator, dir ++ "/voipdialer.exe")) == null);
+
+    const expected = try std.fs.path.join(std.testing.allocator, &.{ dir, "VoIPDialer.exe" });
+    defer std.testing.allocator.free(expected);
+    const file = try std.fs.cwd().createFile(expected, .{});
+    file.close();
+    const found = (try windowsHost(std.testing.allocator, dir ++ "/voipdialer.exe")).?;
+    defer std.testing.allocator.free(found);
+    try std.testing.expectEqualStrings(expected, found);
 }

@@ -202,14 +202,32 @@ Copy-Item $winFormsDll $dist -Force
 Copy-Item $loaderDll $dist -Force
 Copy-Item (Join-Path $root 'gui\panel.html') (Join-Path $dist 'gui\panel.html') -Force
 
+# A starter config ships beside the app so a first run has fields to fill. A
+# config with a password in it is somebody's live account, and `dist` is the
+# folder an installer packs and a zip would pass around, so it never travels:
+# the starter replaces it and the build says why.
+function Test-LiveCredential([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    return [bool](Select-String -LiteralPath $path -Pattern '^\s*password\s*=\s*"[^"]+"' -Quiet)
+}
+
 $distConfig = Join-Path $dist 'dialer.toml'
+$starterConfig = Join-Path $root 'windows\dialer.toml'
+if (Test-LiveCredential $distConfig) {
+    Copy-Item $starterConfig $distConfig -Force
+    Write-Host 'dist\dialer.toml held a real account password; replaced it with the starter config.'
+}
 if (-not (Test-Path $distConfig)) {
     $sourceConfig = Join-Path $root 'dialer.toml'
     if (-not (Test-Path $sourceConfig)) {
-        $sourceConfig = Join-Path $root 'windows\dialer.toml'
+        $sourceConfig = $starterConfig
     }
     if (-not (Test-Path $sourceConfig)) {
         throw 'No starter config found (dialer.toml or windows\dialer.toml).'
+    }
+    if (Test-LiveCredential $sourceConfig) {
+        $sourceConfig = $starterConfig
+        Write-Host 'The checkout''s dialer.toml holds a real account password; dist gets windows\dialer.toml instead.'
     }
     Copy-Item $sourceConfig $distConfig
 }

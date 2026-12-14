@@ -336,7 +336,10 @@ report back when they finish; neither task touches the event loop.
 opens the default browser (`http://127.0.0.1:<port>/<token>/`). It needs nothing but a
 browser — no Quickshell, no QML runtime, no toolkit — so it is the GUI on
 Windows and macOS and works on any Linux desktop. `voipdialer gui` opens it
-automatically when `qs` is not installed, and always on Windows.
+automatically when `qs` is not installed. On Windows it opens the desktop app
+window instead — `VoIPDialer.exe`, WebView2, its own window with no browser —
+and only falls back to the browser page when that host is not beside the
+binary.
 
 The page is only a view, exactly like the QML one: it polls `api/poll` for
 state changes and posts each button to `api/command`, which is the same
@@ -413,7 +416,7 @@ signalling.
 | `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
 | `summarize <id\|last>` | Re-run transcription + summary for a recording |
 | `shell` | Interactive mode (default with no command) |
-| `gui` | Open the Quickshell panel (the browser panel when `qs` is missing, and always on Windows) |
+| `gui` | Open the Quickshell panel, the VoIP Dialer window on Windows, or the browser panel when neither is available |
 | `panel` | Open the panel in a browser — works on any platform |
 | `ipc` | JSON-lines control channel for the GUI (commands on stdin, state on stdout) |
 
@@ -742,7 +745,10 @@ as a console program:
   process, so closing it shuts the dialer down; there is no browser tab, chrome
   or address bar. It needs the WebView2 runtime (installed with Edge on current
   Windows) and .NET Framework 4.x. The folder keeps its own `dialer.toml`
-  across rebuilds, and the Setup tab edits it. `build-windows.ps1 -SmokeTest`
+  across rebuilds, and the Setup tab edits it. That file is never a copy of
+  your checkout's `dialer.toml`: a config with a password in it is replaced in
+  `dist\` by the starter `windows\dialer.toml`, and `windows\make-installer.ps1`
+  refuses to pack a folder whose config still has one. `build-windows.ps1 -SmokeTest`
   launches the packaged app, checks the window, token refusal and clean
   shutdown, and closes it. The host carries product/version metadata, and the
   build refuses while the app is open so `dist\` is never half-updated. When
@@ -750,9 +756,9 @@ as a console program:
   `ffplay.exe` are copied into the folder, so video works without installing
   them; `-NoFfmpeg` leaves them out for a smaller artifact, and the panel says
   on its notice line when video is enabled but ffmpeg cannot be found, and
-  offers a `get video` button there that downloads both tools. Plain
-  `voipdialer gui` still falls back to a browser tab when the app host is not
-  used.
+  offers a `get video` button there that downloads both tools. `voipdialer gui`
+  starts this window when `VoIPDialer.exe` sits beside the dialer, and only
+  falls back to a browser tab in a plain build that has no host.
 
 `install-windows.ps1` installs the built app for the current user: it builds
 first (or installs the existing `dist\VoIPDialer` with `-SkipBuild`), copies it

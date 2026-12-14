@@ -658,6 +658,22 @@ the two versions, so the installer was rebuilt with
 `./windows/make-installer.ps1` (WebView2 SDK download, ReleaseSafe backend,
 payload zip) and now reports 0.2.1.
 
+### The config that could travel
+
+`build-windows.ps1` copied the checkout's `dialer.toml` into `dist\VoIPDialer`
+whenever that folder had none, and the checkout's file is the live account: it
+carries the SIP password on this machine. `dist` is exactly what
+`windows\make-installer.ps1` packs into `MagikDialer.exe`, so a build here put
+a working credential into a file meant to be copied to other machines. The
+build now looks for a `password = "..."` before it copies anything: an existing
+`dist` config that has one is replaced by the starter `windows\dialer.toml`, and
+the checkout's config only reaches `dist` when it has no password, with a line
+on the console either way. `make-installer.ps1` also refuses to pack a `dist`
+config that still has one, which catches a `dist` edited by hand. The installed
+copy is untouched by all of this: `install-windows.ps1` keeps the `dialer.toml`
+already in `%LOCALAPPDATA%\Programs\VoIPDialer`, so a re-install never wipes or
+rewrites the user's account.
+
 ### The shim that broke video
 
 The rebuilt `dist\VoIPDialer` broke the video checks, and the reason was a real
@@ -2141,8 +2157,13 @@ call history, and the Setup form - over the same behaviour model
   boxes).
 
 `gui` keeps the Quickshell panel where it exists and falls back to this one
-when `qs` is missing and always on Windows; `panel` always opens the browser
-page.
+when `qs` is missing. On Windows it does not fall back to the page: the desktop
+app is `VoIPDialer.exe` (WebView2, its own window with no address bar), so `gui`
+starts the host beside the binary and stays with it, and passes
+`VOIPDIALER_CONFIG` so the account the command line resolved is the one the
+window shows. The browser page is left for a plain build with no host beside
+the dialer. `panel` always opens the browser page - that is what the host runs
+behind the window.
 
 ### Verification (2026-12-06)
 

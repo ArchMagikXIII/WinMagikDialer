@@ -44,6 +44,13 @@ foreach ($required in @('VoIPDialer.exe', 'voipdialer-backend.exe', 'dialer.toml
     }
 }
 
+# This payload is what people download and pass around, so it must not carry a
+# working account. The build already swaps a config with a password for the
+# starter; this catches a `dist` edited by hand after that.
+if (Select-String -LiteralPath (Join-Path $dist 'dialer.toml') -Pattern '^\s*password\s*=\s*"[^"]+"' -Quiet) {
+    throw 'dist\VoIPDialer\dialer.toml holds a real account password; run .\build-windows.ps1 to replace it with the starter config before packing.'
+}
+
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) {
     throw '.NET Framework 4.x csc.exe was not found; it ships with Windows.'
