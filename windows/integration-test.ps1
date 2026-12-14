@@ -823,7 +823,12 @@ else:
                     $env:SDL_VIDEODRIVER = $savedDriver
                 }
                 Check ($run.ExitCode -eq 0) 'video receive call exits cleanly'
-                Start-Sleep -Milliseconds 1000
+                # The received-video summary is written as the session tears
+                # down, which can land just after the process exits on a loaded
+                # runner, so poll for it rather than sleeping a guessed time.
+                Wait-Until -TimeoutMs 5000 -Condition {
+                    Test-LogRegex $callLog 'video received \([1-9][0-9]* NAL units\)'
+                } | Out-Null
                 Check (Test-LogRegex (Join-Path $dir 'server.log') 'video sent: [1-9][0-9]* packets') 'the server streamed H.264 to the dialer'
                 Check (Test-LogRegex $callLog 'video received \([1-9][0-9]* NAL units\)') 'the dialer received the H.264 stream'
 

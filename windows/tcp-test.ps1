@@ -74,6 +74,19 @@ function Get-LogCount([string]$path, [string]$text) {
     return @(Select-String -LiteralPath $path -SimpleMatch -Pattern $text -ErrorAction SilentlyContinue).Count
 }
 
+# Polls a log for a line until it appears or the deadline passes. The fake
+# servers flush as they write, but a line only lands once the process has read
+# the request off the socket, and Stop-FakeTcpServer's Kill can win that race
+# on a loaded runner: the client's last request is still in flight.
+function Wait-Log([string]$path, [string]$text, [int]$TimeoutMs = 5000) {
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    while ($true) {
+        if (Test-Log $path $text) { return $true }
+        if ([DateTime]::UtcNow -ge $deadline) { return $false }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
 function Get-Zig {
     $command = Get-Command zig -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
@@ -658,6 +671,9 @@ try {
 
         $callLog = Join-Path $dir 'call.log'
         $code = Invoke-Cli -LogPath $callLog -Arguments @('--config', $cfg, 'call', '1002')
+        # The ACK for the 486 goes out as the client exits, so give the server
+        # time to read it before the kill takes its log with it.
+        Wait-Log $slog 'ACK for the refused INVITE (cseq' 5000 | Out-Null
         Stop-FakeTcpServer $server
 
         Check ($code -ne 0) 'refused call: the command failed'

@@ -366,10 +366,15 @@ fmt --check`, `zig build test` (147 passed, 4 skipped - upstream's POSIX-only
 cases) and `zig build check-windows` pass, the full Windows suite passes (203
 passed, 0 failed, 3 skipped on the last run) with `windows/tcp-test.ps1` green
 too (100 passed, 0 failed, 3 skipped), and the tracked `MagikDialer.exe` is
-rebuilt at 0.2.5. The `Windows app` workflow is red on every commit since
-2026-12-08, always at its `TCP test` step, while the same script passes here;
-the logs API is 403 without a token, so the runner's failing check is still
-unknown. `windows/smoke-test.ps1`
+rebuilt at 0.2.5. The `Windows app` workflow has been red since 2026-12-08; run
+`49386317295` (`4aaef5b`) failed two checks on the runner, `the dialer received
+the H.264 stream` and `refused call: the refusal was ACKed`, and both were
+harness races rather than protocol bugs. The log artifact had been empty
+because the suites write to `%TEMP%` and the upload looked in `runner.temp`;
+the TCP scenario killed the server while the client's ACK was still in flight;
+and the video was a single ~40 ms burst that a busy machine missed. All three
+are fixed (`Wait-Log`, a repeating stream, a staging step), so the next run
+says whether they hold. `windows/smoke-test.ps1`
 passed 13 checks before this machine lost the WebView2 runtime: the host now
 shows "Couldn't find a compatible Webview2 Runtime installation", so its last
 two checks (closing the window, the backend exiting with it) cannot pass here
@@ -446,9 +451,13 @@ What landed last (Windows work on top of the 0.2.1 sync):
   video calls and the incoming shell use it, and a step whose line never
   arrives prints `[harness] ... never showed ...` and sends its key anyway, so
   a real bug still fails a check rather than hanging the suite.
-- `.github/workflows/windows.yml` uploads `%TEMP%\voipdialer-integration` as a
-  `windows-suite-logs` artifact on failure (the job log only gives a count),
-  and its timeout is 30 min.
+- `.github/workflows/windows.yml` stages `%TEMP%\voipdialer-integration` and
+  `%TEMP%\voipdialer-tcp` under `runner.temp` and uploads them as a
+  `windows-suite-logs` artifact on failure (the job log only gives a count).
+  They are different directories on a runner - `%TEMP%` is under
+  `C:\Users\runneradmin\AppData\Local\Temp`, `runner.temp` is `D:\a\_temp` -
+  and naming the `%TEMP%` paths in `with.path` uploaded no files at all. The
+  job's timeout is 30 min.
 - The two `src/ai.zig` turn tests the upstream sync brought in called `sh`, so
   they failed on Windows. They now write a `turn.bat` that reads the scratch
   file's name (`findstr %~1`) and a `t.bat` that prints a fixed line; the

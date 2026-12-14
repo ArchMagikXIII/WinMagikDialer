@@ -434,7 +434,7 @@ def rtp_packet(seq, timestamp, ssrc, payload_type, payload, marker):
 
 
 def send_video(target, stop):
-    """Stream the H.264 file to the client's video port at 10 frames a second."""
+    """Stream the H.264 file to the client's video port until the call ends."""
     try:
         with open(VIDEO_SEND, "rb") as handle:
             data = handle.read()
@@ -454,7 +454,18 @@ def send_video(target, stop):
     sent = 0
     # Give the client's receive loop a moment to start after its 200 OK.
     time.sleep(0.3)
-    for nal in nals:
+
+    # One pass over the file takes about 40 ms, so a single burst is over
+    # before a loaded machine has bound its receive socket and the client sees
+    # no video at all. Repeating the file until the call ends makes a slow
+    # start still receive a stream, which is what a real camera would do.
+    def repeating():
+        while not stop.is_set():
+            for nal in nals:
+                yield nal
+            time.sleep(0.2)
+
+    for nal in repeating():
         if stop.is_set():
             break
         packets = []

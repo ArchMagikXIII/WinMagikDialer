@@ -150,14 +150,32 @@ jobs:
       # client and recorder logs in %TEMP%\voipdialer-integration and
       # %TEMP%\voipdialer-tcp are what say why. They are gone when the runner
       # is, so keep them on a failure.
+      #
+      # %TEMP% is C:\Users\runneradmin\AppData\Local\Temp on a Windows runner
+      # and runner.temp is D:\a\_temp: uploading the raw paths found nothing,
+      # so the logs are staged under runner.temp first.
+      - name: Stage the suite's logs
+        if: failure()
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'suite-logs'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          foreach ($name in 'voipdialer-integration', 'voipdialer-tcp') {
+            $src = Join-Path $env:TEMP $name
+            if (Test-Path -LiteralPath $src) {
+              Copy-Item -LiteralPath $src -Destination $dest -Recurse -Force
+              "staged $name ($((Get-ChildItem -LiteralPath $src -Recurse -File | Measure-Object).Count) files)"
+            } else {
+              "no logs at $src"
+            }
+          }
+
       - name: Upload the suite's logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: windows-suite-logs
-          path: |
-            ${{ runner.temp }}/voipdialer-integration
-            ${{ runner.temp }}/voipdialer-tcp
+          path: ${{ runner.temp }}/suite-logs
           if-no-files-found: ignore
 
       - name: Upload app

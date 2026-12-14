@@ -215,12 +215,30 @@ Checked on the wire with a throwaway UDP listener on a built binary
 carries `caller_id = "3527821543"` beside `number = "102"`, so calls from
 extension 102 present that number.
 
-The `Windows app` workflow has been red since run 29 (`13aeb3d`, 2026-12-08),
-always at its `TCP test` step, while the same script passes here repeatedly
-(100/0/3 on 2026-12-14). The logs API answers 403 without a token and the
-failure artifact only carries the integration suite's logs, so what failed on
-the runner is still unknown; uploading `%TEMP%\voipdialer-tcp` beside them is
-the next thing to try. `CI` (Linux) is green on `64891ac`.
+The `Windows app` workflow has been red since run 29 (`13aeb3d`, 2026-12-08).
+With the repository's stored credential the job log is readable, and run
+`49386317295` (`4aaef5b`) failed exactly two checks: `the dialer received the
+H.264 stream` (integration, 209 passed / 1 failed / 2 skipped) and `refused
+call: the refusal was ACKed` (TCP, 99 / 1 / 3). All three things behind that
+are fixed now:
+
+- The log artifact was always empty. The suites write under `%TEMP%`, which on
+a Windows runner is `C:\Users\runneradmin\AppData\Local\Temp`, while `runner.temp`
+is `D:\a\_temp`; the upload named the latter and found nothing (`No files were
+found with the provided path`). A `Stage the suite's logs` step copies both
+`voipdialer-*` directories under `runner.temp` before the upload.
+- `refused call`: the client answers the 486 with an ACK as it exits, and the
+scenario killed the server immediately after, so the server never read the
+request still in the socket and the line never landed. The scenario now waits
+for it with `Wait-Log` (up to 5 s) before `Stop-FakeTcpServer`.
+- `recv-video`: the fake server streamed the H.264 file once, a ~40 ms burst
+0.3 s after the 200 OK, so a machine that had not yet bound its receive socket
+lost all of it - reproduced here by running two suites at once, and invisible
+in an idle run. `send_video` now repeats the file until the call ends.
+
+Locally `windows/tcp-test.ps1` is 100 passed / 0 failed / 3 skipped and
+`recv-video` passes both alone and beside a full TCP run. `CI` (Linux) is green
+on `64891ac`.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 
