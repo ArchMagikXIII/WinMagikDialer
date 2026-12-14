@@ -172,10 +172,17 @@ function Start-FakeTcpServer {
         [hashtable]$Environment = @{}
     )
 
+    # `SetEnvironmentVariable(name, $null)` deletes the variable in Windows
+    # PowerShell 5.1 but leaves it set to "" in PowerShell 7, which is what CI
+    # runs. An empty `MEDIA_PORT` then reaches the fake server, whose `int()`
+    # raises on "", so a variable is removed rather than blanked and an empty
+    # value means "not set".
     $saved = @{}
     foreach ($name in $Environment.Keys) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, [string]$Environment[$name])
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        $value = [string]$Environment[$name]
+        if ($value) { [Environment]::SetEnvironmentVariable($name, $value) }
     }
     try {
         $process = Start-Process -FilePath (Get-Python) `
@@ -185,7 +192,8 @@ function Start-FakeTcpServer {
             -RedirectStandardError "$LogPath.err"
     } finally {
         foreach ($name in $Environment.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $saved[$name])
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            if ($saved[$name]) { [Environment]::SetEnvironmentVariable($name, [string]$saved[$name]) }
         }
     }
     $script:servers += $process

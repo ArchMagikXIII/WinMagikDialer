@@ -193,10 +193,16 @@ function Start-FakeServer {
         [hashtable]$Environment = @{}
     )
 
+    # `SetEnvironmentVariable(key, $null)` deletes the variable in Windows
+    # PowerShell 5.1 but leaves it set to "" in PowerShell 7, which is what CI
+    # runs, so a variable is removed rather than blanked and an empty value
+    # means "not set".
     $saved = @{}
     foreach ($key in $Environment.Keys) {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key)
-        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key])
+        Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        $value = [string]$Environment[$key]
+        if ($value) { [Environment]::SetEnvironmentVariable($key, $value) }
     }
     try {
         $process = Start-Process -FilePath (Get-Python) `
@@ -206,7 +212,8 @@ function Start-FakeServer {
             -RedirectStandardError "$LogPath.err"
     } finally {
         foreach ($key in $Environment.Keys) {
-            [Environment]::SetEnvironmentVariable($key, $saved[$key])
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+            if ($saved[$key]) { [Environment]::SetEnvironmentVariable($key, [string]$saved[$key]) }
         }
     }
     $script:servers += $process
