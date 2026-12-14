@@ -185,15 +185,20 @@ agree.
 The release itself: `release-notes/v0.2.5.md` holds the paste-ready body (the
 whole `[0.2.5]` section with its heading dropped, plus the suite counts, which
 this release's section does not carry), `README.md`'s tarball names are 0.2.5,
-and `packaging/PKGBUILD`/`.SRCINFO` carry `pkgver=0.2.5` with
-the 0.2.4 checksums still in place - they are pinned from the published
-`SHA256SUMS` in the follow-up commit, as every earlier release did.
+and `packaging/PKGBUILD`/`.SRCINFO` carry `pkgver=0.2.5`.
+
+`v0.2.5` is tagged on `0f8ecca`; the release workflow (run `49384553819`) is
+green and published the four tarballs and `SHA256SUMS`. Both Linux sums were
+fetched from that release and pinned in `PKGBUILD` and `.SRCINFO`. `makepkg -f`
+cannot run on this machine, so the AUR build itself is unchecked here. The
+release body is still the workflow's generated compare link;
+`release-notes/v0.2.5.md` holds the text to paste over it.
 
 Verified on the 0.2.5 tree on 2026-12-14: `zig fmt --check build.zig src/`,
 `zig build test` (147 passed, 4 skipped), the full Windows suite (203 passed, 0
 failed, 3 skipped: the two microphone-name checks and the installer round trip,
 which skips while an install stands), `windows/tcp-test.ps1` (100 passed, 0
-failed, 3 skipped), and the page suite inside the Windows run (32 checks).
+failed, 3 skipped), and the page suite inside the Windows run (36 checks).
 
 Caller ID: `account.caller_id` (new in 0.2.5) is what `displayName`/`From` use
 through `Config.callerId()`; `REGISTER`'s `From`/`To`, the `Contact` URI and the
