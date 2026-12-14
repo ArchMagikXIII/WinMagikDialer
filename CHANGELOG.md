@@ -88,6 +88,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the signalling queue, so the ACK for a refused INVITE (and a last BYE) could
   be dropped. The loop now drains the queue once more before it exits. The
   Windows suite's `refused` check caught this after the 0.2.2-0.2.4 sync.
+- The same drain was missing from the TCP/TLS receive loop, so over those
+  transports that ACK was still freed unsent when the caller exited first: on
+  the runner `refused call: the refusal was ACKed` failed with no `ACK` in the
+  fake server's log at all, while the same check passed here. Every exit path
+  out of `rxLoopStream` - a lost connection, a failed reconnect, `deinit`
+  clearing `running` - now drains the queue while the stream is still open.
 - `util.monoMs` used `std.time.nanoTimestamp`, which reads the system clock on
   Windows, so an NTP correction or a resuming VM could move a deadline and make
   a timeout expire early or late. Timeouts now follow a monotonic clock.

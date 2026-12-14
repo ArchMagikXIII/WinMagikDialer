@@ -191,8 +191,10 @@ and `packaging/PKGBUILD`/`.SRCINFO` carry `pkgver=0.2.5`.
 green and published the four tarballs and `SHA256SUMS`. Both Linux sums were
 fetched from that release and pinned in `PKGBUILD` and `.SRCINFO`. `makepkg -f`
 cannot run on this machine, so the AUR build itself is unchecked here. The
-release body is still the workflow's generated compare link;
-`release-notes/v0.2.5.md` holds the text to paste over it.
+release body is the `## [0.2.5]` section from `release-notes/v0.2.5.md`, pasted
+over the generated compare link on 2026-12-14 with the repository's stored
+credential (the fork has only this one release, so `release-notes/v0.2.4.md`
+has nowhere to go here).
 
 Verified on the 0.2.5 tree on 2026-12-14: `zig fmt --check build.zig src/`,
 `zig build test` (147 passed, 4 skipped), the full Windows suite (203 passed, 0
@@ -239,6 +241,17 @@ in an idle run. `send_video` now repeats the file until the call ends.
 Locally `windows/tcp-test.ps1` is 100 passed / 0 failed / 3 skipped and
 `recv-video` passes both alone and beside a full TCP run. `CI` (Linux) is green
 on `64891ac`.
+
+Run `49392598448` (`a492433`) then showed the staging step working (a 157 KB
+artifact) and the integration half green - 210 passed, 0 failed, 2 skipped,
+including the H.264 receive - with `refused call: the refusal was ACKed` still
+failing over TCP. The artifact answered it: the fake server logged `call
+refused 486 Busy Here` and then `connection closed`, with no `ACK` at all, so
+the wait added above was not the problem - the client never sent it. The UDP
+receive loop drains the signalling queue before it exits (the 0.2.5 fix for
+the same symptom), `rxLoopStream` did not, and the ACK is queued on Windows
+rather than written. Every exit path out of `rxLoopStream` now drains it while
+the stream is still open.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 

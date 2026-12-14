@@ -3387,6 +3387,14 @@ pub const Endpoint = struct {
     fn rxLoopStream(self: *Endpoint) void {
         self.rx_thread_id = std.Thread.getCurrentId();
         defer self.rx_thread_id = 0;
+        // Every way out of this loop - a lost connection, a failed reconnect,
+        // or `deinit` clearing `running` - drains what other threads queued
+        // instead of writing it, while the stream is still open. The UDP loop
+        // has done this since the ACK for a refused INVITE could be freed
+        // unsent; this one was missing it, so the same ACK was dropped over
+        // TCP/TLS when the caller exited first, which is what the runner's
+        // `refused` check caught while it passed here.
+        defer self.flushSignalling();
         while (self.running.load(.acquire)) {
             // Signalling from other threads is queued rather than written
             // there: a concurrent select on this socket stalls a send for
