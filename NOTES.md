@@ -20,7 +20,7 @@ bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INV
 bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
-.\windows\integration-test.ps1  # 201 checks, the Windows app end to end (PowerShell)
+.\windows\integration-test.ps1  # 202 checks, the Windows app end to end (PowerShell)
 .\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
@@ -93,9 +93,13 @@ Verified: `windows/tcp-test.ps1` 100 passed, 0 failed, 3 skipped, twice in a
 row; `refresh-retry` alone 6/6, with 8-9 refresh sends per call against 2-5
 before. `zig test src/main.zig -lc` 144 passed, 4 skipped, `zig fmt --check`
 clean. UDP is unchanged by construction (it already queued), and
-`windows/integration-test.ps1 -Only core` passed 60/60 with a real `python` on
-PATH; without one its 14 local-transcription checks fail because the
-configured `transcribe_cmd` calls the Microsoft Store stub.
+`windows/integration-test.ps1` 202 passed, 0 failed, 3 skipped. Its
+transcription checks write `python <script> {wav}` as `transcribe_cmd`, and the
+dialer runs that by name, so where `python` is only the Microsoft Store alias
+all 16 of them failed with "Python was not found"; the script now puts the
+interpreter `Get-Python` found first on `PATH` before it starts a scenario, and
+`-Only core` (60/60) and `-Only doctor` (8/8) pass with the stub still on
+`PATH`.
 
 Not verified: the panel was not rendered in a browser, so the slider layout
 is unchecked visually, and `windows/integration-test.ps1` as a whole (video,

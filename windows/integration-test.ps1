@@ -405,6 +405,12 @@ if (Test-Path -LiteralPath (Join-Path $bundledTools 'ffmpeg.exe')) {
     $env:PATH = (Get-Item -LiteralPath $bundledTools).FullName + ';' + $env:PATH
 }
 
+# The transcriber checks write `python <script> {wav}` as `ai.transcribe_cmd`,
+# and the dialer runs that by name, inheriting this PATH. When `python` is only
+# the Microsoft Store alias it prints "Python was not found" and every
+# transcription check fails, so the interpreter this script found goes first.
+$env:PATH = (Split-Path -Parent (Get-Python)) + ';' + $env:PATH
+
 Get-Process -Name 'voipdialer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
