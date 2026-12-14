@@ -169,10 +169,10 @@ desktop entries, the icon and the docs; the Linux tarballs add the systemd
 unit. So a machine without Zig can still install it:
 
 ```bash
-tar -xzf voipdialer-0.2.4-x86_64-linux-gnu.tar.gz
-install -m 0755 voipdialer-0.2.4-x86_64-linux-gnu/voipdialer ~/.local/bin/
+tar -xzf voipdialer-0.2.5-x86_64-linux-gnu.tar.gz
+install -m 0755 voipdialer-0.2.5-x86_64-linux-gnu/voipdialer ~/.local/bin/
 install -d ~/.local/share/voipdialer/gui
-cp voipdialer-0.2.4-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
+cp voipdialer-0.2.5-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
 voipdialer doctor
 ```
 
@@ -383,6 +383,15 @@ maps onto four fields:
 | SIP domain / realm        | `server.domain` (defaults to `host`)     |
 | Username / extension      | `account.username` (`account.auth_id` if auth name differs) |
 | Password / secret         | `account.password`                       |
+| Caller ID your callees see | `account.caller_id` (empty = `account.number`) |
+
+`account.caller_id` is what the far end is shown, and it exists because the
+extension usually is not the number people should see: on a PBX, extension
+`102` may have to present `3527821543`. It goes into the `From` URI and a
+`P-Preferred-Identity` header on INVITE and MESSAGE, while authentication and
+`REGISTER` keep using `username`, so setting it cannot break registration.
+Whether the PBX passes it on depends on that PBX trusting the identity you
+present; if it rewrites the number, the mapping has to be fixed there instead.
 
 If the provider requires you to be reachable on a known port (common for
 inbound calls through NAT), set `server.local_port` and forward it. If another
@@ -414,6 +423,7 @@ signalling.
 | `contacts [list]` | Show the cached phone book |
 | `contacts sync` | Download the phone book from `contacts.url` and cache it |
 | `contacts find <name>` | Search names and numbers |
+| `contacts add <number> [name]` | Save a contact here (the panel's contact row does the same); a number already there is renamed instead of added twice |
 | `inbox [peer] [--find words] [--summarize]` | List conversations (contact names where known) or one thread; opening a thread clears only its unread count; `--find` prints the messages holding every word; AI summary optional |
 | `calls [--limit N] [words]` | Call history, durations and one-line summaries, plus who spoke for how long once a call has a transcript; the words keep only the calls they appear in (number, status, summary or transcript) |
 | `transcript <id\|last>` | Print the transcript stored for a call (`id` is the six-character one from `calls`) |
@@ -449,6 +459,14 @@ and `sms` accept a name as well as a number:
 
 Anything containing digits, a `sip:`/`sips:` URI or `@` is dialled as-is, so
 numbers and feature codes like `*97` are never looked up in the phone book.
+
+A contact can be saved without the PBX book: `voipdialer contacts add <number>
+[name]`, the name-and-number row above the panel's Contacts list, or the `save`
+button in an open message thread, which saves the number being talked to.
+Saving a number that is already there renames that entry instead of adding a
+second line. The panel's snapshot carries up to 50,000 entries, so a
+41,010-entry PBX directory arrives whole; the Contacts tab paints the first 400
+rows and says how many there are, and the search box narrows the list.
 
 ## AI summaries
 

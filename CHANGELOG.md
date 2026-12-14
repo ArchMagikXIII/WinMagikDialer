@@ -32,6 +32,17 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   renames that entry instead of adding a second line.
 - The messages tab needs one fewer click: the new-conversation field and its
   button are always visible instead of appearing behind `+ new message`.
+- Outbound calls can present a caller ID that is not the extension: `[account]
+  caller_id` goes into the `From` URI and a `P-Preferred-Identity` header on
+  INVITE and MESSAGE, while authentication and `REGISTER` keep using
+  `username`, so a DID behind a PBX extension reaches the far end without the
+  registration changing. Empty keeps the old behaviour (`account.number`, then
+  `username`). The Setup tab and `dialer.toml.example` carry the key.
+- The open conversation can save its number: the messages header has a `save`
+  button beside `call` and `ai` that writes the peer to the phone book (the same
+  `contact add <number>` the Contacts tab sends), and it stays off once the book
+  has a name for that number. The Contacts tab keeps its own row for a name and
+  number typed by hand.
 - The TCP/TLS suite runs on Windows: `windows/tcp-test.ps1` repeats the
   `tests/tcp_test.sh` cases against the Windows binary (plain and TLS calls,
   the reconnect paths, inbound re-INVITEs, glare and its retry, refused and
@@ -113,6 +124,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The phone book snapshot carries up to 50,000 entries instead of 5,000, so a
+  directory of 40,000-odd numbers reaches the panel whole - the one this was
+  measured against holds 41,010. The Contacts tab paints the first 400 rows and
+  says how many there are, because 41,010 rows in one page would freeze it.
 - `voipdialer gui` opened a browser tab on Windows even though the desktop app
   is its own WebView2 window. It now starts `VoIPDialer.exe` from the folder the
   dialer runs in, stays with the window until it closes, and hands it the
@@ -184,6 +199,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `windows\AssemblyInfo.cs` and the shipped `MagikDialer.exe` are 0.2.5, so the
   installer's metadata matches the backend it carries.
+- `--help` lists `video <target>`, which the `README.md` command table
+  documented but the usage text had left out, and that table gains
+  `contacts add`, which it had left out instead. The release tarball names in
+  `README.md`, `packaging/PKGBUILD` and `packaging/.SRCINFO` are 0.2.5.
 
 ## [0.2.4] - 2026-12-09
 

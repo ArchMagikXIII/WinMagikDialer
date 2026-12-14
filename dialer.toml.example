@@ -35,6 +35,10 @@ password = "change-me"
 display_name = "Desk Phone"
 # Number to use in the From/Contact URI. Defaults to username when empty.
 number = ""
+# Number to present to whoever you call, when it differs from the extension
+# above: a DID behind a PBX extension, say. Auth and REGISTER still use
+# `username`, so this cannot break registration. Empty = the number above.
+caller_id = ""
 
 [audio]
 enabled = true

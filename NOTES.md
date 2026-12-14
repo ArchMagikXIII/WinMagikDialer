@@ -71,10 +71,18 @@ on the number. `Store.peerMatches` also compares digits, so `tel:1001` and
 `1 0 0 1` open the conversation stored under `1001`; two peers without digits
 still never match, which a test pins down.
 
-A contacts snapshot carries up to 5000 entries (`max_contacts_snapshot`); it
-used to stop at 500, which truncated a larger PBX directory in the panel even
-though the cache on disk held every entry. The page filters the snapshot
-locally, so the cap is only a bound on the size of one JSON reply.
+A contacts snapshot carries up to 50,000 entries (`max_contacts_snapshot`); it
+used to stop at 500, then at 5000, which truncated a larger PBX directory in the
+panel even though the cache on disk held every entry. The cap clears 40,000
+because the directory this was measured against holds 41,010. The page filters
+the snapshot locally, so the cap is only a bound on the size of one JSON reply;
+`CONTACT_ROWS` keeps it to the first 400 painted rows (with the total beside
+them), because 41,010 rows in one page would freeze the tab.
+
+The page adds contacts from two places: the name-and-number row above the
+Contacts list, and a `save` button in an open message thread, which sends
+`contact add <peer>` for the number being talked to and stays off once the book
+has a name for it.
 
 ### `windows/tcp-test.ps1`
 
@@ -172,8 +180,42 @@ The version moved to 0.2.5 in `src/cli.zig`, `windows\AssemblyInfo.cs` and the
 `doctor --json` assertion in `tests/integration_test.sh`, `CHANGELOG.md`'s
 `[Unreleased]` heading became `[0.2.5] - 2026-12-14`, and `MagikDialer.exe` was
 rebuilt from that tree, so the installer's metadata and the backend it carries
-agree. `packaging/PKGBUILD` stays at 0.2.4 until 0.2.5 is published and its
-tarballs exist; no tag was made.
+agree.
+
+The release itself: `release-notes/v0.2.5.md` holds the paste-ready body (the
+whole `[0.2.5]` section with its heading dropped, plus the suite counts, which
+this release's section does not carry), `README.md`'s tarball names are 0.2.5,
+and `packaging/PKGBUILD`/`.SRCINFO` carry `pkgver=0.2.5` with
+the 0.2.4 checksums still in place - they are pinned from the published
+`SHA256SUMS` in the follow-up commit, as every earlier release did.
+
+Verified on the 0.2.5 tree on 2026-12-14: `zig fmt --check build.zig src/`,
+`zig build test` (147 passed, 4 skipped), the full Windows suite (203 passed, 0
+failed, 3 skipped: the two microphone-name checks and the installer round trip,
+which skips while an install stands), `windows/tcp-test.ps1` (100 passed, 0
+failed, 3 skipped), and the page suite inside the Windows run (32 checks).
+
+Caller ID: `account.caller_id` (new in 0.2.5) is what `displayName`/`From` use
+through `Config.callerId()`; `REGISTER`'s `From`/`To`, the `Contact` URI and the
+OPTIONS ping still use `localNumber()`, because those address the registered
+AOR. `buildInvite` and `buildMessage` add `P-Preferred-Identity` when the key is
+set. Moving `account.number` instead would have put the DID into `REGISTER`'s
+`To` and changed the AOR, which is why the key is separate.
+
+Checked on the wire with a throwaway UDP listener on a built binary
+(`caller_id = "3527821543"`, `number = "102"`): the INVITE carried
+`From: "102" <sip:3527821543@127.0.0.1>` and
+`P-Preferred-Identity: <sip:3527821543@127.0.0.1>`, while `Contact` stayed
+`sip:102@127.0.0.1:49969`. The installed `dialer.toml` on this machine now
+carries `caller_id = "3527821543"` beside `number = "102"`, so calls from
+extension 102 present that number.
+
+The `Windows app` workflow has been red since run 29 (`13aeb3d`, 2026-12-08),
+always at its `TCP test` step, while the same script passes here repeatedly
+(100/0/3 on 2026-12-14). The logs API answers 403 without a token and the
+failure artifact only carries the integration suite's logs, so what failed on
+the runner is still unknown; uploading `%TEMP%\voipdialer-tcp` beside them is
+the next thing to try. `CI` (Linux) is green on `64891ac`.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
 

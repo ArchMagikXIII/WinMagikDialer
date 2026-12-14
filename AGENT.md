@@ -360,12 +360,16 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-11, at the sync of upstream `14db5a3` (the 0.2.2, 0.2.3 and
-0.2.4 releases) plus the batch of test-harness work described below: the fork is
-up to date with upstream, `zig fmt --check`, `zig build test` (145 passed, 3
-skipped - upstream's POSIX-only cases) and `zig build check-windows` pass, the
-full Windows suite passes (201 passed, 0 failed, 0 skipped on the last run), and
-the tracked `MagikDialer.exe` is rebuilt at 0.2.4. `windows/smoke-test.ps1`
+State as of 2026-12-14, at the 0.2.5 release on top of upstream `14db5a3` (the
+0.2.2, 0.2.3 and 0.2.4 releases): the fork is up to date with upstream, `zig
+fmt --check`, `zig build test` (147 passed, 4 skipped - upstream's POSIX-only
+cases) and `zig build check-windows` pass, the full Windows suite passes (203
+passed, 0 failed, 3 skipped on the last run) with `windows/tcp-test.ps1` green
+too (100 passed, 0 failed, 3 skipped), and the tracked `MagikDialer.exe` is
+rebuilt at 0.2.5. The `Windows app` workflow is red on every commit since
+2026-12-08, always at its `TCP test` step, while the same script passes here;
+the logs API is 403 without a token, so the runner's failing check is still
+unknown. `windows/smoke-test.ps1`
 passed 13 checks before this machine lost the WebView2 runtime: the host now
 shows "Couldn't find a compatible Webview2 Runtime installation", so its last
 two checks (closing the window, the backend exiting with it) cannot pass here

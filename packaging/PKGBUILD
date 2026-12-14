@@ -9,7 +9,7 @@
 # it uses), and Arch's `zig` moves ahead, so a source build would break for
 # reasons that have nothing to do with this package.
 pkgname=voipdialer-bin
-pkgver=0.2.4
+pkgver=0.2.5
 pkgrel=1
 pkgdesc="SIP softphone in Zig: calls, texts, recording and AI call summaries"
 arch=(x86_64 aarch64)

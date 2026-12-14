@@ -2849,7 +2849,7 @@ pub const Endpoint = struct {
 
     fn displayName(self: *Endpoint) []const u8 {
         if (self.cfg.account.display_name.len > 0) return self.cfg.account.display_name;
-        return self.cfg.localNumber();
+        return self.cfg.callerId();
     }
 
     fn contactUri(self: *Endpoint, allocator: std.mem.Allocator) ![]u8 {
@@ -2912,6 +2912,15 @@ pub const Endpoint = struct {
         return b.finish();
     }
 
+    /// RFC 3325: announce the number the far end should show when it is not
+    /// the address of record (a DID behind an extension). Sent only when
+    /// `account.caller_id` is set, and only on requests that start or carry a
+    /// conversation with the far end.
+    fn addPreferredIdentity(self: *Endpoint, b: *sip.Builder) !void {
+        if (self.cfg.account.caller_id.len == 0) return;
+        try b.headerFmt("P-Preferred-Identity", "<sip:{s}@{s}>", .{ self.cfg.callerId(), self.domain });
+    }
+
     fn buildInvite(
         self: *Endpoint,
         target: []const u8,
@@ -2932,7 +2941,8 @@ pub const Endpoint = struct {
         try b.startRequest(.invite, target);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, local_tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, local_tag });
+        try self.addPreferredIdentity(&b);
         try b.headerFmt("To", "<{s}>", .{target});
         try b.header("Call-ID", call_id);
         try b.headerFmt("CSeq", "{d} INVITE", .{cseq});
@@ -2959,7 +2969,7 @@ pub const Endpoint = struct {
         try b.startRequest(.invite, dlg.target_uri);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, dlg.local_tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, dlg.local_tag });
         try b.headerFmt("To", "<{s}>;tag={s}", .{ dlg.remote_uri, dlg.remote_tag });
         try b.header("Call-ID", dlg.call_id);
         try b.headerFmt("CSeq", "{d} INVITE", .{cseq});
@@ -2988,7 +2998,7 @@ pub const Endpoint = struct {
         try b.startRequest(.refer, dlg.target_uri);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, dlg.local_tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, dlg.local_tag });
         try b.headerFmt("To", "<{s}>;tag={s}", .{ dlg.remote_uri, dlg.remote_tag });
         try b.header("Call-ID", dlg.call_id);
         try b.headerFmt("CSeq", "{d} REFER", .{cseq});
@@ -3052,7 +3062,7 @@ pub const Endpoint = struct {
         try b.startRequest(.ack, target);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, local_tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, local_tag });
         try b.headerFmt("To", "<{s}>;tag={s}", .{ remote_uri, remote_tag });
         try b.header("Call-ID", call_id);
         try b.headerFmt("CSeq", "{d} ACK", .{cseq});
@@ -3069,7 +3079,7 @@ pub const Endpoint = struct {
         try b.startRequest(.bye, dlg.target_uri);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, dlg.local_tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, dlg.local_tag });
         try b.headerFmt("To", "<{s}>;tag={s}", .{ dlg.remote_uri, dlg.remote_tag });
         try b.header("Call-ID", dlg.call_id);
         try b.headerFmt("CSeq", "{d} BYE", .{dlg.local_cseq});
@@ -3092,7 +3102,8 @@ pub const Endpoint = struct {
         try b.startRequest(.message, target);
         try b.headerFmt("Via", "SIP/2.0/{s} {s}:{d};branch={s};rport", .{ self.transportName(), self.local_ip, self.sip_port, branch });
         try b.header("Max-Forwards", "70");
-        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.localNumber(), self.domain, tag });
+        try b.headerFmt("From", "\"{s}\" <sip:{s}@{s}>;tag={s}", .{ self.displayName(), self.cfg.callerId(), self.domain, tag });
+        try self.addPreferredIdentity(&b);
         try b.headerFmt("To", "<{s}>", .{target});
         try b.header("Call-ID", call_id);
         try b.headerFmt("CSeq", "{d} MESSAGE", .{cseq});

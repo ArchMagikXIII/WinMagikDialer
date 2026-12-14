@@ -176,6 +176,7 @@ fn printUsage() !void {
         \\                        (what the systemd user unit runs)
         \\  call <target> [--video]
         \\                        place an audio (or video) call
+        \\  video <target>        place a video call (needs video.enabled)
         \\  redial                call the peer of the most recent call
         \\  sms <target> [text]   send a SIP text message
         \\  contacts [list]       show the cached phone book
@@ -3421,8 +3422,10 @@ fn ipcRest(line: []const u8, cmd: []const u8) []const u8 {
 
 /// How many entries one contacts snapshot may carry. The panel filters the
 /// list locally, so the cap only keeps a very large book from turning a single
-/// request into megabytes of JSON; it is not the size of the book itself.
-const max_contacts_snapshot: usize = 5000;
+/// request into megabytes of JSON; it is not the size of the book itself. The
+/// directory this was measured against holds 41,010 entries, so the cap has to
+/// clear 40,000: a book that size arrives whole.
+const max_contacts_snapshot: usize = 50_000;
 
 /// Snapshot of the cached phone book, optionally filtered by name or number.
 /// The GUI filters locally; the query form is there for scripting.
@@ -3983,7 +3986,7 @@ test "ipc conversation and history lines are valid json" {
     try std.testing.expect(empty.value.object.get("text").? == .null);
 }
 
-test "the contacts snapshot carries a large book and stops at the cap" {
+test "the contacts snapshot carries a 41010-entry book and stops at the cap" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
@@ -3992,14 +3995,20 @@ test "the contacts snapshot carries a large book and stops at the cap" {
     var cfg: Config = undefined;
     cfg.storage = .{ .dir = root };
 
-    // More than the 500 entries the snapshot used to stop at.
+    // The directory this was measured against holds 41,010 entries, so the
+    // snapshot has to carry every one of them. The entries are appended
+    // directly because upsert() scans the book, and 41,000 of those is
+    // quadratic; what this test is about is the cap, not the lookup.
     var book = try contacts_mod.Book.init(std.testing.allocator, root);
     defer book.deinit();
-    var number_buf: [32]u8 = undefined;
-    for (0..1200) |i| {
-        const number = try std.fmt.bufPrint(&number_buf, "10{d:0>4}", .{i});
-        try book.upsert("Person", number);
+    while (book.entries.items.len < 41010) {
+        const n = book.entries.items.len;
+        try book.entries.append(.{
+            .name = try std.fmt.allocPrint(std.testing.allocator, "Person {d}", .{n}),
+            .number = try std.fmt.allocPrint(std.testing.allocator, "10{d:0>5}", .{n}),
+        });
     }
+    // The snapshot reads the cache from disk, as the panel's request does.
     try book.save();
 
     var buf = std.ArrayList(u8).init(std.testing.allocator);
@@ -4007,12 +4016,15 @@ test "the contacts snapshot carries a large book and stops at the cap" {
     try ipcContacts(std.testing.allocator, &cfg, buf.writer(), "");
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
     defer parsed.deinit();
-    try std.testing.expectEqual(@as(usize, 1200), parsed.value.object.get("items").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 41010), parsed.value.object.get("items").?.array.items.len);
 
     // Past the cap the reply stops, so one request cannot grow without bound.
-    for (1200..5200) |i| {
-        const number = try std.fmt.bufPrint(&number_buf, "10{d:0>4}", .{i});
-        try book.upsert("Person", number);
+    while (book.entries.items.len < max_contacts_snapshot + 250) {
+        const n = book.entries.items.len;
+        try book.entries.append(.{
+            .name = try std.fmt.allocPrint(std.testing.allocator, "Person {d}", .{n}),
+            .number = try std.fmt.allocPrint(std.testing.allocator, "11{d:0>5}", .{n}),
+        });
     }
     try book.save();
 

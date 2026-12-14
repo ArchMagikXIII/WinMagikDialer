@@ -469,6 +469,7 @@
       <div id="msgs-thread">
         <div class="row">
           <b class="grow" id="threadpeer">no conversation open</b>
+          <button id="threadsave" title="add this number to your contacts">save</button>
           <button id="threadcall">call</button>
           <button id="threadai">ai</button>
         </div>
@@ -535,6 +536,7 @@ const ROWS = [
   { key: "account.password", label: "Password", kind: "text", secret: true },
   { key: "account.display_name", label: "Display name", kind: "text" },
   { key: "account.number", label: "Number", kind: "text" },
+  { key: "account.caller_id", label: "Caller ID", kind: "text" },
   { section: "Audio" },
   { key: "audio.enabled", label: "Audio", kind: "bool" },
   { key: "audio.capture", label: "Microphone", kind: "bool" },
@@ -778,16 +780,23 @@ function renderDial() {
   $("#callinfo").textContent = text;
 }
 
+// A phone book can hold tens of thousands of entries (the directory this was
+// built against is 41,010), and painting that many rows would freeze the tab.
+// The first screenful is painted and the count says where the rest are.
+const CONTACT_ROWS = 400;
+
 function renderContacts() {
   const query = S.search.trim().toLowerCase();
   const shown = S.contacts.filter((c) =>
     !query || c.name.toLowerCase().includes(query) || c.number.toLowerCase().includes(query));
-  setHTML("#contactlist", shown.map((c) =>
+  const rows = shown.slice(0, CONTACT_ROWS);
+  setHTML("#contactlist", rows.map((c) =>
     '<li data-number="' + esc(c.number) + '">' +
       '<span class="name">' + esc(c.name || c.number) + "</span>" +
       '<span class="tail">' + esc(c.number) + "</span>" +
     "</li>").join(""));
   $("#contactmeta").textContent = shown.length + " of " + S.contacts.length + " contacts" +
+    (shown.length > rows.length ? " · showing the first " + rows.length + ", search to narrow it" : "") +
     (S.syncing ? " · syncing…" : "");
   $("#sync").disabled = S.syncing;
 }
@@ -820,9 +829,14 @@ function renderThreads() {
 
 // The header names the person when the phone book knows the number, and always
 // shows the number that was contacted.
-function threadLabel(peer) {
+function savedContact(peer) {
   const hit = S.contacts.find((c) => String(c.number) === String(peer));
-  return hit && hit.name && hit.name !== peer ? hit.name + " · " + peer : peer;
+  return hit && hit.name && hit.name !== peer ? hit : null;
+}
+
+function threadLabel(peer) {
+  const hit = savedContact(peer);
+  return hit ? hit.name + " · " + peer : peer;
 }
 
 function renderThread() {
@@ -833,6 +847,13 @@ function renderThread() {
   $("#threadcall").disabled = !open;
   $("#threadai").disabled = !open || S.summarising;
   $("#threadai").textContent = S.summarising ? "…" : "ai";
+  // The number in an open thread can be saved without leaving the messages
+  // tab; one that is already in the book has nothing to add.
+  const saved = open ? savedContact(S.openPeer) : null;
+  $("#threadsave").disabled = !open || saved !== null;
+  $("#threadsave").title = !open ? "add this number to your contacts"
+    : saved !== null ? saved.name + " is already in your contacts"
+    : "add " + S.openPeer + " to your contacts";
   $("#draft").disabled = !open;
   $("#send").disabled = !open;
   $("#draft").placeholder = open ? "message" : "pick a conversation";
@@ -1396,6 +1417,9 @@ function wire() {
   $("#newopen").addEventListener("click", openComposed);
   $("#newpeer").addEventListener("keydown", (event) => {
     if (event.key === "Enter") openComposed();
+  });
+  $("#threadsave").addEventListener("click", () => {
+    if (S.openPeer) send("contact add " + S.openPeer);
   });
   $("#threadcall").addEventListener("click", () => {
     if (S.openPeer) send("call " + S.openPeer);

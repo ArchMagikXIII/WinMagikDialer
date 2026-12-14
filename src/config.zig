@@ -41,6 +41,11 @@ pub const Config = struct {
         password: []const u8 = "",
         display_name: []const u8 = "",
         number: []const u8 = "",
+        /// Number to present to the far end when it differs from the AOR - a
+        /// DID behind a PBX extension, for example. Authentication and
+        /// REGISTER keep using `username`, so presenting it cannot break the
+        /// registration the way moving `number` would.
+        caller_id: []const u8 = "",
     };
 
     pub const Audio = struct {
@@ -126,6 +131,13 @@ pub const Config = struct {
         if (self.account.number.len > 0) return self.account.number;
         if (self.account.username.len > 0) return self.account.username;
         return self.account.auth_id;
+    }
+
+    /// What the far end sees as the caller. `caller_id` lets a number be
+    /// presented without becoming the registered address of record.
+    pub fn callerId(self: *const Config) []const u8 {
+        if (self.account.caller_id.len > 0) return self.account.caller_id;
+        return self.localNumber();
     }
 
     pub fn outboundProxy(self: *const Config) ?[]const u8 {
@@ -237,6 +249,7 @@ pub fn load(allocator: std.mem.Allocator, explicit_path: ?[]const u8) !Config {
         .password = t.getString("account.password", ""),
         .display_name = t.getString("account.display_name", t.getString("account.username", "")),
         .number = t.getString("account.number", ""),
+        .caller_id = t.getString("account.caller_id", ""),
     };
     cfg.audio = .{
         .enabled = t.getBool("audio.enabled", true),
@@ -395,6 +408,7 @@ test "load a config file from disk" {
             \\[account]
             \\username = "1001"
             \\password = "secret"
+            \\caller_id = "3527821543"
             \\[ai]
             \\enabled = true
             \\api_key = "sk-test"
@@ -411,6 +425,11 @@ test "load a config file from disk" {
     try std.testing.expectEqualStrings("1001", cfg.account.username);
     try std.testing.expectEqualStrings("pbx.example.com", cfg.sipDomain());
     try std.testing.expectEqualStrings("1001", cfg.authUser());
+    try std.testing.expectEqualStrings("1001", cfg.localNumber());
+    try std.testing.expectEqualStrings("3527821543", cfg.callerId());
+    // With no caller id the number is presented, as it always was.
+    cfg.account.caller_id = "";
+    try std.testing.expectEqualStrings("1001", cfg.callerId());
     try std.testing.expect(cfg.ai.enabled);
     try std.testing.expectEqualStrings("pbx.example.com", cfg.sipDomain());
 }

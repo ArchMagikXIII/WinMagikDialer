@@ -131,6 +131,12 @@ check(S.openPeer === "3525028194", "the next conversation opens from the list");
 check($("#threadlist").innerHTML.split('class="wrap open"').length === 2, "exactly one row is marked");
 check($("#bubbles").innerHTML.includes("no messages yet"), "the previous bubbles are gone");
 
+// A number nobody saved can be saved from the open thread; one that is already
+// in the book has nothing to add, so the button says so and stays off.
+check($("#threadsave").disabled === false, "an unsaved number can be added from its thread");
+openThread("Ada Lovelace");
+check($("#threadsave").disabled === true, "a saved contact has nothing to add");
+
 // The index column is narrow, so its controls have to be laid out for it: the
 // find box asks for less, and the new-conversation field and button each take a
 // full line instead of shrinking beside each other.
@@ -143,6 +149,20 @@ check(PAGE_HTML.indexOf('id="newpeer"') < PAGE_HTML.indexOf('id="newopen"'), "th
 const before = $("#threadlist").innerHTML;
 render();
 check($("#threadlist").innerHTML === before, "a poll with the same data does not repaint the list");
+
+// A 40,000-entry book arrives whole (the dialer's cap is 50,000) but the tab
+// paints only the first screenful, so the page stays responsive.
+S.tab = "contacts";
+S.search = "";
+S.contacts = Array.from({ length: 4500 }, (_, i) => ({
+  name: "Person " + i,
+  number: "10" + String(10000 + i),
+}));
+render();
+const painted = $("#contactlist").innerHTML.split("<li").length - 1;
+check(painted === 400, "the contacts tab paints 400 rows at most, got " + painted);
+check($("#contactmeta").textContent.indexOf("4500 of 4500") === 0,
+  "the contacts tab still counts every entry, got " + $("#contactmeta").textContent);
 
 if (failures.length > 0) {
   console.error("FAIL " + failures.join("\\nFAIL "));

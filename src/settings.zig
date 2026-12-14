@@ -16,22 +16,23 @@ pub const Config = config.Config;
 
 /// Every editable setting, in the order the panel lists them.
 pub const keys = [_][]const u8{
-    "server.host",                "server.port",          "server.transport",
-    "server.register",            "server.tls_verify",    "server.outbound_proxy",
-    "server.local_ip",            "server.local_port",    "server.expiry",
-    "server.keepalive_secs",      "account.username",     "account.auth_id",
-    "account.password",           "account.display_name", "account.number",
-    "audio.enabled",              "audio.capture",        "audio.playback",
-    "audio.codec",                "audio.capture_device", "audio.playback_device",
-    "audio.record",               "audio.srtp",           "video.enabled",
-    "video.source",               "video.device",         "video.width",
-    "video.height",               "video.fps",            "video.display",
-    "ai.enabled",                 "ai.base_url",          "ai.api_key",
-    "ai.model",                   "ai.transcribe_model",  "ai.transcribe_cmd",
-    "ai.transcribe_timeout_secs", "ai.split_turns",       "ai.language",
-    "ai.max_tokens",              "ai.auto_summarize",    "dial.auto_answer",
-    "dial.ring_timeout_secs",     "dial.strip_prefix",    "dial.dial_prefix",
-    "contacts.url",               "contacts.tls_verify",  "storage.dir",
+    "server.host",           "server.port",                "server.transport",
+    "server.register",       "server.tls_verify",          "server.outbound_proxy",
+    "server.local_ip",       "server.local_port",          "server.expiry",
+    "server.keepalive_secs", "account.username",           "account.auth_id",
+    "account.password",      "account.display_name",       "account.number",
+    "account.caller_id",     "audio.enabled",              "audio.capture",
+    "audio.playback",        "audio.codec",                "audio.capture_device",
+    "audio.playback_device", "audio.record",               "audio.srtp",
+    "video.enabled",         "video.source",               "video.device",
+    "video.width",           "video.height",               "video.fps",
+    "video.display",         "ai.enabled",                 "ai.base_url",
+    "ai.api_key",            "ai.model",                   "ai.transcribe_model",
+    "ai.transcribe_cmd",     "ai.transcribe_timeout_secs", "ai.split_turns",
+    "ai.language",           "ai.max_tokens",              "ai.auto_summarize",
+    "dial.auto_answer",      "dial.ring_timeout_secs",     "dial.strip_prefix",
+    "dial.dial_prefix",      "contacts.url",               "contacts.tls_verify",
+    "storage.dir",
 };
 
 /// The config as one JSON object, no surrounding envelope.
@@ -56,6 +57,7 @@ pub fn toJson(allocator: std.mem.Allocator, cfg: *const Config) ![]u8 {
     try out.str("account.password", cfg.account.password);
     try out.str("account.display_name", cfg.account.display_name);
     try out.str("account.number", cfg.account.number);
+    try out.str("account.caller_id", cfg.account.caller_id);
     try out.flag("audio.enabled", cfg.audio.enabled);
     try out.flag("audio.capture", cfg.audio.capture);
     try out.flag("audio.playback", cfg.audio.playback);
@@ -123,6 +125,7 @@ pub fn apply(cfg: *Config, arena: std.mem.Allocator, text: []const u8) Error!voi
     if (try str(arena, obj, "account.password")) |v| next.account.password = v;
     if (try str(arena, obj, "account.display_name")) |v| next.account.display_name = v;
     if (try str(arena, obj, "account.number")) |v| next.account.number = v;
+    if (try str(arena, obj, "account.caller_id")) |v| next.account.caller_id = v;
     if (try flag(obj, "audio.enabled")) |v| next.audio.enabled = v;
     if (try flag(obj, "audio.capture")) |v| next.audio.capture = v;
     if (try flag(obj, "audio.playback")) |v| next.audio.playback = v;
@@ -256,6 +259,7 @@ pub fn save(cfg: *const Config) !void {
     try keyString(w, "password", cfg.account.password);
     try keyString(w, "display_name", cfg.account.display_name);
     try keyString(w, "number", cfg.account.number);
+    try keyString(w, "caller_id", cfg.account.caller_id);
 
     try w.writeAll("\n[audio]\n");
     try w.print("enabled = {s}\n", .{boolText(cfg.audio.enabled)});
@@ -398,6 +402,7 @@ test "settings round-trip through json and back to a file" {
     cfg.server.transport = "tls";
     cfg.account.username = "1001";
     cfg.account.password = "s3cret";
+    cfg.account.caller_id = "3527821543";
     cfg.audio.codec = "g722";
     cfg.audio.srtp = true;
     cfg.video.source = "v4l2";
@@ -416,6 +421,7 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"ai.model\":\"gpt-4o\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"ai.transcribe_cmd\":\"sh -c") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"ai.transcribe_timeout_secs\":42") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"account.caller_id\":\"3527821543\"") != null);
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -437,6 +443,7 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expectEqualStrings("sh -c \"printf hi\" -f {wav}", edited.ai.transcribe_cmd);
     try std.testing.expectEqual(@as(u32, 42), edited.ai.transcribe_timeout_secs);
     try std.testing.expectEqualStrings("/tmp/voipdialer-test", edited.storage.dir);
+    try std.testing.expectEqualStrings("3527821543", edited.account.caller_id);
 
     try save(&edited);
     var reloaded = try config.load(allocator, path);
@@ -452,6 +459,8 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expectEqualStrings("sh -c \"printf hi\" -f {wav}", reloaded.ai.transcribe_cmd);
     try std.testing.expectEqual(@as(u32, 42), reloaded.ai.transcribe_timeout_secs);
     try std.testing.expectEqualStrings("/tmp/voipdialer-test", reloaded.storage.dir);
+    try std.testing.expectEqualStrings("3527821543", reloaded.account.caller_id);
+    try std.testing.expectEqualStrings("3527821543", reloaded.callerId());
 }
 
 test "settings reject values the dialer cannot start with" {
