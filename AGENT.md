@@ -380,7 +380,10 @@ rebuilt at 0.2.7 from that tree, installed app 0.2.7 in
 `dialer.toml` kept with `caller_id = "3527821543"`). On `adaa028`: Release
 `49644700857`, CI `49644693006` and `Windows app` `49644693069` all green;
 the published `v0.2.7` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and
-`.SRCINFO` and the release body is `release-notes/v0.2.7.md`. `MagikDialer.exe`
+`.SRCINFO` and the release body is `release-notes/v0.2.7.md`. The installer
+scenario now checks the installed host's missing-runtime exit too (4 more
+checks, 11 in the scenario); on `d54e66c` CI `49647233312` and `Windows app`
+`49647233184` are green. `MagikDialer.exe`
 was rebuilt at 0.2.6 before that as `v0.2.6` (annotated tag on `cd02330`,
 Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app
 `49619620911` all green). `Windows app` run

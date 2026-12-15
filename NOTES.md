@@ -143,7 +143,9 @@ The installer scenario now checks the installed host's missing-runtime path too
 backend), so the hook is covered through an actual `MagikDialer.exe` install.
 Verified locally after uninstalling the app: `-Only installer -Installer
 .\MagikDialer.exe` passed 11/11, then `install-windows.ps1 -SkipBuild` restored
-the 0.2.7 app with `caller_id` kept.
+the 0.2.7 app with `caller_id` kept. On `d54e66c` CI `49647233312` and
+`Windows app` `49647233184` are green (the latter with the installer scenario
+now 11 checks).
 
 ### Release 0.2.6
 
