@@ -54,6 +54,33 @@ exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
+## Latest increment: upstream 4f3df8b and release 0.2.6 (complete)
+
+### Upstream sync `4f3df8b`
+
+One commit after `bdf35c4`: the QML panel reports the dial-pad key centres and
+the Call/End button centre beside `callstate` and reprints its layout line on
+call-state changes; `tests/gui_smoke.sh` (now 20 checks) places a real call
+from the pad against `tests/fake_sip_server.py`. Merged cleanly in
+`gui/shell.qml`, `tests/gui_smoke.sh`, `CHANGELOG.md`, `README.md` and
+`CONTRIBUTING.md`; conflicts in `AGENTS.md` and `NOTES.md` kept both command
+lists, and `release-notes/v0.2.5.md` stayed the published fork body.
+`node tests/qml_js_test.js` passes 184/0.
+
+### Release 0.2.6
+
+Version 0.2.6 in `src/cli.zig`, `windows/AssemblyInfo.cs`, `packaging/PKGBUILD`,
+`packaging/.SRCINFO`, the README tarball names and the integration version
+assertion; `CHANGELOG.md` moves `[Unreleased]` to `[0.2.6] - 2026-12-15` (with
+the missing-WebView2-runtime note and a single intro) and
+`release-notes/v0.2.6.md` holds the paste-ready body. `MagikDialer.exe` rebuilt
+at 0.2.6 (1,389,056 bytes), installed with `install-windows.ps1 -SkipBuild`
+(keeping the installed `dialer.toml`, `caller_id = "3527821543"`), and
+`windows/smoke-test.ps1` passed. Verified: `zig fmt --check build.zig src/`,
+`zig build test` (148 passed, 4 skipped), `zig build`, `zig build check-windows`,
+node suites 156/184/36, `build-windows.ps1`, Windows app version 0.2.6 and
+`MagikDialer.exe` 0.2.6.
+
 ## Latest increment: the last upstream 0.2.5 batch, release bodies and a missing-runtime message (complete)
 
 ### Upstream sync `bdf35c4`

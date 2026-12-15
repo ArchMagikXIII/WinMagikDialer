@@ -96,13 +96,11 @@ need only `zig fmt --check` plus the suite that asserts what you touched
 
 ## Where things stand
 
-- **Version 0.2.5**, prepared but not tagged. `version`, `pkgver`, the README
-  tarball names and the integration version assertion are `0.2.5`, and
-  `CHANGELOG.md` has the dated `[0.2.5]` heading; the tag and push that
-  publish the tarballs are the remaining step. The last release is `0.2.4`
-  (tag on `428042d`, checksum pin `0b79ca9`), whose four tarballs
-  (x86_64/aarch64 Linux, x86_64 Windows, aarch64 macOS) and `SHA256SUMS`
-  published cleanly.
+- **Version 0.2.6**, released on 2026-12-15 (tag `v0.2.6`). `version`,
+  `pkgver`, the README tarball names and the integration version assertion are
+  `0.2.6`, and `CHANGELOG.md` has the dated `[0.2.6]` heading. The previous
+  release is `0.2.5` (tag `v0.2.5`), whose four tarballs (x86_64/aarch64
+  Linux, x86_64 Windows, aarch64 macOS) and `SHA256SUMS` published cleanly.
 - Test counts on this tree: unit 141, integration 139, TCP 124, panel 88,
   stress 3, `gui_smoke` 20 checks, `installed_panel_test` 11 checks, 157
   checks on the browser page's script
@@ -118,9 +116,8 @@ need only `zig fmt --check` plus the suite that asserts what you touched
   config differs from `dialer.toml.example` in any key, so a new setting is
   covered without editing the gate. Both are run by CI; neither can build an
   APK, which needs the original Android tree, the SDK/NDK and a keystore.
-- `packaging/PKGBUILD` is at `pkgver=0.2.5` but still carries the `0.2.4`
-  sums, so `makepkg -f` will refuse until the `v0.2.5` `SHA256SUMS` is pinned;
-  `.SRCINFO` is generated from it with `makepkg --printsrcinfo`. `makepkg -f`
+- `packaging/PKGBUILD` is at `pkgver=0.2.6` with the `v0.2.6` sums pinned and
+  `.SRCINFO` generated from it with `makepkg --printsrcinfo`; `makepkg -f`
   in `packaging/` is what proves the sums match a release; it leaves
   `packaging/src/`, `packaging/pkg/` and the downloaded tarball behind (both
   directories exist right now from the `0.2.4` check), which are gitignored
@@ -133,10 +130,8 @@ need only `zig fmt --check` plus the suite that asserts what you touched
   the installed copy should match. Its config is
   `~/.config/voipdialer/dialer.toml` (not the repo's `dialer.toml`), and it
   carries `caller_id = "3527821543"`.
-- `release-notes/v0.2.5.md` holds the paste-ready body, as every tag does.
-  `v0.2.0` through `v0.2.4` still show the workflow's generated compare link:
-  pasting needs an authenticated API call or the web UI, and this environment
-  has neither `gh` nor a token.
+- `release-notes/v0.2.6.md` holds the paste-ready body, as every tag does.
+  `v0.2.5` through `v0.2.0` release bodies were pasted on 2026-12-14.
 - The AUR upload of `voipdialer-bin` has never been done for any version; it
   needs the maintainer's account and SSH key.
 
@@ -181,7 +176,7 @@ user-facing version and must stay in sync with this.
 
 ## Cutting a release
 
-`release-notes/v0.2.5.md` carries the checklist. One file per tag lives in
+`release-notes/v0.2.6.md` carries the checklist. One file per tag lives in
 `release-notes/` (`v<version>.md`): the body of the file is the paste-ready
 GitHub release text, so write it before tagging. In short: bump `version` in
 `src/cli.zig` and `pkgver` in `packaging/PKGBUILD`; move `[Unreleased]` under a

@@ -360,9 +360,9 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-14, at 0.2.5 on top of upstream `bdf35c4` (the last upstream
-0.2.5 batch, merged after the 0.2.2-0.2.4 sync): the fork is up to date with
-upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
+State as of 2026-12-15, at 0.2.6 (released) on top of upstream `4f3df8b` (the
+QML-pad call in `gui_smoke.sh`, merged after the 0.2.5 batch `bdf35c4`): the
+fork is up to date with upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
 skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
 `node tests/panel_js_test.js` (156/0), `node tests/qml_js_test.js` (184/0) and
 `node tests/panel_dom_test.mjs` (36/0) pass. The full Windows suite passes (203
@@ -379,8 +379,11 @@ refused INVITE was freed unsent). All three are fixed and recorded in
 `NOTES.md`. The upstream 0.2.5 merge added caller ID as `P-Asserted-Identity`,
 local ringback/ringtone, the 40000-entry snapshot cap and 16 MiB panel line,
 200-row contact paging, the Android config gate and the node panel suites, with
-post-release entries under `CHANGELOG.md`'s `[Unreleased]` heading (version still
-0.2.5). `windows/VoIPDialerHost.cs` now handles a missing WebView2 runtime: it
+these entries plus the missing-runtime work are released as `CHANGELOG.md`'s
+`[0.2.6] - 2026-12-15` section (body in `release-notes/v0.2.6.md`), and
+upstream's QML-panel call check (`4f3df8b`) is in `gui/shell.qml` and
+`tests/gui_smoke.sh` (20 checks). `windows/VoIPDialerHost.cs` now handles a
+missing WebView2 runtime: it
 shows the download address, starts no backend and exits 1; a failed start stops
 the backend and exits 1 too. Keep this section current - a new session reads it
 before anything else, and a stale copy is worse than none.
@@ -444,7 +447,7 @@ What landed last (Windows work on top of the 0.2.1 sync):
   before it is kept, and a stale copy in `dist` is removed. `FFMPEG_DIR`
   pointing at a real folder still bundles.
 - `windows/AssemblyInfo.cs` and the committed `MagikDialer.exe` are both
-  0.2.5 (the `Windows app` job compares them); `MagikDialer.exe` is rebuilt
+  0.2.6 (the `Windows app` job compares them); `MagikDialer.exe` is rebuilt
   from the final `dist`.
 - Upstream `0.2.2`-`0.2.4` are in (see the [Sync log](#sync-log)): a call
   publishes a `dialing` state before the INVITE wait starts, so the panel shows
@@ -515,3 +518,4 @@ Next, in the order they were suggested:
 | 2026-12-08 | `868567b` | Merged 0.2.1: every inbound in-dialog re-INVITE is applied instead of refused `488` (codec kept or `488`, retargeted media, `sendonly`/`inactive` as hold, echoed `Session-Expires`, Contact as the new target), glare answers `491` and retries after 2.1-4 s with a fresh CSeq, and a refused INVITE (`486`/`487`/`488`/`491`, or the `401`/`407` challenge) is ACKed inside its own transaction. `CHANGELOG.md` conflicted only. `windows/integration-test.ps1` had not covered any of it, so this pass added the `hold`, `timer`, `refused` and `refresh-491` scenarios and extended `waiting` and `core`; `tests/fake_sip_server.py` gained `client_rtp_idle_ms()` and `REFUSAL_T1`, and counts client RTP only when asked. Five suite timing bugs were fixed (nonexistent `history` CLI command, `timer` refresh race, `hold` frame counts, `waiting` single `a`, `refused` T1), `build-windows.ps1` stopped bundling a Chocolatey ffmpeg shim, the stale 0.2.1 installer was rebuilt, and the Windows suite runs 201 / 0 / 0. |
 | 2026-12-09 | `14db5a3` | Merged the 0.2.2, 0.2.3 and 0.2.4 releases: the 0.2.2 phone-book fix already arrived with `b53d87f`; a call publishes a `dialing` state before its INVITE wait and can be cancelled while it rings (`LineReader.hook` raises `Endpoint.requestCancel` so `CANCEL` leaves the parked transaction); `message_sent` carries `delivered`, so a `202` is no longer reported as delivery and the log names the message context it points at. The only `src/` conflict was `transact()`'s cancel check against this fork's form of the same wait (`tests/fake_sip_server.py` kept `REFUSAL_T1` and `client_rtp_idle_ms` beside the new `NO_ANSWER_FLAG`/`ACCEPT_ONLY_FLAG`). `CHANGELOG.md` was restructured so the fork's unreleased notes stay out of the released sections. `windows/AssemblyInfo.cs`, the CLI version and `MagikDialer.exe` are 0.2.4. Two Windows lineages had diverged (one with the MicroSIP import and queued SIP sends, one with the 0.2.1 suite coverage and the ffmpeg shim check) and were merged keeping both. Verified: `zig fmt --check`, `zig build test`, `zig build check-windows`, the full Windows suite 193 / 0 / 3, and `windows/make-installer.ps1`. |
 | 2026-12-14 | `bdf35c4` | Merged the last upstream 0.2.5 batch (20 commits after `14db5a3`): caller ID presented as `P-Asserted-Identity` on INVITE/MESSAGE with `dialogFromUser()`/outbound ACK, local ringback and ringtone through `pacat`/WASAPI (`dial.ringback*`, `dial.ringtone`), 40,000-entry contacts snapshot cap with `max_ipc_line` at 16 MiB, browser-panel contact paging (200 rows + `show more contacts`), Android bundled-config gate and its self-test, `tests/panel_js_test.js`, `tests/qml_js_test.js`, `tests/panel_browser_test.js` and `tests/installed_panel_test.sh`. `src/` took upstream's side; the fork panel kept its messages tab and sliders, and `panel_js_test` was ported to the fork layout (156 checks). The Windows ring code passes `audio.playback_device` to `win_audio.Render.open`. `CHANGELOG.md` puts upstream's batch under `[Unreleased]` (version stays 0.2.5; the fork's tag came first). Verified: fmt, unit 148/4 skipped, node 156/184/36, build-windows, smoke 13/13, Windows suite 203/0/3, TCP 100/0/3. Also added the missing-WebView2-runtime message and pasted upstream release bodies v0.2.0-v0.2.4. |
+| 2026-12-15 | `4f3df8b` | Merged the QML-panel call check: `gui/shell.qml` reports its pad keys and Call/End button centre beside callstate, and `tests/gui_smoke.sh` (20 checks) clicks `1 0 0 2` and Call/End against `tests/fake_sip_server.py` and asserts the INVITE, active state, BYE and idle. Doc conflicts in `AGENTS.md`, `NOTES.md` and `release-notes/v0.2.5.md` resolved keeping both sides, with `release-notes/v0.2.5.md` left as the published fork body. `qml_js_test.js` 184/0. Released as 0.2.6. |

@@ -210,13 +210,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `contacts add`, which it had left out instead. The release tarball names in
   `README.md`, `packaging/PKGBUILD` and `packaging/.SRCINFO` are 0.2.5.
 
-## [Unreleased]
-
-Upstream 0.2.5: one number for calls and texts, even when the account
-registers as an extension, and a ring you can hear while the call is placed.
+## [0.2.6] - 2026-12-15
 
 One number for calls and texts, even when the account registers as an
-extension, and a ring you can hear while the call is placed.
+extension, a ring you can hear while the call is placed, and a 40,000-entry
+phone book that reaches the panel whole.
 
 ### Added
 
@@ -349,6 +347,12 @@ extension, and a ring you can hear while the call is placed.
 
 ### Changed
 
+- The Windows desktop app handles a missing WebView2 runtime: `VoIPDialer.exe`
+  checks for it before starting the backend, shows a message naming the
+  runtime and Microsoft's download address, starts no backend and exits 1
+  instead of falling back to a browser. A backend that fails to start is
+  stopped before exiting 1 too, and the Chromium panel test now asserts this
+  fork panel's title (`VoIP Dialer`) and `#account`/`#domain` header.
 - The phone book handed to the panels holds up to 40000 entries instead of
   5000. The PBX directory this is sized against holds 41010 entries, so a
   cap at 5000 still cut it off; the panel suite loads 40001 and asserts the
