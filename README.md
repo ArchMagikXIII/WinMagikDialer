@@ -38,6 +38,11 @@ $ voipdialer calls
   applied to the call it addresses, active or parked, and answered with SDP.
   When both sides re-INVITE at once, the far end's offer is answered
   `491 Request Pending` and ours is retried after a random wait.
+- **Local call tones** — an outgoing call plays a configurable ringback
+  (`dial.ringback`, cadence `ringback_on_secs`/`ringback_off_secs`) and an
+  incoming call a shorter ring tone (`dial.ringtone`). `180 Ringing` carries no
+  audio and a PBX often sends no early media, so without these the line is
+  silent until someone answers. Both use the configured output device.
 - **Session timers (RFC 4028)** — every INVITE offers `Session-Expires` with
   `refresher=uac` and honours the server's interval (raising ours after a
   `422`); the refresh is an in-dialog re-INVITE at half the interval, and a
@@ -218,9 +223,12 @@ wherever you like on the screen; the position is remembered for next time
   `transfer to` field once the call connects (the footer shows `held`, `rec`
   and `waiting <peer>`). `swap` appears when a second call is on hold behind
   the active one.
-- **Contacts** — the cached phone book with incremental search; picking an
-  entry fills the number field, and `sync` downloads `contacts.url` in the
-  background without freezing the panel.
+- **Contacts** — the cached phone book (up to 40000 entries) with incremental
+  search; picking an entry fills the number field, and `sync` downloads
+  `contacts.url` in the background without freezing the panel. The browser
+  page renders the first 200 matches, says so and offers `show more contacts`
+  for the next page, because one row per contact from a 40000-entry directory
+  would stall the page.
 - **Msgs** — the conversation list stays beside the open thread and marks the
   row that is open, so another conversation is one click away. Each row names
   who was contacted - the phone book's name over the number that was dialled -
@@ -387,11 +395,12 @@ maps onto four fields:
 
 `account.caller_id` is what the far end is shown, and it exists because the
 extension usually is not the number people should see: on a PBX, extension
-`102` may have to present `3527821543`. It goes into the `From` URI and a
-`P-Preferred-Identity` header on INVITE and MESSAGE, while authentication and
-`REGISTER` keep using `username`, so setting it cannot break registration.
-Whether the PBX passes it on depends on that PBX trusting the identity you
-present; if it rewrites the number, the mapping has to be fixed there instead.
+`102` may have to present `3527821543`. It goes into the `From` URI of the
+INVITE and MESSAGE and into a `P-Asserted-Identity` header, while
+authentication and `REGISTER` keep using `username`, so setting it cannot
+break registration. Whether the PBX passes it on depends on that PBX trusting
+the identity you present; if it rewrites the number, the mapping has to be
+fixed there instead.
 
 If the provider requires you to be reachable on a known port (common for
 inbound calls through NAT), set `server.local_port` and forward it. If another
@@ -464,9 +473,10 @@ A contact can be saved without the PBX book: `voipdialer contacts add <number>
 [name]`, the name-and-number row above the panel's Contacts list, or the `save`
 button in an open message thread, which saves the number being talked to.
 Saving a number that is already there renames that entry instead of adding a
-second line. The panel's snapshot carries up to 50,000 entries, so a
-41,010-entry PBX directory arrives whole; the Contacts tab paints the first 400
-rows and says how many there are, and the search box narrows the list.
+second line. The panel's snapshot carries up to 40,000 entries, so a
+41,010-entry PBX directory arrives whole up to that cap; the Contacts tab paints
+the first 200 matches, says so, and offers `show more contacts` for the next
+page, and the search box narrows the list.
 
 ## AI summaries
 
@@ -659,19 +669,26 @@ confirm the signalling and RTP path.
 ## Testing
 
 ```bash
-zig build test                 # 147 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 135 end-to-end checks against a fake UDP SIP server
+zig build test                 # 148 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
+bash tests/integration_test.sh # 139 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 86 checks driving the browser panel's HTTP API, token, origin and busy-port checks included
+bash tests/panel_test.sh       # 88 checks driving the browser panel's HTTP API, token, origin, busy-port and 40000-contact checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 11 checks that click and type into the panel
+bash tests/installed_panel_test.sh  # 11 checks on the installed panel: named config, baked binary path, layout, a killed dialer restarted, nothing left behind (needs ./install.sh and a session)
+node tests/panel_js_test.js    # 156 checks on the browser page's script: parses, every element id exists, escaping, contact paging, the inbox and a thread, the calls list and a transcript, the settings form, the lines the dialer sends, tab switching, the wired buttons and polling (needs node)
+node tests/qml_js_test.js      # 184 checks on the QML panel's script: parses, the settings form, dial pad, tabs, threads and messages, the calls list, panel position, the dialer's restart budget, and every line the dialer sends (needs node)
+node tests/panel_browser_test.js  # 24 checks on the browser page in real headless Chromium: it loads, every tab switches and draws, the setup form matches the config, nothing overflows at 320/390/412 px, and a call placed from the pad reaches a fake SIP server, shows active with its clock, mutes and hangs up (needs node and a Chromium-family browser)
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
+bash packaging/android/test-check-bundled-config.sh  # 23 checks on the APK config gate
 ```
 
 The same list runs in CI (`.github/workflows/ci.yml`) on every push and pull
 request, minus `gui_smoke.sh`, which needs a desktop session and skips itself.
 The scripts use `.toolchain/zig/zig` when the checkout has it and `zig` on
-`PATH` otherwise, which is what CI installs.
+`PATH` otherwise, which is what CI installs. The last line tests the gate that
+rejects an Android APK carrying a filled-in `assets/dialer.toml`; it builds the
+APKs it needs in a temp directory, so it needs only `python3`.
 
 The integration suite (`tests/fake_sip_server.py`) speaks real SIP with MD5
 digest verification, answers INVITEs with SDP, streams a 440 Hz PCMU tone, and
@@ -708,13 +725,18 @@ authenticate the caller's packets with its own SRTP implementation, so both
 directions are verified end to end. A final case has the server drop the
 connection mid-session and checks that the dialer reconnects and re-registers.
 
-The GUI suite (`tests/gui_smoke.sh`) is the only one that needs a desktop: it
+The GUI suites are the only ones that need a desktop. `tests/gui_smoke.sh`
 starts the panel against a throwaway config with registration and audio off,
 then uses `swaymsg` to place the cursor and `ydotool`/`wtype` to click and type.
 It checks that the panel comes up, that `+ new message` opens and Escape
 collapses the compose field, that the `×` and `Ctrl+Q` close the panel, and that
-nothing is left running. Without those tools (or outside a sway session) it
-skips instead of failing. How the tools are obtained is in `NOTES.md`.
+nothing is left running. `tests/installed_panel_test.sh` checks the copy
+`./install.sh` put on the machine rather than the checkout: `qs -c voipdialer`
+with a scratch `XDG_CONFIG_HOME` and a loopback config has to load the installed
+named config, spawn the binary path baked into it, report its first layout on
+the Dial tab, replace a killed dialer with a different process, and leave no
+child behind at exit. Without a session, `qs` or an install, both skip instead
+of failing. How the tools are obtained is in `NOTES.md`.
 
 The panel suite (`tests/panel_test.sh`) needs no desktop: it starts the fake PBX
 and `voipdialer panel`, then drives the loopback HTTP API the page uses — the
@@ -724,9 +746,11 @@ panel when `qs` is missing, that a second panel, a `gui`, the `daemon` and
 `register` on a pinned port each say which port is busy and exit 1 instead of
 opening an empty tab or a panel whose dialer died, that the frontends and the
 daemon print the identical sentence, and that SIGTERM takes the dialer child
-with it. The page's own JavaScript is not covered there: `tests/panel_dom_test.mjs`
-drives it against a stub DOM, and the Windows suite runs that when node is
-available.
+with it. The page's own JavaScript is covered by `tests/panel_dom_test.mjs`
+(a stub DOM, run by the Windows suite when node is available), `tests/panel_js_test.js`
+and `tests/panel_browser_test.js`, which loads it in headless Chromium, clicks
+each tab, renders it at phone widths and places a call from the pad through to
+the fake SIP server and back into the page.
 
 The stress suite (`tests/stress_test.sh`) is about the allocator every thread
 allocates through: four processes, each with its own fake PBX and SIP port,
@@ -767,7 +791,9 @@ as a console program:
   without a console and hosts the page in WebView2. The window owns the backend
   process, so closing it shuts the dialer down; there is no browser tab, chrome
   or address bar. It needs the WebView2 runtime (installed with Edge on current
-  Windows) and .NET Framework 4.x. The folder keeps its own `dialer.toml`
+  Windows) and .NET Framework 4.x. When the WebView2 runtime is missing the
+  window says so with Microsoft's download address, starts no backend and
+  exits 1 instead of falling back to a browser tab. The folder keeps its own `dialer.toml`
   across rebuilds, and the Setup tab edits it. That file is never a copy of
   your checkout's `dialer.toml`: a config with a password in it is replaced in
   `dist\` by the starter `windows\dialer.toml`, and `windows\make-installer.ps1`

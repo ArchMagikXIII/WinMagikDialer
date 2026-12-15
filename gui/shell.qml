@@ -145,6 +145,7 @@ ShellRoot {
     { key: "account.password", label: "Password", kind: "text", secret: true },
     { key: "account.display_name", label: "Display name", kind: "text" },
     { key: "account.number", label: "Number", kind: "text" },
+    { key: "account.caller_id", label: "Caller ID", kind: "text" },
     { section: "Audio" },
     { key: "audio.enabled", label: "Audio", kind: "bool" },
     { key: "audio.capture", label: "Microphone", kind: "bool" },
@@ -179,6 +180,10 @@ ShellRoot {
     { key: "dial.ring_timeout_secs", label: "Ring timeout (s)", kind: "number" },
     { key: "dial.strip_prefix", label: "Strip prefix", kind: "text" },
     { key: "dial.dial_prefix", label: "Dial prefix", kind: "text" },
+    { key: "dial.ringback", label: "Ringback tone", kind: "bool" },
+    { key: "dial.ringback_on_secs", label: "Ringback on (s)", kind: "number" },
+    { key: "dial.ringback_off_secs", label: "Ringback off (s)", kind: "number" },
+    { key: "dial.ringtone", label: "Incoming ring tone", kind: "bool" },
     { section: "Contacts" },
     { key: "contacts.url", label: "Phone book URL", kind: "text" },
     { key: "contacts.tls_verify", label: "Verify TLS", kind: "bool" },
@@ -650,6 +655,41 @@ ShellRoot {
     }
   }
 
+  // The dialer came up: ask it for everything and start the clock that refills
+  // the restart budget. Only a dialer that stays up long enough refills it, so
+  // a crash loop still runs out of tries.
+  function dialerStarted() {
+    refresh()
+    healthyTimer.restart()
+  }
+
+  // The dialer stopped, either on its own or because the panel asked it to.
+  function dialerStopped() {
+    healthyTimer.stop()
+    registered = false
+    callState = "idle"
+    incoming = false
+    if (quitting) return
+    if (reloading) {
+      // A save restarted the dialer on purpose: reboot it right away without
+      // spending the crash budget or showing a warning. The flag is cleared
+      // here, so a restart that fails afterwards is treated as a real crash.
+      reloading = false
+      restarts = 0
+      restartTimer.restart()
+      return
+    }
+    // Restart a dialer that died, but stop after five consecutive tries so a
+    // crash loop, a missing binary or `kill` on the child cannot spin forever.
+    restarts += 1
+    if (restarts <= 5) {
+      notice = "dialer stopped - restarting"
+      restartTimer.restart()
+    } else {
+      notice = "dialer keeps exiting - gave up (" + binPath + ")"
+    }
+  }
+
   Process {
     id: proc
     command: [root.binPath, "ipc"]
@@ -661,40 +701,7 @@ ShellRoot {
     stderr: SplitParser {
       onRead: line => console.log("[voipdialer]", line)
     }
-    onRunningChanged: {
-      if (running) {
-        root.refresh()
-        // A dialer that stays up refills the restart budget; one that dies
-        // straight away does not, so a crash loop still runs out of tries.
-        healthyTimer.restart()
-        return
-      }
-      healthyTimer.stop()
-      root.registered = false
-      root.callState = "idle"
-      root.incoming = false
-      if (root.quitting) return
-      if (root.reloading) {
-        // A save restarted the dialer on purpose: reboot it right away
-        // without spending the crash budget or showing a warning. The flag is
-        // cleared here, so a restart that fails afterwards is treated as a
-        // real crash.
-        root.reloading = false
-        root.restarts = 0
-        restartTimer.restart()
-        return
-      }
-      // Restart a dialer that died; stop after five consecutive tries so a
-      // crash loop, a missing binary or `kill` on the child cannot spin
-      // forever.
-      root.restarts += 1
-      if (root.restarts <= 5) {
-        root.notice = "dialer stopped - restarting"
-        restartTimer.restart()
-      } else {
-        root.notice = "dialer keeps exiting - gave up (" + root.binPath + ")"
-      }
-    }
+    onRunningChanged: running ? root.dialerStarted() : root.dialerStopped()
   }
 
   // The launcher exports its own pid; when it disappears the panel has no

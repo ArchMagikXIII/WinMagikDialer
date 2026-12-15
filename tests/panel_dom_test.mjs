@@ -150,8 +150,8 @@ const before = $("#threadlist").innerHTML;
 render();
 check($("#threadlist").innerHTML === before, "a poll with the same data does not repaint the list");
 
-// A 40,000-entry book arrives whole (the dialer's cap is 50,000) but the tab
-// paints only the first screenful, so the page stays responsive.
+// A 40,000-entry book arrives whole (the dialer's cap is 40,000) and the tab
+// paints only the first 200 matches, so the page stays responsive.
 S.tab = "contacts";
 S.search = "";
 S.contacts = Array.from({ length: 4500 }, (_, i) => ({
@@ -160,7 +160,7 @@ S.contacts = Array.from({ length: 4500 }, (_, i) => ({
 }));
 render();
 const painted = $("#contactlist").innerHTML.split("<li").length - 1;
-check(painted === 400, "the contacts tab paints 400 rows at most, got " + painted);
+check(painted === 200, "the contacts tab paints 200 rows at most, got " + painted);
 check($("#contactmeta").textContent.indexOf("4500 of 4500") === 0,
   "the contacts tab still counts every entry, got " + $("#contactmeta").textContent);
 

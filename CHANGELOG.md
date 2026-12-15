@@ -210,6 +210,145 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `contacts add`, which it had left out instead. The release tarball names in
   `README.md`, `packaging/PKGBUILD` and `packaging/.SRCINFO` are 0.2.5.
 
+## [Unreleased]
+
+Upstream 0.2.5: one number for calls and texts, even when the account
+registers as an extension, and a ring you can hear while the call is placed.
+
+One number for calls and texts, even when the account registers as an
+extension, and a ring you can hear while the call is placed.
+
+### Added
+
+- Calls and texts present `account.caller_id` as before, but now carry it as
+  `P-Asserted-Identity` (the header a PBX trunk reads) on an initial INVITE
+  and MESSAGE, replacing the `P-Preferred-Identity` 0.2.5 sent. The dialog's
+  later requests keep the same From: an outbound dialog presents the caller
+  ID, one we answered keeps the registered number. Four integration checks
+  assert the presented From and the `P-Asserted-Identity`; the unit config
+  test covers the fallback.
+- The log names the setting to change the first time a run sees a text
+  accepted with `202`, so a PBX that will not route texts points at its
+  endpoint's message context instead of only saying the text was accepted.
+- Outgoing and incoming calls play local tones through the configured output
+  device. The far end's `180 Ringing` is a SIP message, not audio, and this PBX
+  sends no early media, so an outgoing call used to be silent for the whole
+  ring. A dial now gets a 440/480 Hz ringback (`dial.ringback`, on for
+  `ringback_on_secs` then silent for `ringback_off_secs`, defaults 2 and 4),
+  and an incoming call gets a shorter 1 s on, 2 s off ring (`dial.ringtone`)
+  until it is answered or declined. Both run in the endpoint on the same
+  `pacat`/WASAPI path as call audio, so the console, the Quickshell panel and
+  the browser panel all get them; `audio.playback = false` or a missing output
+  device leaves them silent with one warning. The four settings are in
+  `dialer.toml.example` and both panels' Setup tabs.
+- `packaging/android/check-bundled-config.sh` rejects an Android APK whose
+  bundled `assets/dialer.toml` differs from `dialer.toml.example` in any key,
+  including a key the example does not have, instead of watching a fixed list
+  of settings; formatting, comments and CRLF are ignored. It prints key names
+  only, so a password never reaches the log. The `0.2.20` APK fails it on 15
+  keys, and `packaging/android/README.md` records what that APK was built with,
+  how it is signed, what the Android panel expects, and which Android sources
+  this repository does not contain.
+  `packaging/android/test-check-bundled-config.sh` checks the gate itself (23
+  checks, run in CI): it builds APKs in a temp dir with only `python3` and
+  asserts that the example and the same settings reformatted pass, that a
+  filled-in config, an unknown key and a changed default fail naming their
+  keys, that no configured value appears in the output, and that a file that
+  is not a zip is refused instead of being read as an APK with no asset.
+- `tests/panel_js_test.js` (156 checks under node; ported to this fork's messages layout and controls) now covers the browser page's
+  inline script, which nothing loaded before: it parses, every element id the
+  script reaches for exists in the markup, and the escaper covers markup and
+  quotes. `renderContacts()` pages a 1000-entry book 200 rows at a time, reports
+  how many it left out, shows and hides the button, and still pages search
+  results. The inbox renders one row per conversation with its unread badge and
+  escapes its peer, an open thread shows bubbles on the right side, a pending
+  message, the empty state, the summary and a button busy while one is made,
+  and it scrolls to the newest message without moving a reader who is already
+  there. The settings form draws one control per field, a password input for a
+  secret, the stored choice and the device list, and is only rebuilt when the
+  dialer sends a new settings object, so half-typed values survive a poll. The
+  calls list draws one row per call with its direction, status, length, talk
+  split and turn count, marks the words a search found on the transcript line
+  it came from, and labels each transcript button with its call; the transcript
+  names the open call's peer and closing it clears both. The lines the dialer
+  sends are driven through `handleLine`: a state line is applied, a settings
+  line bumps the form's generation, a new phone book restarts its paging, a
+  transcript for another call is dropped, a thread reply for another peer is
+  ignored, and sync and summary carry their counts, warnings and busy states.
+  Composing is pinned by name too: an exact contact name becomes its number, a
+  key appends while idle and sends `dtmf` mid-call, and a draft is trimmed,
+  queued and cleared. The interaction layer is covered through a stub
+  `document` as well: a tab lights its button, hides the other sections and
+  asks for what it shows; every control `wire()` attaches has a handler, and
+  firing them types, dials, transfers, syncs, pages, searches, opens
+  conversations, summarises once, reads a transcript, saves the form and
+  probes the microphone; and `poll()` asks for the settings and lists on its
+  first reply, carries the last sequence in its URL, applies the state and
+  lines in order, re-asks after a `reset`, backs off after a failure, warns on
+  the fourth, stops after forty-one and resets after a reply. 156 checks in
+  all, run by CI.
+- `tests/qml_js_test.js` (184 checks under node) covers the QML panel's script,
+  which only a real Quickshell session reached before. It lifts the root item's
+  41 functions out of `gui/shell.qml` and runs them against a stub `proc`, a
+  stub `Qt` and a set of root properties, so the commands and the lines the panel exchanges
+  with the dialer are checked without a display: escaping and `markWords`,
+  `clock`/`fmtTime`/`fmtDay`/`fmtDuration`, the settings map read, toggled,
+  cycled and sent, the dial pad (a digit while idle, a `dtmf` tone mid-call),
+  hangup, swap and a trimmed transfer, the tabs and the three refresh commands,
+  composing a number from a contact name, a queued and cleared draft, a
+  transcript opened and closed, the microphone probe and quit guards, the
+  position clamp and a saved spot read once, and every `state`, `settings`,
+  `contacts`, `threads`, `history`, `transcript`, `probe`, `thread`, `sync`,
+  `summary` and `event` line `handleLine` accepts. The restart decision that
+  sat in `Process.onRunningChanged`, where only a live session could reach it,
+  is now `dialerStarted()` and `dialerStopped()` and is checked as well: the
+  lists are refreshed on start, the health timer follows the process, and a
+  stop reboots the dialer unless the panel is quitting, does it silently after
+  a save without spending the budget, and gives up after five tries in a row.
+  Deliberate breakages, among them dropping the waiting-call banner,
+  unclamping the right edge, the budget's limit and the handler's call to
+  `dialerStopped()`, each make it fail. The items, layout and timers still
+  need `gui_smoke.sh` and a display, which passed 11 of 11 after the refactor.
+- `tests/panel_browser_test.js` (24 checks) is the first check that draws the
+  browser panel and drives it: it serves the page from the built binary and
+  loads it in real headless Chromium over `--remote-debugging-pipe` (node only,
+  no npm package and no debugging port), then requires the header, the
+  `not registered` state, twelve dial-pad keys, every tab to switch and hide
+  the other panes, the setup form to match the running config, no sideways
+  overflow at 320, 390 and 412 px, and the card to be full-bleed at 390 px but
+  capped at 400 px in a wide window, saving a screenshot per tab. It then
+  places a real call against `tests/fake_sip_server.py`: the pad types `1002`,
+  a click on Call reaches the server, the page shows the call active with its
+  clock and the in-call buttons, Mute flags it, and End returns the page to
+  idle after the BYE. It skips without a Chromium build, and the call alone
+  without `python3`. Ten deliberate breakages, among them a 300 px card, a
+  removed pad key, a Call that sends the wrong number and an End that sends
+  nothing, each make it fail.
+- `tests/installed_panel_test.sh` (11 checks) launches the installed panel —
+  the one whose `shell.qml` sits under `~/.local/share/voipdialer/gui` — the
+  way a desktop session does, and checks that `qs -c voipdialer` loads that
+  named config, spawns the binary path `install.sh` baked into it as the dialer
+  child, reports its first layout on the Dial tab, replaces a killed dialer
+  with a different process, and leaves no child behind at exit. It runs against
+  a scratch `XDG_CONFIG_HOME` and a loopback config with `register = false`, so
+  it cannot reach a real PBX, and it skips without `qs`, a Wayland display or
+  an install.
+- The panel now receives a phone book of 40000 entries where it used to stop
+  at 1 MiB of a single protocol line, which truncated the `contacts` JSON and
+  silently dropped entries: the 40001-entry panel test got 24643 back until
+  `max_ipc_line` was raised to 16 MiB. A unit test pushes a 40000-entry line
+  through the dialer-to-panel pipe and asserts the last entry arrives.
+
+### Changed
+
+- The phone book handed to the panels holds up to 40000 entries instead of
+  5000. The PBX directory this is sized against holds 41010 entries, so a
+  cap at 5000 still cut it off; the panel suite loads 40001 and asserts the
+  page receives exactly 40000.
+- The browser panel draws the first 200 matching contacts, says how many it
+  left out and offers a `show more contacts` button for the next 200, instead
+  of one DOM row per entry: 40000 rows would stall the page on every poll.
+
 ## [0.2.4] - 2026-12-09
 
 A patch so a text that never arrived stops looking like one that did.

@@ -34,6 +34,12 @@ const max_request = 64 * 1024;
 /// Protocol lines kept for a page that falls behind. The page polls every
 /// ~350 ms, so this covers minutes of events.
 const max_events = 512;
+/// Largest protocol line accepted from the dialer. The phone book is one
+/// `contacts` line - 40000 entries is about 2 MB, 4 MB once names are long,
+/// and the PBX directory this is sized against holds 41010 of them. A cap
+/// below the line truncates it mid-JSON, and the page silently loses whatever
+/// fell past the cut (a 1 MiB cap dropped 15000 of 40000 contacts).
+const max_ipc_line = 16 * 1024 * 1024;
 /// Requests in flight at once. Browsers open connections ahead of time and an
 /// idle one simply holds its thread, so this only bounds a runaway client.
 const max_connections = 32;
@@ -342,7 +348,7 @@ fn readLoop(bridge: *Bridge, file: std.fs.File) void {
         if (byte[0] == '\n') {
             bridge.push(line.items);
             line.clearRetainingCapacity();
-        } else if (line.items.len < 1024 * 1024) {
+        } else if (line.items.len < max_ipc_line) {
             line.append(byte[0]) catch break;
         }
     }
@@ -764,6 +770,38 @@ test "poll hands back the state and only the lines a page has not seen" {
     defer std.testing.allocator.free(next);
     try std.testing.expect(std.mem.indexOf(u8, next, "\"state\":\"active\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, next, "\"seq\":2") != null);
+}
+
+test "a phone book line larger than a megabyte reaches the page whole" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // The same shape the panel test uses: 40000 entries in one protocol line.
+    var line = std.ArrayList(u8).init(std.testing.allocator);
+    defer line.deinit();
+    const w = line.writer();
+    try w.writeAll("{\"type\":\"contacts\",\"items\":[");
+    var i: usize = 0;
+    while (i < 40000) : (i += 1) {
+        if (i > 0) try w.writeByte(',');
+        try w.print("{{\"name\":\"Contact {d}\",\"number\":\"9{d:0>5}\"}}", .{ i, i });
+    }
+    try w.writeAll("]}\n");
+    // Beyond the 1 MiB cap this reader used to stop appending at.
+    try std.testing.expect(line.items.len > 1024 * 1024);
+
+    try tmp.dir.writeFile(.{ .sub_path = "ipc.log", .data = line.items });
+    var file = try tmp.dir.openFile("ipc.log", .{});
+    defer file.close();
+
+    var bridge = Bridge.init(std.testing.allocator);
+    defer bridge.deinit();
+    readLoop(&bridge, file);
+
+    const body = try bridge.pollBody(null);
+    defer std.testing.allocator.free(body);
+    // The last entry is what a truncated line loses, so it is the assertion.
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"number\":\"939999\"") != null);
 }
 
 test "a page that fell behind the buffer is told to reload" {

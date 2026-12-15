@@ -13,13 +13,18 @@ Last updated: 2026-12-14.
 .zig-cache is disposable; the toolchain ships in .toolchain/zig/zig (0.14.1)
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
-zig test src/main.zig -lc       # same tests, 147 passed, 4 skipped
-bash tests/integration_test.sh  # 135 checks, fake UDP SIP server
+zig test src/main.zig -lc       # 148 passed, 4 skipped
+bash tests/integration_test.sh  # 139 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 73 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 88 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
+node tests/panel_js_test.js     # 156 checks, the browser page's script
+node tests/qml_js_test.js       # 184 checks, the QML panel's script
+node tests/panel_browser_test.js # 24 checks, the browser page in real Chromium, a call included
+bash tests/installed_panel_test.sh  # 11 checks, the installed panel and its child
+bash packaging/android/test-check-bundled-config.sh  # 23 checks, APK config gate
 .\windows\integration-test.ps1  # 203 checks, the Windows app end to end (PowerShell)
 .\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
@@ -27,13 +32,14 @@ zig build check-windows         # compile-only Windows cross-build
 packaging/make-dist.sh          # release tarballs for four targets + SHA256SUMS
 ```
 
-All of it except `gui_smoke.sh` runs in CI on every push and pull request:
+All of it except `gui_smoke.sh`, `installed_panel_test.sh` and a browser run of
+`panel_browser_test.js` runs in CI on every push and pull request:
 `.github/workflows/ci.yml` runs the Linux suites on `ubuntu-latest`, and
 `.github/workflows/windows.yml` builds the app on `windows-latest`, runs the
 unit tests, checks that the committed `MagikDialer.exe` reports the same
-version as the app it wraps, and then runs `windows\integration-test.ps1`.
-The test scripts use `.toolchain/zig/zig` when it exists and `zig` on `PATH`
-otherwise, which is how CI runs them.
+version as the app it wraps, and then runs `windows\integration-test.ps1` and
+`windows\tcp-test.ps1`. The test scripts use `.toolchain/zig/zig` when it
+exists and `zig` on `PATH` otherwise, which is how CI runs them.
 
 - Single static binary, no third-party Zig packages. Codecs that need C
   libraries (`libopus`, `libspandsp` for G.722) are loaded at runtime with
@@ -48,7 +54,85 @@ otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
-## Latest increment: panel volume and contacts, and the TCP/TLS suite on Windows (complete)
+## Latest increment: the last upstream 0.2.5 batch, release bodies and a missing-runtime message (complete)
+
+### Upstream sync `bdf35c4`
+
+Upstream had moved 20 commits past `14db5a3` (the 0.2.5 preparation, local call
+tones, the 40000-entry phone book, the Android bundled-config gate and the three
+node panel suites). `git merge upstream/main` conflicted in `AGENTS.md`,
+`CHANGELOG.md`, `NOTES.md`, `README.md`, `dialer.toml.example`, `gui/panel.html`,
+`packaging/.SRCINFO`, `release-notes/v0.2.5.md`, `src/cli.zig`, `src/config.zig`,
+`src/endpoint.zig` and `src/settings.zig`.
+
+- `src/` took upstream's behaviour. `account.caller_id` is presented as
+  `P-Asserted-Identity` (the header a PBX trunk reads) on an initial INVITE and
+  MESSAGE instead of the fork's `P-Preferred-Identity`; an outbound dialog keeps
+  that From through `dialogFromUser()` and the non-2xx ACK while an answered one
+  stays on the registered number. The phone-book snapshot cap is 40,000 entries
+  (upstream's cap; the unit test now asserts 40,000 of the 41,010-entry book,
+  and the panel's `max_ipc_line` is 16 MiB). `dial.ringback`/`dial.ringtone`
+  play a local 440/480 Hz tone on the configured output device; on Windows the
+  ring code passes `audio.playback_device` to `win_audio.Render.open`, whose
+  fork signature takes the device name, or the build fails. The unused
+  `addPreferredIdentity()` helper was removed.
+- `gui/panel.html` keeps the fork's messages tab (list beside the open thread,
+  always-visible new-conversation row, `save` in the thread, Mic/Speaker
+  sliders) and takes upstream's contact paging: 200 matching rows at a time,
+  a `show more contacts` button, and the list resets on a new book or a search.
+  `tests/panel_js_test.js` was ported to that panel: two inline scripts (the
+  `?app=1` standalone toggle is the first), the fork's row markup and open-thread
+  rules, a thread reply with no conversation open is ignored rather than
+  opening one, and the fork's seven extra wired controls are in its list (156
+  checks). `tests/panel_dom_test.mjs` expects the 200-row page.
+- `CHANGELOG.md` keeps the released `[0.2.5]` section and puts upstream's batch
+  under `[Unreleased]`, since the fork's `v0.2.5` tag and release came before
+  it; the version stays 0.2.5. `release-notes/v0.2.5.md` stays the published
+  fork body, and `packaging/.SRCINFO` keeps the published fork checksums.
+- Docs were combined: `README.md` keeps the fork's messages text and gets
+  upstream's phone-book, tone, caller-ID and node-test entries; `AGENTS.md`
+  keeps both command lists; `NOTES.md` keeps both increments.
+
+### Upstream release bodies
+
+`ArchMagikXIII/MagikDialer`'s releases `v0.2.4`, `v0.2.3`, `v0.2.2`, `v0.2.1`
+and `v0.2.0` still carried the workflow's generated compare link. Their bodies
+were replaced on 2026-12-14 with their `CHANGELOG.md` sections (v0.2.4 from
+`release-notes/v0.2.4.md`) through the API with the stored credential: 1549,
+1499, 660, 3002 and 13097 characters.
+
+### The app without WebView2
+
+`windows/VoIPDialerHost.cs` used to let `CoreWebView2Environment.CreateAsync`
+throw into a generic error box, leaving the backend it had already started
+running unseen behind it. The host now checks
+`CoreWebView2Environment.GetAvailableBrowserVersionString()` before starting
+anything: without the runtime it sets the status label, shows a message naming
+Microsoft Edge WebView2 Runtime and its download address, starts no backend,
+closes and exits 1 (no browser fallback, because the window is the app). A
+startup failure caught after the backend started now calls `StopBackend()` and
+exits 1 too; the catch uses an inner `if` instead of a `when` exception filter
+because the .NET Framework compiler is C# 5. `Program.Main` returns the
+form's `ExitCode` so `voipdialer gui` and scripts see a non-zero exit.
+
+### Verified
+
+`zig fmt --check build.zig src/` clean; `zig build test` 148 passed, 4 skipped;
+`zig build` and `zig build check-windows` exit 0; `node tests/panel_js_test.js`
+156/0, `tests/qml_js_test.js` 184/0, `tests/panel_dom_test.mjs` 36/0;
+`build-windows.ps1` builds the host and app folder; `windows/smoke-test.ps1`
+passes 13/13 (the WebView2 runtime is present on this machine again, version
+158.0.4370.61, which is why the missing-runtime dialog was not exercised here).
+The full Windows suite is 203 passed / 0 failed / 3 skipped and
+`windows/tcp-test.ps1` is 100 passed / 0 failed / 3 skipped against the merged
+tree (both exit 0). The missing-runtime dialog could not be exercised on this
+machine because the runtime is installed; forcing a bad
+`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` did not make the SDK's check fail, so that
+path is verified by reading and by the C# build only. The Android gate
+self-test timed out under this Windows shell (its `python3` is not on `PATH`)
+and was left to CI.
+
+## Previous increment: panel volume and contacts, and the TCP/TLS suite on Windows (complete)
 
 ### The panel's sliders and contacts
 
@@ -193,8 +277,9 @@ fetched from that release and pinned in `PKGBUILD` and `.SRCINFO`. `makepkg -f`
 cannot run on this machine, so the AUR build itself is unchecked here. The
 release body is the `## [0.2.5]` section from `release-notes/v0.2.5.md`, pasted
 over the generated compare link on 2026-12-14 with the repository's stored
-credential (the fork has only this one release, so `release-notes/v0.2.4.md`
-has nowhere to go here).
+credential (the fork has only this one release; `release-notes/v0.2.4.md` and
+the older upstream bodies were pasted on `ArchMagikXIII/MagikDialer` in the
+next increment).
 
 Verified on the 0.2.5 tree on 2026-12-14: `zig fmt --check build.zig src/`,
 `zig build test` (147 passed, 4 skipped), the full Windows suite (203 passed, 0
@@ -261,6 +346,294 @@ reinstalled from that tree (backend and panel byte-identical to `dist`), and
 `MagikDialer.exe` is repacked from it.
 
 ## Previous increment: an inbound re-INVITE is applied, not refused (complete)
+## Latest increment: the Android handoff, and a gate for its bundled config
+
+The Android build went to AVS/Anthony without its sources, so what could be
+checked here is the artifact he has: `voipdialer-0.2.20.apk`, which contains a
+`panel.html` of its own and a `dialer.toml` asset. Two things came out of that.
+
+`packaging/android/check-bundled-config.sh` is the gate. It unpacks the asset
+and compares it key by key against `dialer.toml.example`, so a build that
+ships the maintainer's live password, or a value that drifted from the example,
+fails instead of passing because a hand-written list of keys happened to match.
+It ignores comments, blank lines, CRLF and ordering, prints key names but never
+values, exits 2 on a file that is not a zip rather than calling it an APK with
+no asset, and supports an `EXAMPLE_TOML` override so its own self-test can feed
+it a changed default or an unknown key. `test-check-bundled-config.sh` covers
+those cases in 23 checks and runs in CI; on the real APK it exits 1 naming 15
+keys, including `account.password`.
+
+The APK's `panel.html` is not a drop-in for the repository one. It talks to a
+`Phone` JS bridge - `Phone.unrestricted`, `Phone.tail`, `Phone.inCall`,
+`Phone.speaker`, `Phone.openBatterySettings`, and `mic`/`speaker` commands -
+so the WebView needs an injected object before that page can drive the phone.
+That contract is written down in `packaging/android/README.md` instead of
+porting the page, because the Java service, `android_main.zig`,
+`android_audio.zig` and the Android `build.zig` target are in no commit on any
+branch, and no SDK/NDK/JDK here can rebuild or re-sign the APK.
+
+### Verified
+
+The gate self-test passes 23 checks on this tree and the real APK fails the gate
+naming 15 keys. The Android app itself was not built or run: there is no
+Android source, SDK or NDK on this machine.
+
+## Latest increment: local call tones and a 40000-contact phone book (complete)
+
+Two related complaints from real use: a call was silent until the far end
+answered, and the panel only saw 500 of the cached phone book.
+
+### Why it was silent
+
+`placeCall()` blocks in the INVITE transaction until the final response, but
+the media session — and with it the `pacat`/WASAPI playback pipe — is only
+created after `200 OK`. A `180 Ringing` is a SIP message and the PBX sends no
+early media, so nothing reached the speaker during the ring. Incoming calls
+had the same gap: `180` went out, but the local output stayed quiet.
+
+`Endpoint.startTone()` now opens the configured output itself and runs an
+8 kHz/20 ms tone thread: 440 + 480 Hz at 12 % of full scale. `startRingback()`
+uses `dial.ringback_on_secs`/`dial.ringback_off_secs` (default 2/4) and is
+called before the INVITE transaction waits; `startRingtone()` uses 1/2 for an
+incoming call. `placeCall()` has `defer self.stopTone()`, `clearPendingInvite()`
+stops a ring on answer/decline/CANCEL, and both code paths stop explicitly
+before `Session.start()` so the tone pipe and the call's playback pipe never
+overlap. A missing output device logs one warning and the call goes on
+silently; `audio.playback = false`, `dial.ringback = false` or
+`dial.ringtone = false` skips the respective tone. Because it lives in the
+endpoint, `call`, `ipc`, the daemon and both panels behave the same.
+
+Two focused harnesses ran against the fake server with a stand-in `pacat`
+that captured stdin. An unanswered outgoing call produced 3.02 s of audio,
+1.98 s non-silent, peak 3960 (the expected 12 % scale). An incoming call to
+the daemon produced tone runs of 0.00-1.00 s and 3.00-3.02 s, with 1.5-2.5 s
+quiet: the 1 s on, 2 s off cadence, cut at the 3 s decline. The shell suites
+run with `playback = false`, so they do not cover the tones themselves.
+
+### The contacts cap
+
+`ipcContacts()` stopped after 500 entries; that is the list the panels filter,
+so a directory of 41010 entries looked smaller than the cache on disk. The cap
+is now 40000, above the whole 41010-entry PBX directory short of its last
+ten entries, rather than a working set that happens to fit a small exchange.
+The 32 MiB fetch limit and the 8 MiB cache read were already large enough.
+
+The panel suite writes a 40001-entry cache and asserts the page receives
+exactly 40000 entries through the HTTP command/poll path. Raising the cap
+exposed a second, silent cut: `readLoop()` in `panel.zig` stopped appending to
+a protocol line at 1 MiB, so the `contacts` line arrived truncated and the page
+got 24643 of 40000 entries with valid-looking JSON before it. The cap is now
+`max_ipc_line` at 16 MiB, and a unit test feeds a 40000-entry line through the
+dialer-to-panel pipe and asserts the last entry survives.
+
+The real directory was measured, not estimated: a copy of this machine's
+41010-entry `contacts.jsonl` in a throwaway data dir, `ipc` answered
+`contacts` with 40000 entries in a 2400935-byte line (2.29 MiB, read in 1.09 s
+including startup), and the same through `panel` was a 2401205-byte poll body
+in 7 ms over loopback. 16 MiB leaves about 7x headroom over the whole PBX
+directory. A fresh `contacts sync` against the PBX was not run: the installed
+config still points at the `https` URL that does not answer on 8089, and the
+measurement above needed only the cache.
+
+The page itself drew one `<li>` per entry, so a full directory would build
+40000 rows on every poll. It now renders the first 200 matches, says
+`first 200 shown` and reveals a `show more contacts` button for the next 200;
+a search resets it, and a fresh `contacts` snapshot does too.
+
+That function now has coverage: `tests/panel_js_test.js` reads
+`gui/panel.html`, parses its one inline script, checks that all 55 element ids
+the script reaches for exist in the markup, and runs `renderContacts()` under
+node with a stub DOM - 1000 contacts render 200 rows with the button visible,
+the next page 400, a search of 11 matches renders 11 with the button hidden, a
+short book renders all 50, and a contact name and number are escaped.
+
+The same harness now drives the rest of the rendering: the inbox draws one row
+per conversation with its unread badge and escaped peer, and says so when a
+search matches nothing; an open thread shows in/out bubbles, a pending message,
+the empty state, the summary and a busy `ai` button, scrolls to the newest
+message, and leaves a reader's scroll position alone when the content did not
+change. The settings form is built from `ROWS`: 53 fields and 8 section
+headings, a password input for `account.password`, an unchecked checkbox for a
+false value, the stored `opus` choice selected, a capture field whose datalist
+holds `system default` and the dialer's device, an escaped value, and the
+config path. Its rebuild guard is pinned by changing a value without bumping
+`settingsGeneration` and asserting the old form survives. The calls list draws
+one row per call with its direction, status, length, talk split, turn count and
+summary, puts the words a search matched in `<mark>` on the transcript line it
+found them on (escaping that line piece by piece, so a `<` in it stays text),
+and labels each transcript button with its call's id; `markWords` is checked on
+case, several words, markup inside a match and overlapping matches. The
+transcript above the list names the open call's peer, falls back to the id for a
+call that has left the list, and closing it clears both. The protocol side is
+covered too: `handleLine` hands a `state` line to `applyState`, a `settings`
+line bumps `settingsGeneration` and fills the form's state, a new `contacts`
+snapshot starts the list at the first page again, a transcript for a call that
+is not open is dropped, a thread reply for another peer does not replace the
+open thread, a message the dialer stored stops being pending, sync and summary
+report started/done/failed with the counts and warnings they carry, `ready`
+re-asks for settings and the lists, and an unknown line is ignored. Small
+targets pinned by name: `resolveComposed` maps an exact contact name to its
+number but not a partial one, `typeKey` appends while idle and sends `dtmf`
+mid-call, and `sendSms` trims the draft, queues it, clears the box, and does
+nothing without a peer or with blank text. The interaction layer is exercised
+with a stub document: `switchTab` lights its own nav button, hides the other
+sections, asks for the lists (or the settings on setup, or the conversations on
+messages when none is open) and redraws; `wire()` attaches a handler to every
+control on the page and those handlers are fired - a pad key types, Enter in
+the number field dials, backspace removes a digit, a transfer target is sent
+and cleared, sync disables its button and asks, `show more contacts` adds a
+page, a phone book row fills the dialler and returns to it, both searches wait
+for a pause and send on it (and at once on Enter), a typed contact name opens
+its number, the summary button sends once and not twice, the transcript button
+opens and then closes its call, the global key handler types only on the dial
+tab outside a field, `save` sends every field with a checkbox as its state, and
+rescan and the mic test send theirs. `poll()` runs against a stub `fetch` and
+`setTimeout`: the first reply asks for settings and the lists, the URL carries
+the last sequence with `cache: no-store`, the state and the lines in the body
+are applied in order and the page drawn once, the next poll is 350 ms away, a
+`reset` re-asks for the snapshots and the open thread, a 503 counts a failure
+and retries with a longer delay, the fourth failure warns (once) and does not
+draw, forty-one stop polling, and a reply after a failure clears the count and
+returns to the live delay. 157 checks, run by CI. Deliberately
+breaking `CONTACT_ROWS` to 0, renaming `id="morecontacts"`, dropping the
+rebuild guard, forcing every bubble to `in`, removing the scroll-to-bottom,
+un-escaping an unsearched match line, making the transcript header ignore the
+row, dropping the `wrap` class from a matched call, showing a stale transcript,
+leaving a stored message pending, skipping the contact-name lookup, typing
+mid-call instead of sending `dtmf`, no longer hiding the sections on a tab
+change, not asking for the conversations on the messages tab, sending a
+checkbox as its value in `save`, keeping the failure count after a good poll,
+or ignoring a `reset` each make it fail, so it is not just a
+smoke run. The page in
+a real browser was still not looked at.
+
+Correction, 2026-12-14: this machine *does* have a browser —
+`/usr/bin/brave-origin` (Brave Origin 159.1.101.63, Chromium 159) — and the
+earlier "no browser of any kind" came from asking `command -v` about
+`firefox`, `chromium`, `google-chrome` and friends, none of which is the name
+it installs under. See "The browser panel, looked at" below.
+
+The QML panel had no check of its own logic, although `gui/shell.qml` holds
+the same kind of code behind its bindings. `tests/qml_js_test.js` lifts the
+root item's 41 functions out of the file and evaluates each as an expression
+inside `with (scope)`: the root properties are a stub object, so `notice = ...`
+lands on the stub exactly as a QML property write would, and `inCall`,
+`dialing` and `busy` are getters over `callState` the way the `readonly`
+bindings are. The extraction brace-matches the body while skipping strings,
+comments and regular expressions, the last because `escapeHtml`'s
+`replace(/"/g, "&quot;")` would otherwise look like the start of a string.
+184 checks: escaping and `markWords` (the accent span, every occurrence, a
+case-insensitive match that keeps the transcript's own text, escaped markup);
+`clock`, `fmtTime`, `fmtDay` and `fmtDuration` against a stub `Qt`;
+`settingValue`, the device picker, `setSetting` replacing the map instead of
+mutating it, the bool toggle, the choice cycle and `saveSettings` sending the
+whole map only once the settings arrived; the dial pad (a digit appends, a key
+mid-call is a `dtmf` tone, backspace, an empty number is not called), hangup,
+swap and a trimmed transfer that clears its field; the tabs and the three
+refresh commands, including an inbox and a calls search; `resolveComposed`,
+the composer, `sendSms` queueing a draft and clearing it, `dropPending`, and a
+summary asked for once; `toggleCall` opening and closing a transcript;
+`probeMicrophone` and `quitPanel` guarding their second call; the position
+clamp against the card and window size, a saved file read once, a mangled one
+left in the corner; and every line `handleLine` accepts - state (including a
+waiting call keeping the banner and a finished call refreshing), settings,
+contacts, threads and history, a transcript for another call dropped and an
+empty one explained, the probe, a stored message no longer pending, sync and
+summary, `ready`, `incoming_call`, `message`, `message_sent` with and without
+delivery, `message_failed`, and the eight events that only set a notice.
+The dialer process's lifetime is covered too: the restart decision used to sit
+in `Process.onRunningChanged`, where nothing without a session could reach it,
+so it was lifted into `dialerStarted()` (refresh the lists, restart the
+health timer) and `dialerStopped()` (stop that timer, show the dialer as down,
+then reboot it, quietly after a save, not at all while quitting, and never
+more than five times in a row before giving up and naming the binary).
+Deliberately dropping `|| waiting`, not reloading an open thread on a message,
+keeping a stored message pending, ignoring the calls search, unclamping the
+right edge, or answering a transcript for another call each make it fail, as
+do dropping `healthyTimer.stop()`, the `quitting` return, the budget's limit,
+the cleared `reloading` flag, or the handler's call to `dialerStopped()`.
+The items themselves - layout, the timers, the position file - are still only
+exercised by `gui_smoke.sh` over a real display.
+
+### The browser panel, looked at
+
+The QML panel was not the only frontend nobody had *seen*. `gui/panel.html` is
+one inline script with no build step, so `tests/panel_test.sh` covered its HTTP
+API and `tests/panel_js_test.js` covered the script against a stub DOM, but
+neither drew the page. That gap closed on 2026-12-14 because this machine has
+Chromium after all (`/usr/bin/brave-origin`, Brave Origin 159.1.101.63,
+Chromium 159); what had been checked was `command -v firefox`, `chromium`,
+`google-chrome` and the other usual names, not the one Brave installs under.
+
+`tests/panel_browser_test.js` (24 checks) starts the built binary's `panel`
+subcommand against a scratch config with `register = false` and drives headless
+Chromium over `--remote-debugging-pipe`: nothing to install, no npm package, no
+HTTP debugging port, just node's `child_process` and NUL-separated JSON on fds
+3 and 4. It requires the page to load with the account and server in its
+header, `not registered` for a dialer that never registered, twelve keys on the
+dial pad, every tab to switch and hide the other four, the setup form to show
+the port the dialer was started with, no sideways overflow at 320, 390 and
+412 px, the card to go full-bleed at 390 px and to stay at its 400 px maximum
+in a wide window, and it writes a screenshot per tab into a temp directory.
+
+What was seen, at 532 px and at 390 px: the dark card with the account line
+`1001 · 127.0.0.1`, a red `not registered` pill top right, five tabs with the
+active one raised, the number field and the 3x4 pad, a full-width blue `Call`
+button with the backspace key beside it, and `not registered` again at the
+bottom. Setup showed `test mic` and `rescan`, the config path and the server
+form filled from the running config (host `127.0.0.1`, port from the scratch
+file, transport `udp`, `Register` unchecked, `Verify TLS` checked).
+
+Measurements from the same runs: `document.documentElement.scrollWidth` equal
+to `clientWidth` at 320, 360, 390 and 532 px; the card 400 px wide and centred
+(left 66 px at 532) above 400 px, and exactly the viewport width with no side
+margin at 320, 360 and 390 px, the number field inset 15 px either side. Five
+deliberate breakages each made it fail: not hiding the other panes, a 300 px
+card, an added `min-width: 500px`, a header without the domain, and a pad key
+removed. Without a browser or without a build the script prints a skip and
+exits 0.
+
+### A call placed from the browser page
+
+Drawing the page is not the same as driving it. The last section of
+`tests/panel_browser_test.js` starts `tests/fake_sip_server.py` on the scratch
+config's SIP port (with `[audio] enabled = false`, so the box needs no sound
+card), clicks `1002` on the pad, clicks `Call`, and waits for the page's own
+state to say an active call is up. Every hop is real: the DOM handler posts to
+`/api/command`, the panel writes `call 1002` to the dialer's `ipc` stdin, the
+dialer sends an INVITE over UDP, the fake server answers 200 OK with SDP, the
+state snapshot comes back through `/api/poll`, and `renderDial()` repaints.
+
+What it asserts: the pad types `1002` into the number field, an idle
+unregistered dialer says `not registered`, the fake server logs
+`INVITE answered` after the click, `#callinfo` reads `1002 · 00:0…`, the Call
+button is replaced by End with Mute/Hold/Record and the transfer row shown,
+Mute makes the button `on` and adds `muted` to the call line, and End returns
+the page to `not registered` with the server seeing the BYE. The in-call
+screenshot taken here is at 390 px and shows `1002 · 00:00 · muted · rec`, the
+pink End button where Call was, and the three in-call buttons.
+
+The five new breakages each made it fail: End not sending `hangup` (no BYE,
+page never idle), Call sending the wrong number (`10029` in the call line),
+dropping the muted flag from the call line, keeping End hidden during a call,
+and a pad key that leaves the field empty. The call section skips - and says
+so - when `python3` is missing; the drawing checks above still run.
+
+### Verified
+
+`zig build`, `zig fmt --check`, 141 unit tests, integration 139, TCP 124,
+panel 88 and stress 3 all pass on this tree, as do the 157 checks in
+`tests/panel_js_test.js` and the 184 in `tests/qml_js_test.js`, and
+`gui_smoke` passed 11 of 11 against the refactored panel, and
+`tests/installed_panel_test.sh` passed 11 of 11 on the installed copy
+(`./install.sh`, ReleaseSafe): named config loaded, the baked binary spawned
+as the dialer, layout reported on the Dial tab, a killed dialer replaced by a
+different process, nothing left behind and no QML errors, and
+`tests/panel_browser_test.js` passed 24 of 24 in headless Chromium 159 on the
+built binary, including a call placed from the page against the fake SIP
+server.
+
+## Latest increment: an inbound re-INVITE is applied, not refused (complete)
 
 Every in-dialog re-INVITE used to be answered `488 Not Acceptable`, whatever
 it offered. Hold/resume and session refreshes were only ever sent by us, so a
@@ -647,6 +1020,56 @@ things to look at:
   text your own extension and see whether it returns as an incoming message.
   It cannot tell "no message context" from "routes nowhere", but it does
   separate a server that delivers from this one.
+
+### A caller ID that is not the extension
+
+- Calls from this PBX did not present the number its texts did. The dialer was
+  not sending two identities: both the INVITE and the MESSAGE carried `From:
+  "Sean" <sip:102@10.0.0.145>`. FreePBX derives the caller ID of a call from
+  the outbound request's From user when the extension's **Outbound CID** is
+  empty, while the SMS side used the trunk's DID, so only the call looked
+  wrong.
+- Registration must stay on `102` (the AOR the server knows), so the fix is a
+  second identity rather than changing `account.number`: `account.caller_id`
+  feeds the From user of the initial INVITE and MESSAGE and the dialogs we
+  place (re-INVITE, ACK, BYE, REFER), while REGISTER and the Contact URI keep
+  `localNumber()`. An answered call keeps our AOR in its From. Both requests
+  also carry the number as `P-Asserted-Identity` for a trunk that reads that
+  header instead. Empty keeps the old behaviour.
+- Verified by the fake UDP server: four new integration checks assert that a
+  text and a call both present `sip:3527821543@` and that the INVITE carries
+  the P-Asserted-Identity.
+- Verified on the real PBX once 10.0.0.145 answered again. `voipdialer
+  register` still logs `registered as 102`, and `strace -f -e trace=sendto`
+  over `voipdialer call 9999` (a non-existent extension, so nothing rings)
+  shows every INVITE - the first, the one challenged for Digest auth, and the
+  one retried after `491` - with `From: "102" <sip:3527821543@10.0.0.145>`
+  and the same `P-Asserted-Identity`, while `Contact` stays
+  `<sip:102@...>` and `Authorization` stays `username="102"`. What the far
+  end *displays* still needs a call to a phone; a PBX that sets the
+  extension's Outbound CID also overrides the client - that setting is the
+  other half of the fix.
+- The installed `~/.local/bin/voipdialer` on this machine is now this working
+  tree's ReleaseSafe build (`./install.sh`), and
+  `~/.config/voipdialer/dialer.toml` - the copy the app reads, not the
+  gitignored repo one - carries `caller_id = "3527821543"`; before that both
+  were the 0.2.4 release, which does not know the setting.
+
+### The 0.2.5 release
+
+- `0.2.5` is the caller-ID release, and it is prepared but not published:
+  `version`, `pkgver`, the README tarball names and the integration
+  assertion are bumped, `CHANGELOG.md`'s `[Unreleased]` entries sit under
+  `## [0.2.5] - 2026-12-10`, and `release-notes/v0.2.5.md` holds the body.
+  Tagging `v0.2.5` and pushing is what publishes, so that step is left to
+  whoever cuts the release; nothing here has touched the remote besides the
+  feature commit.
+- `pkgver` moved before the sums exist, which is the documented order but
+  leaves `makepkg -f` refusing in the meantime: the checksums in
+  `packaging/PKGBUILD` are still `0.2.4`'s. That is expected until step 4 of
+  the checklist, not a broken package.
+- `~/.local/bin/voipdialer` was reinstalled from this tree after the bump, so
+  it reports `0.2.5` and carries the caller-ID work.
 
 ### The release
 
@@ -2335,9 +2758,10 @@ behind the window.
 
 ### Known gaps
 
-- No browser exists on this machine, so the page has not been looked at or
-  clicked: layout, focus and scroll behaviour are unverified, and nothing has
-  been run on Windows (the increment "compiles", it is not "supported").
+- The page's layout and tab switching are now checked in a real browser (see
+  "The browser panel, looked at"); focus order, scrolling inside long threads
+  and anything on Windows remain unseen (the increment "compiles", it is not
+  "supported").
 - The port has no authentication. It is loopback-only, but any local process
   that finds the port can drive the dialer, so the printed URL is a capability.
 - Closing the tab does not stop anything: the panel and the dialer keep running
@@ -3180,6 +3604,16 @@ control mode, so no SIP/audio code was duplicated in QML.
   named "VoIP Dialer (Terminal)".
 - Run from the checkout without installing:
   `VOIPDIALER_BIN=$PWD/zig-out/bin/voipdialer qs -p gui`.
+- The installed copy is checked the same way, without touching the real PBX:
+  with `XDG_CONFIG_HOME` over a scratch copy of the installed named config and
+  `VOIPDIALER_CONFIG` pointing at a loopback config with `register = false`,
+  `qs -c voipdialer` printed `Configuration Loaded`, spawned
+  `~/.local/bin/voipdialer ipc` (the path `install.sh` baked into the QML), and
+  drew the panel: its header with an offline dot, the Dial, Contacts, Msgs,
+  Calls and Setup tabs, the dial pad and a `ready` status line, read off a grim
+  capture on 2026-12-14. That also shows the lifted `dialerStarted()` and
+  `dialerStopped()` in a real session, not just under node. The panel and its
+  child were stopped afterwards; nothing registered with the PBX.
 
 ### Verification (2026-12-05)
 

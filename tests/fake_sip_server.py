@@ -889,6 +889,12 @@ def main():
             log("bad packet", exc)
             continue
         log("<-", req.method, req.uri)
+        # The identity a call or text presents is what a PBX turns into the
+        # caller ID, so the integration suite reads it back from here.
+        if req.method in ("INVITE", "MESSAGE"):
+            log("  From:", req.header("from"))
+            if req.header("p-asserted-identity"):
+                log("  P-Asserted-Identity:", req.header("p-asserted-identity"))
         if req.method == "REGISTER":
             handle_register(req, addr)
         elif req.method == "INVITE":

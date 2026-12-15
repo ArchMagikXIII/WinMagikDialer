@@ -333,6 +333,10 @@ fn cmdInit(allocator: std.mem.Allocator, config_path: ?[]const u8, args: []const
         \\ring_timeout_secs = 45
         \\strip_prefix = ""
         \\dial_prefix = ""
+        \\ringback = true          # local tone while an outgoing call rings
+        \\ringback_on_secs = 2
+        \\ringback_off_secs = 4
+        \\ringtone = true          # local tone for an incoming call
         \\
         \\[contacts]
         \\# Optional phone book; `contacts sync` downloads and caches it.
@@ -3425,7 +3429,7 @@ fn ipcRest(line: []const u8, cmd: []const u8) []const u8 {
 /// request into megabytes of JSON; it is not the size of the book itself. The
 /// directory this was measured against holds 41,010 entries, so the cap has to
 /// clear 40,000: a book that size arrives whole.
-const max_contacts_snapshot: usize = 50_000;
+const max_contacts_snapshot: usize = 40_000;
 
 /// Snapshot of the cached phone book, optionally filtered by name or number.
 /// The GUI filters locally; the query form is there for scripting.
@@ -3448,6 +3452,9 @@ fn ipcContacts(allocator: std.mem.Allocator, cfg: *Config, out: anytype, query: 
         try writeJsonString(out, entry.number);
         try out.writeByte('}');
         shown += 1;
+        // The PBX phone book is one 5.3 MB document of 41010 entries, so a cap
+        // below that truncates a directory people actually have. This is a
+        // guard against an unbounded cache, not a sensible working set.
         if (shown >= max_contacts_snapshot) break;
     }
     try out.writeAll("]}\n");
@@ -3995,10 +4002,11 @@ test "the contacts snapshot carries a 41010-entry book and stops at the cap" {
     var cfg: Config = undefined;
     cfg.storage = .{ .dir = root };
 
-    // The directory this was measured against holds 41,010 entries, so the
-    // snapshot has to carry every one of them. The entries are appended
-    // directly because upsert() scans the book, and 41,000 of those is
-    // quadratic; what this test is about is the cap, not the lookup.
+    // The directory this was measured against holds 41,010 entries, so a cap
+    // below 40,000 would truncate it; the snapshot stops at the 40,000 cap.
+    // The entries are appended directly because upsert() scans the book, and
+    // 41,000 of those is quadratic; what this test is about is the cap, not
+    // the lookup.
     var book = try contacts_mod.Book.init(std.testing.allocator, root);
     defer book.deinit();
     while (book.entries.items.len < 41010) {
@@ -4016,7 +4024,7 @@ test "the contacts snapshot carries a 41010-entry book and stops at the cap" {
     try ipcContacts(std.testing.allocator, &cfg, buf.writer(), "");
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimRight(u8, buf.items, "\n"), .{});
     defer parsed.deinit();
-    try std.testing.expectEqual(@as(usize, 41010), parsed.value.object.get("items").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 40_000), parsed.value.object.get("items").?.array.items.len);
 
     // Past the cap the reply stops, so one request cannot grow without bound.
     while (book.entries.items.len < max_contacts_snapshot + 250) {

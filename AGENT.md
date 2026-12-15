@@ -76,7 +76,7 @@ update the Windows host and this document in the same change.
 | Path | Purpose |
 | --- | --- |
 | `build-windows.ps1` | Builds the Zig backend and C# host, fetches/pins the WebView2 SDK, and assembles `dist\VoIPDialer\`. |
-| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. |
+| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. Without the WebView2 runtime it shows a message with the runtime download address, starts no backend and exits 1 (no browser fallback). A failed start stops the backend before exiting 1. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `install-windows.ps1` | Installs the built app for the current user: mirrors `dist\VoIPDialer` into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping its `dialer.toml`), adds a Start Menu shortcut and an Apps entry, and carries its own `-Uninstall` (which keeps the installed `dialer.toml`). |
 | `windows/make-installer.ps1` | Packs `dist\VoIPDialer` into a zip (without ffmpeg unless `-WithFfmpeg`), embeds it in `windows\MagikDialerInstaller.cs` with csc, and writes the tracked `MagikDialer.exe` at the repository root. Embedding ffmpeg is for offline machines only: the result is over GitHub's 100 MB file limit, so it cannot be committed. |
@@ -360,35 +360,45 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-14, at the 0.2.5 release on top of upstream `14db5a3` (the
-0.2.2, 0.2.3 and 0.2.4 releases): the fork is up to date with upstream, `zig
-fmt --check`, `zig build test` (147 passed, 4 skipped - upstream's POSIX-only
-cases) and `zig build check-windows` pass, the full Windows suite passes (203
-passed, 0 failed, 3 skipped on the last run) with `windows/tcp-test.ps1` green
-too (100 passed, 0 failed, 3 skipped), and the tracked `MagikDialer.exe` is
-rebuilt at 0.2.5. The `Windows app` workflow has been red since 2026-12-08; run
-`49386317295` (`4aaef5b`) failed two checks on the runner, `the dialer received
-the H.264 stream` and `refused call: the refusal was ACKed`, and both were
-harness races rather than protocol bugs. The log artifact had been empty
-because the suites write to `%TEMP%` and the upload looked in `runner.temp`;
-the TCP scenario killed the server while the client's ACK was still in flight;
-and the video was a single ~40 ms burst that a busy machine missed. All three
-are fixed (`Wait-Log`, a repeating stream, a staging step, and the drain in
-`rxLoopStream`), and run `49395166566` is the first green `Windows app` job
-since 2026-12-08: 7, 210 passed / 0 failed / 2 skipped and 100 / 0 / 3, no
-`FAIL` line in the log. `windows/smoke-test.ps1`
-passed 13 checks before this machine lost the WebView2 runtime: the host now
-shows "Couldn't find a compatible Webview2 Runtime installation", so its last
-two checks (closing the window, the backend exiting with it) cannot pass here
-until that runtime is reinstalled. The previously committed build behaves the
-same, so it is the machine, not the code. The `Windows app` job failed its
-integration step on `9c2d791` and on `13aeb3d` before it with no way to see
-which checks; the workflow now uploads the suite's logs on a failure. Keep this
-section current - a new
-session reads it before anything else, and a stale copy is worse than none.
+State as of 2026-12-14, at 0.2.5 on top of upstream `bdf35c4` (the last upstream
+0.2.5 batch, merged after the 0.2.2-0.2.4 sync): the fork is up to date with
+upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
+skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
+`node tests/panel_js_test.js` (156/0), `node tests/qml_js_test.js` (184/0) and
+`node tests/panel_dom_test.mjs` (36/0) pass. The full Windows suite passes (203
+passed, 0 failed, 3 skipped on the last run), `windows/tcp-test.ps1` is green
+(100 passed, 0 failed, 3 skipped), `windows/smoke-test.ps1` passes 13/13 (the
+machine has the WebView2 runtime again, version 158.0.4370.61), and the tracked
+`MagikDialer.exe` is rebuilt at 0.2.5 from that tree. `Windows app` run
+`49395166566` (commit `b54d200`) was the first green job since 2026-12-08: 7
+unit checks, integration 210 passed / 0 failed / 2 skipped, TCP 100 / 0 / 3, no
+`FAIL` line; the log artifact called the suites were writing under `%TEMP%`
+instead of `runner.temp`, `recv-video` caught a one-shot H.264 burst, and
+`rxLoopStream` never drained the signalling queue on exit (the TCP ACK for a
+refused INVITE was freed unsent). All three are fixed and recorded in
+`NOTES.md`. The upstream 0.2.5 merge added caller ID as `P-Asserted-Identity`,
+local ringback/ringtone, the 40000-entry snapshot cap and 16 MiB panel line,
+200-row contact paging, the Android config gate and the node panel suites, with
+post-release entries under `CHANGELOG.md`'s `[Unreleased]` heading (version still
+0.2.5). `windows/VoIPDialerHost.cs` now handles a missing WebView2 runtime: it
+shows the download address, starts no backend and exits 1; a failed start stops
+the backend and exits 1 too. Keep this section current - a new session reads it
+before anything else, and a stale copy is worse than none.
 
 What landed last (Windows work on top of the 0.2.1 sync):
 
+- Missing WebView2 runtime: `VoIPDialerHost` checks for it before starting the
+  backend, shows a message naming the runtime and Microsoft's download address,
+  starts no backend, and exits 1; no browser fallback. A start failure after the
+  backend is up now stops it and exits 1.
+- Upstream `bdf35c4` merged (20 commits after `14db5a3`): caller ID sent as
+  `P-Asserted-Identity`, local ringback/ringtone, 40,000-entry phone-book
+  snapshot with the 16 MiB panel line, 200-row contact paging, Android config
+  gate, node panel suites and the installed-panel test. `src/` took upstream's
+  behaviour, the fork panel kept its messages layout and gained the paging, and
+  the node browser-panel test was adapted to that panel (156 checks).
+- Upstream release bodies for `v0.2.4` through `v0.2.0` were pasted from their
+  `CHANGELOG.md` sections over the generated compare links.
 - SIP datagrams are queued to the receive loop on Windows. A `sendto` from
   the calling thread waited for that loop's `select` to release the socket -
   8 to 36 seconds under load - which delayed REGISTERs, INVITEs and BYEs past
@@ -499,3 +509,4 @@ Next, in the order they were suggested:
 | 2026-12-08 | `b53d87f` | Merged the 0.2.0 and 0.2.1 releases: hold audio coverage, RFC 4028 session refreshes with the `491`/glare paths, in-dialog re-INVITEs applied to the addressed call, ACKs for refused INVITEs, the linear-time phone-book sync and the `socket_error` ordering fix. Only `CHANGELOG.md` conflicted (both sides kept). `zig fmt --check`, `zig build test` and `zig build check-windows` pass. Two fork fixes came out of the Windows suite: SIP datagrams are queued to the receive loop on Windows (a `sendto` from another thread waited 8-36 s for its `select`, delaying a BYE by up to half a minute), and `util.monoMs` now reads a monotonic clock instead of the system clock. Also added `init --from-microsip`. |
 | 2026-12-08 | `868567b` | Merged 0.2.1: every inbound in-dialog re-INVITE is applied instead of refused `488` (codec kept or `488`, retargeted media, `sendonly`/`inactive` as hold, echoed `Session-Expires`, Contact as the new target), glare answers `491` and retries after 2.1-4 s with a fresh CSeq, and a refused INVITE (`486`/`487`/`488`/`491`, or the `401`/`407` challenge) is ACKed inside its own transaction. `CHANGELOG.md` conflicted only. `windows/integration-test.ps1` had not covered any of it, so this pass added the `hold`, `timer`, `refused` and `refresh-491` scenarios and extended `waiting` and `core`; `tests/fake_sip_server.py` gained `client_rtp_idle_ms()` and `REFUSAL_T1`, and counts client RTP only when asked. Five suite timing bugs were fixed (nonexistent `history` CLI command, `timer` refresh race, `hold` frame counts, `waiting` single `a`, `refused` T1), `build-windows.ps1` stopped bundling a Chocolatey ffmpeg shim, the stale 0.2.1 installer was rebuilt, and the Windows suite runs 201 / 0 / 0. |
 | 2026-12-09 | `14db5a3` | Merged the 0.2.2, 0.2.3 and 0.2.4 releases: the 0.2.2 phone-book fix already arrived with `b53d87f`; a call publishes a `dialing` state before its INVITE wait and can be cancelled while it rings (`LineReader.hook` raises `Endpoint.requestCancel` so `CANCEL` leaves the parked transaction); `message_sent` carries `delivered`, so a `202` is no longer reported as delivery and the log names the message context it points at. The only `src/` conflict was `transact()`'s cancel check against this fork's form of the same wait (`tests/fake_sip_server.py` kept `REFUSAL_T1` and `client_rtp_idle_ms` beside the new `NO_ANSWER_FLAG`/`ACCEPT_ONLY_FLAG`). `CHANGELOG.md` was restructured so the fork's unreleased notes stay out of the released sections. `windows/AssemblyInfo.cs`, the CLI version and `MagikDialer.exe` are 0.2.4. Two Windows lineages had diverged (one with the MicroSIP import and queued SIP sends, one with the 0.2.1 suite coverage and the ffmpeg shim check) and were merged keeping both. Verified: `zig fmt --check`, `zig build test`, `zig build check-windows`, the full Windows suite 193 / 0 / 3, and `windows/make-installer.ps1`. |
+| 2026-12-14 | `bdf35c4` | Merged the last upstream 0.2.5 batch (20 commits after `14db5a3`): caller ID presented as `P-Asserted-Identity` on INVITE/MESSAGE with `dialogFromUser()`/outbound ACK, local ringback and ringtone through `pacat`/WASAPI (`dial.ringback*`, `dial.ringtone`), 40,000-entry contacts snapshot cap with `max_ipc_line` at 16 MiB, browser-panel contact paging (200 rows + `show more contacts`), Android bundled-config gate and its self-test, `tests/panel_js_test.js`, `tests/qml_js_test.js`, `tests/panel_browser_test.js` and `tests/installed_panel_test.sh`. `src/` took upstream's side; the fork panel kept its messages tab and sliders, and `panel_js_test` was ported to the fork layout (156 checks). The Windows ring code passes `audio.playback_device` to `win_audio.Render.open`. `CHANGELOG.md` puts upstream's batch under `[Unreleased]` (version stays 0.2.5; the fork's tag came first). Verified: fmt, unit 148/4 skipped, node 156/184/36, build-windows, smoke 13/13, Windows suite 203/0/3, TCP 100/0/3. Also added the missing-WebView2-runtime message and pasted upstream release bodies v0.2.0-v0.2.4. |

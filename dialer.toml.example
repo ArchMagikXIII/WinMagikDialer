@@ -35,9 +35,9 @@ password = "change-me"
 display_name = "Desk Phone"
 # Number to use in the From/Contact URI. Defaults to username when empty.
 number = ""
-# Number to present to whoever you call, when it differs from the extension
-# above: a DID behind a PBX extension, say. Auth and REGISTER still use
-# `username`, so this cannot break registration. Empty = the number above.
+# Number presented to the far end on calls and texts (From of the INVITE and
+# MESSAGE). Empty keeps `number`. Registration still uses `number`, so an
+# extension can register while its calls show the trunk's public number.
 caller_id = ""
 
 [audio]
@@ -90,6 +90,12 @@ auto_answer = false        # answer incoming calls without asking
 ring_timeout_secs = 45     # give up after this long
 strip_prefix = ""          # e.g. "0" to drop a leading trunk prefix
 dial_prefix = ""           # e.g. "9" to reach an outside line
+# Local tones. The PBX's 180 Ringing is not audio, so these play on the
+# configured output device instead of leaving the line silent.
+ringback = true            # tone while an outgoing call rings
+ringback_on_secs = 2       # cadence: tone for this long,
+ringback_off_secs = 4      # then silence for this long
+ringtone = true            # tone for an incoming call until it is answered
 
 [contacts]
 # Optional phone book (JSON, HTML or CSV from the PBX/provider).

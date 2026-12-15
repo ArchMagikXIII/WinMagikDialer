@@ -452,6 +452,7 @@
         <button id="savecontact" class="primary">save</button>
       </div>
       <ul class="list" id="contactlist"></ul>
+      <button id="morecontacts" class="hidden">show more contacts</button>
       <div class="muted" id="contactmeta"></div>
     </section>
 
@@ -571,6 +572,10 @@ const ROWS = [
   { key: "dial.ring_timeout_secs", label: "Ring timeout (s)", kind: "number" },
   { key: "dial.strip_prefix", label: "Strip prefix", kind: "text" },
   { key: "dial.dial_prefix", label: "Dial prefix", kind: "text" },
+  { key: "dial.ringback", label: "Ringback tone", kind: "bool" },
+  { key: "dial.ringback_on_secs", label: "Ringback on (s)", kind: "number" },
+  { key: "dial.ringback_off_secs", label: "Ringback off (s)", kind: "number" },
+  { key: "dial.ringtone", label: "Incoming ring tone", kind: "bool" },
   { section: "Contacts" },
   { key: "contacts.url", label: "Phone book URL", kind: "text" },
   { key: "contacts.tls_verify", label: "Verify TLS", kind: "bool" },
@@ -582,7 +587,7 @@ const S = {
   registered: false, callState: "idle", peer: "", duration: 0,
   muted: false, held: false, recording: false, unread: 0,
   incoming: false, caller: "", notice: "", account: "", domain: "",
-  tab: "dial", search: "", contacts: [], threads: [], history: [],
+  tab: "dial", search: "", contactRows: 200, contacts: [], threads: [], history: [],
   historyQuery: "", threadQuery: "",
   callId: "", callText: "",
   openPeer: "", threadItems: [], pending: [],
@@ -780,24 +785,26 @@ function renderDial() {
   $("#callinfo").textContent = text;
 }
 
-// A phone book can hold tens of thousands of entries (the directory this was
-// built against is 41,010), and painting that many rows would freeze the tab.
-// The first screenful is painted and the count says where the rest are.
-const CONTACT_ROWS = 400;
+// The phone book can hold 40000 entries and every row is a DOM node, so the
+// list renders a page of them and the search box is the way into the rest.
+// Without the cut, a full PBX directory locks the page up for seconds on every
+// poll that carries it.
+const CONTACT_ROWS = 200;
 
 function renderContacts() {
   const query = S.search.trim().toLowerCase();
   const shown = S.contacts.filter((c) =>
     !query || c.name.toLowerCase().includes(query) || c.number.toLowerCase().includes(query));
-  const rows = shown.slice(0, CONTACT_ROWS);
-  setHTML("#contactlist", rows.map((c) =>
+  setHTML("#contactlist", shown.slice(0, S.contactRows).map((c) =>
     '<li data-number="' + esc(c.number) + '">' +
       '<span class="name">' + esc(c.name || c.number) + "</span>" +
       '<span class="tail">' + esc(c.number) + "</span>" +
     "</li>").join(""));
-  $("#contactmeta").textContent = shown.length + " of " + S.contacts.length + " contacts" +
-    (shown.length > rows.length ? " · showing the first " + rows.length + ", search to narrow it" : "") +
+  const more = shown.length > S.contactRows
+    ? ", first " + S.contactRows + " shown" : "";
+  $("#contactmeta").textContent = shown.length + " of " + S.contacts.length + " contacts" + more +
     (S.syncing ? " · syncing…" : "");
+  $("#morecontacts").classList.toggle("hidden", shown.length <= S.contactRows);
   $("#sync").disabled = S.syncing;
 }
 
@@ -1051,6 +1058,8 @@ function handleLine(msg) {
   }
   if (msg.type === "contacts") {
     S.contacts = msg.items || [];
+    // A fresh directory starts its list from the top again.
+    S.contactRows = CONTACT_ROWS;
     return;
   }
   if (msg.type === "threads") {
@@ -1334,6 +1343,11 @@ function wire() {
 
   $("#search").addEventListener("input", (event) => {
     S.search = event.target.value;
+    S.contactRows = CONTACT_ROWS;
+    renderContacts();
+  });
+  $("#morecontacts").addEventListener("click", () => {
+    S.contactRows += CONTACT_ROWS;
     renderContacts();
   });
   $("#sync").addEventListener("click", () => {

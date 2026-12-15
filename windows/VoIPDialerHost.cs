@@ -27,7 +27,7 @@ namespace VoipDialerHost
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static int Main()
         {
             bool created;
             using (var mutex = new Mutex(true, "VoIPDialer.Desktop.SingleInstance", out created))
@@ -36,13 +36,17 @@ namespace VoipDialerHost
                 {
                     MessageBox.Show("VoIP Dialer is already running.", "VoIP Dialer",
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
+                    return 0;
                 }
 
                 NativeMethods.SetCurrentProcessExplicitAppUserModelID("Magik.VoIPDialer");
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                var form = new MainForm();
+                Application.Run(form);
+                // Non-zero when the window could not start, so `voipdialer gui`
+                // and scripts see why it closed instead of a silent zero.
+                return form.ExitCode;
             }
         }
     }
@@ -59,6 +63,9 @@ namespace VoipDialerHost
         private string panelUrl;
         private StreamWriter logFile;
         private bool closing;
+
+        // Set when the window could not show the panel; Program.Main returns it.
+        internal int ExitCode { get; private set; }
 
         public MainForm()
         {
@@ -133,10 +140,47 @@ namespace VoipDialerHost
             StopBackend();
         }
 
+        private static bool HasWebView2Runtime()
+        {
+            try
+            {
+                return !string.IsNullOrEmpty(
+                    CoreWebView2Environment.GetAvailableBrowserVersionString());
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ShowMissingRuntime()
+        {
+            // No browser fallback: the window is the app, so without its
+            // engine say so plainly instead of a raw COM exception or a
+            // hidden backend left running behind an empty window.
+            ExitCode = 1;
+            LogLine("WebView2 runtime not found; the backend was not started");
+            status.Text = "WebView2 Runtime is not installed.";
+            MessageBox.Show(this,
+                "VoIP Dialer needs Microsoft Edge WebView2 Runtime to show its window, " +
+                "and it is not installed on this computer.\n\n" +
+                "Install the WebView2 Runtime from Microsoft:\n" +
+                "https://developer.microsoft.com/microsoft-edge/webview2/\n\n" +
+                "Then start VoIP Dialer again.",
+                "VoIP Dialer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Close();
+        }
+
         private async void OnShown(object sender, EventArgs e)
         {
             try
             {
+                if (!HasWebView2Runtime())
+                {
+                    ShowMissingRuntime();
+                    return;
+                }
+
                 // The WebView2 runtime and the dialer are independent. Start
                 // both now so the window is ready as soon as the panel URL
                 // arrives instead of paying for them one after the other.
@@ -146,13 +190,29 @@ namespace VoipDialerHost
                     CoreWebView2Environment.CreateAsync(null, userData, null);
 
                 panelUrl = await StartBackendAsync();
-                await InitializeWebViewAsync(panelUrl, await environment);
+                try
+                {
+                    await InitializeWebViewAsync(panelUrl, await environment);
+                }
+                catch (Exception)
+                {
+                    // The runtime can disappear or fail to load after the check.
+                    if (!HasWebView2Runtime())
+                    {
+                        ShowMissingRuntime();
+                        return;
+                    }
+                    throw;
+                }
                 status.Visible = false;
                 webView.Visible = true;
                 webView.Focus();
             }
             catch (Exception ex)
             {
+                // A failed start must not leave the backend running unseen.
+                StopBackend();
+                ExitCode = 1;
                 status.Text = "Could not start VoIP Dialer.";
                 MessageBox.Show(this, ex.Message, "VoIP Dialer",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);

@@ -202,6 +202,24 @@ fi
 await '"event":"ready"'; check "the ready event reaches the page" "$?"
 await '"registered":true'; check "the state stream reports the registration" "$?"
 
+echo "== a phone book larger than the old cap =="
+# The panel used to receive the first 500 cached contacts only. A 40001-entry
+# cache has to come back whole (the cap is 40000, above the 41010-entry PBX
+# directory), and the cut has to be the cap, not a side effect of deduplication
+# or the JSON framing. The entry count is the real PBX directory's.
+mkdir -p "$tmp/data"
+python3 - "$tmp/data/contacts.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    for i in range(40001):
+        f.write(json.dumps({"name": "Contact %d" % i, "number": "9%05d" % i}) + "\n")
+PY
+post "contacts" > /dev/null
+await '"type":"contacts"'; check "the panel serves the phone book" "$?"
+contact_count=$(poll | grep -o '"number":' | wc -l)
+[ "$contact_count" -eq 40000 ]
+check "it carries 40000 of 40001 cached entries (got $contact_count)" "$?"
+
 echo "== call, mute, hangup =="
 post "call 1002" | grep -q '"ok":true'; check "call is accepted" "$?"
 # The dialer blocks in the INVITE transaction, so it has to publish this itself

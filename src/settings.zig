@@ -16,23 +16,24 @@ pub const Config = config.Config;
 
 /// Every editable setting, in the order the panel lists them.
 pub const keys = [_][]const u8{
-    "server.host",           "server.port",                "server.transport",
-    "server.register",       "server.tls_verify",          "server.outbound_proxy",
-    "server.local_ip",       "server.local_port",          "server.expiry",
-    "server.keepalive_secs", "account.username",           "account.auth_id",
-    "account.password",      "account.display_name",       "account.number",
-    "account.caller_id",     "audio.enabled",              "audio.capture",
-    "audio.playback",        "audio.codec",                "audio.capture_device",
-    "audio.playback_device", "audio.record",               "audio.srtp",
-    "video.enabled",         "video.source",               "video.device",
-    "video.width",           "video.height",               "video.fps",
-    "video.display",         "ai.enabled",                 "ai.base_url",
-    "ai.api_key",            "ai.model",                   "ai.transcribe_model",
-    "ai.transcribe_cmd",     "ai.transcribe_timeout_secs", "ai.split_turns",
-    "ai.language",           "ai.max_tokens",              "ai.auto_summarize",
-    "dial.auto_answer",      "dial.ring_timeout_secs",     "dial.strip_prefix",
-    "dial.dial_prefix",      "contacts.url",               "contacts.tls_verify",
-    "storage.dir",
+    "server.host",            "server.port",                "server.transport",
+    "server.register",        "server.tls_verify",          "server.outbound_proxy",
+    "server.local_ip",        "server.local_port",          "server.expiry",
+    "server.keepalive_secs",  "account.username",           "account.auth_id",
+    "account.password",       "account.display_name",       "account.number",
+    "account.caller_id",      "audio.enabled",              "audio.capture",
+    "audio.playback",         "audio.codec",                "audio.capture_device",
+    "audio.playback_device",  "audio.record",               "audio.srtp",
+    "video.enabled",          "video.source",               "video.device",
+    "video.width",            "video.height",               "video.fps",
+    "video.display",          "ai.enabled",                 "ai.base_url",
+    "ai.api_key",             "ai.model",                   "ai.transcribe_model",
+    "ai.transcribe_cmd",      "ai.transcribe_timeout_secs", "ai.split_turns",
+    "ai.language",            "ai.max_tokens",              "ai.auto_summarize",
+    "dial.auto_answer",       "dial.ring_timeout_secs",     "dial.strip_prefix",
+    "dial.dial_prefix",       "dial.ringback",              "dial.ringback_on_secs",
+    "dial.ringback_off_secs", "dial.ringtone",              "contacts.url",
+    "contacts.tls_verify",    "storage.dir",
 };
 
 /// The config as one JSON object, no surrounding envelope.
@@ -88,6 +89,10 @@ pub fn toJson(allocator: std.mem.Allocator, cfg: *const Config) ![]u8 {
     try out.num("dial.ring_timeout_secs", cfg.dial.ring_timeout_secs);
     try out.str("dial.strip_prefix", cfg.dial.strip_prefix);
     try out.str("dial.dial_prefix", cfg.dial.dial_prefix);
+    try out.flag("dial.ringback", cfg.dial.ringback);
+    try out.num("dial.ringback_on_secs", cfg.dial.ringback_on_secs);
+    try out.num("dial.ringback_off_secs", cfg.dial.ringback_off_secs);
+    try out.flag("dial.ringtone", cfg.dial.ringtone);
     try out.str("contacts.url", cfg.contacts.url);
     try out.flag("contacts.tls_verify", cfg.contacts.tls_verify);
     try out.str("storage.dir", cfg.storage.dir);
@@ -156,6 +161,10 @@ pub fn apply(cfg: *Config, arena: std.mem.Allocator, text: []const u8) Error!voi
     if (try num(obj, "dial.ring_timeout_secs")) |v| next.dial.ring_timeout_secs = try count(v);
     if (try str(arena, obj, "dial.strip_prefix")) |v| next.dial.strip_prefix = v;
     if (try str(arena, obj, "dial.dial_prefix")) |v| next.dial.dial_prefix = v;
+    if (try flag(obj, "dial.ringback")) |v| next.dial.ringback = v;
+    if (try num(obj, "dial.ringback_on_secs")) |v| next.dial.ringback_on_secs = try count(v);
+    if (try num(obj, "dial.ringback_off_secs")) |v| next.dial.ringback_off_secs = try count(v);
+    if (try flag(obj, "dial.ringtone")) |v| next.dial.ringtone = v;
     if (try str(arena, obj, "contacts.url")) |v| next.contacts.url = v;
     if (try flag(obj, "contacts.tls_verify")) |v| next.contacts.tls_verify = v;
     if (try str(arena, obj, "storage.dir")) |v| next.storage.dir = v;
@@ -298,6 +307,10 @@ pub fn save(cfg: *const Config) !void {
     try w.print("ring_timeout_secs = {d}\n", .{cfg.dial.ring_timeout_secs});
     try keyString(w, "strip_prefix", cfg.dial.strip_prefix);
     try keyString(w, "dial_prefix", cfg.dial.dial_prefix);
+    try w.print("ringback = {s}\n", .{boolText(cfg.dial.ringback)});
+    try w.print("ringback_on_secs = {d}\n", .{cfg.dial.ringback_on_secs});
+    try w.print("ringback_off_secs = {d}\n", .{cfg.dial.ringback_off_secs});
+    try w.print("ringtone = {s}\n", .{boolText(cfg.dial.ringtone)});
 
     try w.writeAll("\n[contacts]\n");
     try keyString(w, "url", cfg.contacts.url);
@@ -411,6 +424,10 @@ test "settings round-trip through json and back to a file" {
     cfg.ai.model = "gpt-4o";
     cfg.ai.transcribe_cmd = "sh -c \"printf hi\" -f {wav}";
     cfg.ai.transcribe_timeout_secs = 42;
+    cfg.dial.ringback = false;
+    cfg.dial.ringback_on_secs = 1;
+    cfg.dial.ringback_off_secs = 3;
+    cfg.dial.ringtone = false;
     cfg.storage.dir = "/tmp/voipdialer-test";
 
     const json = try toJson(allocator, &cfg);
@@ -422,6 +439,9 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"ai.transcribe_cmd\":\"sh -c") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"ai.transcribe_timeout_secs\":42") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"account.caller_id\":\"3527821543\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"dial.ringback\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"dial.ringback_off_secs\":3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"dial.ringtone\":false") != null);
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -442,6 +462,10 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expectEqualStrings("gpt-4o", edited.ai.model);
     try std.testing.expectEqualStrings("sh -c \"printf hi\" -f {wav}", edited.ai.transcribe_cmd);
     try std.testing.expectEqual(@as(u32, 42), edited.ai.transcribe_timeout_secs);
+    try std.testing.expect(!edited.dial.ringback);
+    try std.testing.expectEqual(@as(u32, 1), edited.dial.ringback_on_secs);
+    try std.testing.expectEqual(@as(u32, 3), edited.dial.ringback_off_secs);
+    try std.testing.expect(!edited.dial.ringtone);
     try std.testing.expectEqualStrings("/tmp/voipdialer-test", edited.storage.dir);
     try std.testing.expectEqualStrings("3527821543", edited.account.caller_id);
 
@@ -458,6 +482,10 @@ test "settings round-trip through json and back to a file" {
     try std.testing.expectEqualStrings("gpt-4o", reloaded.ai.model);
     try std.testing.expectEqualStrings("sh -c \"printf hi\" -f {wav}", reloaded.ai.transcribe_cmd);
     try std.testing.expectEqual(@as(u32, 42), reloaded.ai.transcribe_timeout_secs);
+    try std.testing.expect(!reloaded.dial.ringback);
+    try std.testing.expectEqual(@as(u32, 1), reloaded.dial.ringback_on_secs);
+    try std.testing.expectEqual(@as(u32, 3), reloaded.dial.ringback_off_secs);
+    try std.testing.expect(!reloaded.dial.ringtone);
     try std.testing.expectEqualStrings("/tmp/voipdialer-test", reloaded.storage.dir);
     try std.testing.expectEqualStrings("3527821543", reloaded.account.caller_id);
     try std.testing.expectEqualStrings("3527821543", reloaded.callerId());

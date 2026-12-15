@@ -75,8 +75,33 @@ jobs:
       - name: Panel suite (loopback HTTP API, token and origin checks)
         run: bash tests/panel_test.sh
 
+      # The browser page is one inline script and no browser harness loads it,
+      # so this checks that it parses, that every element id it reaches for
+      # exists, and that the contact list pages instead of drawing every row.
+      # `node` is preinstalled on the runner.
+      - name: Browser panel script (node)
+        run: node tests/panel_js_test.js
+
+      # Same reason, for the QML panel: its functions are lifted out of
+      # shell.qml and run against stub properties, so the commands it sends and
+      # the lines it applies are checked without Quickshell or a display.
+      - name: QML panel script (node)
+        run: node tests/qml_js_test.js
+
+      # Neither suite above ever draws the page, so this one loads it in a real
+      # Chromium (GitHub's Ubuntu image ships Chrome), clicks every tab and
+      # renders it at phone widths. Without a browser it prints a skip.
+      - name: Browser panel in Chromium (node + Chrome)
+        run: node tests/panel_browser_test.js
+
       # Every thread in a dialer allocates through one allocator, so sharing it
       # wrongly only shows under concurrent load; four processes place 45 calls
       # each, which is about 32 s.
       - name: Stress suite (concurrent calls, shared allocator)
         run: bash tests/stress_test.sh
+
+      # An APK is not built here, but the gate that checks one must not rot:
+      # this builds blank and filled-in APKs in a temp dir and asserts the
+      # gate passes the first and fails the second without echoing values.
+      - name: Android bundled-config gate self-test
+        run: bash packaging/android/test-check-bundled-config.sh

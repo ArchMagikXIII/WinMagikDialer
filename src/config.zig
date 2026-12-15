@@ -40,11 +40,11 @@ pub const Config = struct {
         auth_id: []const u8 = "",
         password: []const u8 = "",
         display_name: []const u8 = "",
+        /// The AOR used in From/Contact of REGISTER; usually the extension.
         number: []const u8 = "",
-        /// Number to present to the far end when it differs from the AOR - a
-        /// DID behind a PBX extension, for example. Authentication and
-        /// REGISTER keep using `username`, so presenting it cannot break the
-        /// registration the way moving `number` would.
+        /// Number presented on outbound calls and texts. Empty keeps `number`.
+        /// Registration and the Contact URI always stay on `localNumber()`, so
+        /// an extension can register while its calls show the trunk's DID.
         caller_id: []const u8 = "",
     };
 
@@ -100,6 +100,15 @@ pub const Config = struct {
         strip_prefix: []const u8 = "",
         /// Prepended to every dialled number (e.g. "9").
         dial_prefix: []const u8 = "",
+        /// Play a local ringback while an outgoing call rings. The far end's
+        /// `180 Ringing` carries no audio and a PBX often sends no early
+        /// media, so without this a call is silent until it is answered.
+        ringback: bool = true,
+        ringback_on_secs: u32 = 2,
+        ringback_off_secs: u32 = 4,
+        /// Play a ring tone for an incoming call until it is answered or
+        /// declined. Off leaves the phone silent and the panel to show it.
+        ringtone: bool = true,
     };
 
     pub const Storage = struct {
@@ -133,8 +142,10 @@ pub const Config = struct {
         return self.account.auth_id;
     }
 
-    /// What the far end sees as the caller. `caller_id` lets a number be
-    /// presented without becoming the registered address of record.
+    /// The number a call or text says it is from. A PBX routes and registers
+    /// us by `localNumber()` (the extension), but presents whatever is in the
+    /// From of an outbound request as the caller ID, so that is where the
+    /// public number belongs.
     pub fn callerId(self: *const Config) []const u8 {
         if (self.account.caller_id.len > 0) return self.account.caller_id;
         return self.localNumber();
@@ -288,6 +299,10 @@ pub fn load(allocator: std.mem.Allocator, explicit_path: ?[]const u8) !Config {
         .ring_timeout_secs = clampU32(t.getInt("dial.ring_timeout_secs", 45)),
         .strip_prefix = t.getString("dial.strip_prefix", ""),
         .dial_prefix = t.getString("dial.dial_prefix", ""),
+        .ringback = t.getBool("dial.ringback", true),
+        .ringback_on_secs = clampU32(t.getInt("dial.ringback_on_secs", 2)),
+        .ringback_off_secs = clampU32(t.getInt("dial.ringback_off_secs", 4)),
+        .ringtone = t.getBool("dial.ringtone", true),
     };
     cfg.contacts = .{
         .url = t.getString("contacts.url", ""),
@@ -408,6 +423,7 @@ test "load a config file from disk" {
             \\[account]
             \\username = "1001"
             \\password = "secret"
+            \\number = "102"
             \\caller_id = "3527821543"
             \\[ai]
             \\enabled = true
@@ -423,15 +439,15 @@ test "load a config file from disk" {
     try std.testing.expectEqualStrings("pbx.example.com", cfg.server.host);
     try std.testing.expectEqual(@as(u16, 5070), cfg.server.port);
     try std.testing.expectEqualStrings("1001", cfg.account.username);
-    try std.testing.expectEqualStrings("pbx.example.com", cfg.sipDomain());
-    try std.testing.expectEqualStrings("1001", cfg.authUser());
-    try std.testing.expectEqualStrings("1001", cfg.localNumber());
+    try std.testing.expectEqualStrings("102", cfg.localNumber());
     try std.testing.expectEqualStrings("3527821543", cfg.callerId());
-    // With no caller id the number is presented, as it always was.
-    cfg.account.caller_id = "";
-    try std.testing.expectEqualStrings("1001", cfg.callerId());
+    // Without a caller id the presented number stays the account's own.
+    var fallback = cfg;
+    fallback.account.caller_id = "";
+    try std.testing.expectEqualStrings("102", fallback.callerId());
     try std.testing.expect(cfg.ai.enabled);
     try std.testing.expectEqualStrings("pbx.example.com", cfg.sipDomain());
+    try std.testing.expectEqualStrings("1001", cfg.authUser());
 }
 
 test "dial target formatting" {

@@ -29,18 +29,23 @@ Rules the build depends on:
 ## Testing
 
 ```bash
-zig build test                 # 104 unit tests
-bash tests/integration_test.sh # 51 end-to-end checks over UDP
-bash tests/tcp_test.sh         # 49 checks over TCP, TLS, Opus, SRTP, reconnect
+zig build test                 # 141 unit tests
+bash tests/integration_test.sh # 139 end-to-end checks over UDP
+bash tests/tcp_test.sh         # 124 checks over TCP, TLS, Opus, SRTP, reconnect
                                # (4 skip when there is no capture source)
-bash tests/panel_test.sh       # 35 checks against the browser panel's HTTP API
-bash tests/gui_smoke.sh        # 8 checks that click and type (needs a desktop)
+bash tests/panel_test.sh       # 88 checks against the browser panel's HTTP API
+bash tests/gui_smoke.sh        # 11 checks that click and type (needs a desktop)
+bash tests/installed_panel_test.sh # 11 checks on the installed panel (needs both)
+node tests/panel_js_test.js    # 157 checks on the browser page's script
+node tests/panel_browser_test.js # 24 checks on that page in real Chromium, including a call placed from the pad
+node tests/qml_js_test.js      # 184 checks on the QML panel's script
 zig build check-windows
 ```
 
 The same list runs in CI (`.github/workflows/ci.yml`) on every push and pull
-request; `tests/gui_smoke.sh` skips itself without a sway session and the
-injection tools, so a green CI run does not cover the QML panel's interaction.
+request; the two panel suites skip themselves without a desktop session and
+the tools they need, so a green CI run does not cover the panel's look or its
+clicks.
 
 Test conventions:
 
