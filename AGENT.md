@@ -369,7 +369,7 @@ skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
 passed, 0 failed, 3 skipped on the last run), `windows/tcp-test.ps1` is green
 (100 passed, 0 failed, 3 skipped), `windows/smoke-test.ps1` passes 13/13 (the
 machine has the WebView2 runtime again, version 158.0.4370.61), and the tracked
-`MagikDialer.exe` is rebuilt at 0.2.5 from that tree. `Windows app` run
+`MagikDialer.exe` is rebuilt at 0.2.6 from that tree (released as `v0.2.6`, annotated tag on `cd02330`, installed app 0.2.6; Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app `49619620911` all green, and the published `v0.2.6` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and `.SRCINFO`). `Windows app` run
 `49395166566` (commit `b54d200`) was the first green job since 2026-12-08: 7
 unit checks, integration 210 passed / 0 failed / 2 skipped, TCP 100 / 0 / 3, no
 `FAIL` line; the log artifact called the suites were writing under `%TEMP%`

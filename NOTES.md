@@ -79,7 +79,12 @@ at 0.2.6 (1,389,056 bytes), installed with `install-windows.ps1 -SkipBuild`
 `windows/smoke-test.ps1` passed. Verified: `zig fmt --check build.zig src/`,
 `zig build test` (148 passed, 4 skipped), `zig build`, `zig build check-windows`,
 node suites 156/184/36, `build-windows.ps1`, Windows app version 0.2.6 and
-`MagikDialer.exe` 0.2.6.
+`MagikDialer.exe` 0.2.6. Tag `v0.2.6` (annotated, on `cd02330`) published the
+four tarballs and `SHA256SUMS`; the release workflow (`49619674336`/`49619621676`),
+CI (`49619620674`) and `Windows app` (`49619620911`) are green. The `v0.2.6`
+sums are pinned in `packaging/PKGBUILD` and `.SRCINFO` (`9c29fde9...` x86_64,
+`1ef70dad...` aarch64), and the release body was replaced with the
+`release-notes/v0.2.6.md` text (`## [0.2.6]` section plus the suite line).
 
 ## Latest increment: the last upstream 0.2.5 batch, release bodies and a missing-runtime message (complete)
 
