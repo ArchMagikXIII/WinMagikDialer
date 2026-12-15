@@ -400,7 +400,8 @@ What landed last (Windows work on top of the 0.2.1 sync):
 - `tests/panel_browser_test.js` (the Chromium run) was adapted to the fork
   panel's title (`VoIP Dialer`) and `#account`/`#domain` header after CI run
   `49461384775` failed those two assertions on `c8cd73e`; `Windows app` run
-  `49461384733` was green.
+  `49461384733` was green. Fixed in `d97bb09`, where CI (`49588111728`) and
+  `Windows app` (`49588111558`) are both green.
 - Upstream release bodies for `v0.2.4` through `v0.2.0` were pasted from their
   `CHANGELOG.md` sections over the generated compare links.
 - SIP datagrams are queued to the receive loop on Windows. A `sendto` from

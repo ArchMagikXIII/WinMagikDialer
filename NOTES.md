@@ -142,7 +142,8 @@ fork panel has `<title>VoIP Dialer</title>` and separate `#account` and
 `#domain` fields (`SIP · 127.0.0.1`). `tests/panel_browser_test.js` now checks
 the fork title and that the header names the account and the server; the rest
 of the browser test (tabs, phone-width layout, the call driven from the page)
-already passed on the fork panel.
+already passed on the fork panel. The follow-up commit `d97bb09` is green on
+both workflows: `CI` (run `49588111728`) and `Windows app` (run `49588111558`).
 
 ## Previous increment: panel volume and contacts, and the TCP/TLS suite on Windows (complete)
 
