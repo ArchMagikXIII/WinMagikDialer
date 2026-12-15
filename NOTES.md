@@ -101,6 +101,14 @@ logs the reason, and starts no backend. First run failed after a cold build
 because the 15 s wait was shorter than process start on a loaded machine; the
 wait now follows `$TimeoutSeconds` and awaits the kill.
 
+Verified on `9e11f43`: `windows/integration-test.ps1 -SkipBuild` 207 passed,
+0 failed, 3 skipped; `windows/smoke-test.ps1` 17/17; `windows/make-installer.ps1
+-SkipBuild` rebuilt `MagikDialer.exe`; `install-windows.ps1 -SkipBuild`
+installed the matching `VoIPDialer.exe`/backend/panel hashes, kept
+`caller_id = "3527821543"`, and the installed host took
+`VOIPDIALER_TEST_NO_WEBVIEW2=1` to exit 1 with the log line. GitHub runs: CI
+`49640911354` and `Windows app` `49640910985`, both green.
+
 ## Latest increment: upstream 4f3df8b and release 0.2.6 (complete)
 
 ### Upstream sync `4f3df8b`

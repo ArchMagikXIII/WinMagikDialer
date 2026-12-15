@@ -373,7 +373,10 @@ machine has the WebView2 runtime again, version 158.0.4370.61; the extra four
 checks are the missing-runtime path via `VOIPDIALER_TEST_NO_WEBVIEW2=1`), and
 the suite now also checks the caller ID on Windows (`From` and
 `P-Asserted-Identity`), while `tests/fake_sip_server.py` survives Windows UDP
-resets and replays the cached 200 for a retransmitted INVITE. The tracked
+resets and replays the cached 200 for a retransmitted INVITE. CI
+(`49640911354`) and `Windows app` (`49640910985`) are green on `9e11f43`, the
+commit installed in `%LOCALAPPDATA%\Programs\VoIPDialer` (hashes match
+`dist`, `dialer.toml` kept with `caller_id = "3527821543"`, version 0.2.6). The tracked
 `MagikDialer.exe` is rebuilt at 0.2.6 from that tree (released as `v0.2.6`, annotated tag on `cd02330`, installed app 0.2.6; Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app `49619620911` all green, and the published `v0.2.6` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and `.SRCINFO`). `Windows app` run
 `49395166566` (commit `b54d200`) was the first green job since 2026-12-08: 7
 unit checks, integration 210 passed / 0 failed / 2 skipped, TCP 100 / 0 / 3, no
