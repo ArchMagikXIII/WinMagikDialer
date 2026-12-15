@@ -122,6 +122,22 @@ from the pad against `tests/fake_sip_server.py`. Merged cleanly in
 lists, and `release-notes/v0.2.5.md` stayed the published fork body.
 `node tests/qml_js_test.js` passes 184/0.
 
+### Release 0.2.7
+
+Version 0.2.7 in `src/cli.zig`, `windows/AssemblyInfo.cs`, `packaging/PKGBUILD`,
+`packaging/.SRCINFO`, the README tarball names and the integration version
+assertion; `CHANGELOG.md` moves `[Unreleased]` to `[0.2.7] - 2026-12-15` and
+`release-notes/v0.2.7.md` holds the paste-ready body. `zig fmt --check build.zig
+src/`, `zig build test` (passed), `build-windows.ps1`, `windows/smoke-test.ps1`
+17/17, `windows/make-installer.ps1 -SkipBuild` (`MagikDialer.exe` 0.2.7) and
+`install-windows.ps1 -SkipBuild` (installed app 0.2.7, hashes match `dist`,
+`caller_id = "3527821543"` kept) passed. Tag `v0.2.7` (annotated) published the
+four tarballs and `SHA256SUMS`; Release `49644700857`, CI `49644693006` and
+`Windows app` `49644693069` are green on `adaa028`. The `v0.2.7` sums are pinned
+in `packaging/PKGBUILD` and `.SRCINFO` (`393cd907...` x86_64, `1b810cd2...`
+aarch64), and the release body was replaced with the
+`release-notes/v0.2.7.md` text (26 lines, 5 assets).
+
 ### Release 0.2.6
 
 Version 0.2.6 in `src/cli.zig`, `windows/AssemblyInfo.cs`, `packaging/PKGBUILD`,

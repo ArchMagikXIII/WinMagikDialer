@@ -361,7 +361,7 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-15, at 0.2.6 (released) on top of upstream `4f3df8b` (the
+State as of 2026-12-15, at 0.2.7 (released) on top of upstream `4f3df8b` (the
 QML-pad call in `gui_smoke.sh`, merged after the 0.2.5 batch `bdf35c4`): the
 fork is up to date with upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
 skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
@@ -373,11 +373,17 @@ machine has the WebView2 runtime again, version 158.0.4370.61; the extra four
 checks are the missing-runtime path via `VOIPDIALER_TEST_NO_WEBVIEW2=1`), and
 the suite now also checks the caller ID on Windows (`From` and
 `P-Asserted-Identity`), while `tests/fake_sip_server.py` survives Windows UDP
-resets and replays the cached 200 for a retransmitted INVITE. CI
-(`49640911354`) and `Windows app` (`49640910985`) are green on `9e11f43`, the
-commit installed in `%LOCALAPPDATA%\Programs\VoIPDialer` (hashes match
-`dist`, `dialer.toml` kept with `caller_id = "3527821543"`, version 0.2.6). The tracked
-`MagikDialer.exe` is rebuilt at 0.2.6 from that tree (released as `v0.2.6`, annotated tag on `cd02330`, installed app 0.2.6; Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app `49619620911` all green, and the published `v0.2.6` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and `.SRCINFO`). `Windows app` run
+resets and replays the cached 200 for a retransmitted INVITE. `9e11f43` is
+released as `v0.2.7` (annotated tag on `adaa028`, the tracked `MagikDialer.exe`
+rebuilt at 0.2.7 from that tree, installed app 0.2.7 in
+`%LOCALAPPDATA%\Programs\VoIPDialer` with hashes matching `dist` and
+`dialer.toml` kept with `caller_id = "3527821543"`). On `adaa028`: Release
+`49644700857`, CI `49644693006` and `Windows app` `49644693069` all green;
+the published `v0.2.7` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and
+`.SRCINFO` and the release body is `release-notes/v0.2.7.md`. `MagikDialer.exe`
+was rebuilt at 0.2.6 before that as `v0.2.6` (annotated tag on `cd02330`,
+Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app
+`49619620911` all green). `Windows app` run
 `49395166566` (commit `b54d200`) was the first green job since 2026-12-08: 7
 unit checks, integration 210 passed / 0 failed / 2 skipped, TCP 100 / 0 / 3, no
 `FAIL` line; the log artifact called the suites were writing under `%TEMP%`
