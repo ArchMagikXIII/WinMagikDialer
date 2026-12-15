@@ -397,6 +397,10 @@ What landed last (Windows work on top of the 0.2.1 sync):
   gate, node panel suites and the installed-panel test. `src/` took upstream's
   behaviour, the fork panel kept its messages layout and gained the paging, and
   the node browser-panel test was adapted to that panel (156 checks).
+- `tests/panel_browser_test.js` (the Chromium run) was adapted to the fork
+  panel's title (`VoIP Dialer`) and `#account`/`#domain` header after CI run
+  `49461384775` failed those two assertions on `c8cd73e`; `Windows app` run
+  `49461384733` was green.
 - Upstream release bodies for `v0.2.4` through `v0.2.0` were pasted from their
   `CHANGELOG.md` sections over the generated compare links.
 - SIP datagrams are queued to the receive loop on Windows. A `sendto` from

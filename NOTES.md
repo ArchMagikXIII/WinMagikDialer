@@ -132,6 +132,18 @@ path is verified by reading and by the C# build only. The Android gate
 self-test timed out under this Windows shell (its `python3` is not on `PATH`)
 and was left to CI.
 
+### First CI run after the sync
+
+On `c8cd73e`, `Windows app` (run `49461384733`) passed and `CI` (run
+`49461384775`) failed only in `Browser panel in Chromium (node + Chrome)`: 22
+passed, 2 failed. The new upstream browser test still expected upstream's page
+title `voipdialer` and the combined header text `1001 · 127.0.0.1`, while the
+fork panel has `<title>VoIP Dialer</title>` and separate `#account` and
+`#domain` fields (`SIP · 127.0.0.1`). `tests/panel_browser_test.js` now checks
+the fork title and that the header names the account and the server; the rest
+of the browser test (tabs, phone-width layout, the call driven from the page)
+already passed on the fork panel.
+
 ## Previous increment: panel volume and contacts, and the TCP/TLS suite on Windows (complete)
 
 ### The panel's sliders and contacts

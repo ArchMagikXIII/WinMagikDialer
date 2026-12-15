@@ -244,10 +244,18 @@ dir = "${tmp}/store"
     await loaded;
     await waitFor("state", () => true, 12); // let the poll stream deliver state
 
-    check("the document loaded", (await evaluate("document.title")) === "voipdialer", await evaluate("document.title"));
+    check(
+      "the document loaded",
+      (await evaluate("document.title")) === "VoIP Dialer",
+      await evaluate("document.title"),
+    );
+    const header = await evaluate(
+      "[document.querySelector('#account').innerText, document.querySelector('#domain').innerText].join(' | ')",
+    );
     check(
       "the header names the account and server",
-      (await evaluate("document.querySelector('#card').innerText")).includes(`1001 · 127.0.0.1`),
+      header.includes("1001") && header.includes("127.0.0.1"),
+      header,
     );
     check(
       "an unregistered dialer is shown as such",
