@@ -35,6 +35,9 @@ LAYOUT_COMPOSE_X=$((CARD_X + 190))
 LAYOUT_COMPOSE_Y=$((CARD_Y + 141))
 LAYOUT_PROBE_X=$((CARD_X + 40))
 LAYOUT_PROBE_Y=$((CARD_Y + 128))
+LAYOUT_CALL_X=$((CARD_X + 280))
+LAYOUT_CALL_Y=$((CARD_Y + 500))
+LAYOUT_KEYS=""
 
 pass=0
 fail=0
@@ -97,6 +100,7 @@ dir = "$tmp/store"
 EOF
 
 panel_pid=0
+sip_pid=0
 
 # sway moves the cursor; ydotool only presses the button. `ydotool mousemove
 # --absolute` does not speak screen pixels here, so it is not used.
@@ -155,7 +159,42 @@ read_layout() {
     card="$(layout_value "$line" card)" && {
         IFS=, read -r CARD_X CARD_Y CARD_W CARD_H <<< "$card"
     }
+    pair="$(layout_value "$line" call)" && {
+        LAYOUT_CALL_X="$(pair_x "$pair")"
+        LAYOUT_CALL_Y="$(pair_y "$pair")"
+    }
+    LAYOUT_KEYS="$(layout_value "$line" keys || true)"
     return 0
+}
+
+# The last layout line the panel printed for the dial tab. A state change
+# reprints it, so this is also how the call state is read back.
+last_dial_layout() {
+    grep 'voipdialer-panel-layout' "$1" 2>/dev/null | grep 'tabname=dial' | tail -1
+}
+
+dial_state_is() {
+    local line="$(last_dial_layout "$1")"
+    [ -n "$line" ] || return 1
+    case " $line " in *" callstate=$2 "*) return 0 ;; esac
+    return 1
+}
+
+# Click one of the dial pad keys at the centre the panel reported for it.
+key_click() {
+    local key="$1" entry pair
+    local IFS=';'
+    for entry in $LAYOUT_KEYS; do
+        case "$entry" in
+            "$key":*)
+                pair="${entry#*:}"
+                at "$(pair_x "$pair")" "$(pair_y "$pair")"
+                ydotool click 0xC0 >/dev/null 2>&1
+                return 0
+                ;;
+        esac
+    done
+    return 1
 }
 
 # The last layout line the panel printed for a given tab.
@@ -296,6 +335,9 @@ finish() {
         sleep 0.3
         kill -9 "$panel_pid" 2>/dev/null
     fi
+    if [ "$sip_pid" -gt 0 ] && kill -0 "$sip_pid" 2>/dev/null; then
+        kill "$sip_pid" 2>/dev/null
+    fi
     exit "$1"
 }
 
@@ -311,7 +353,7 @@ check "QML config loads" $?
 # switch is followed by a fresh layout report for the messages tab.
 at "$LAYOUT_TAB_X" "$LAYOUT_TAB_Y"
 ydotool click 0xC0 >/dev/null 2>&1
-wait_until 40 log_has 'tabname=messages' "$tmp/panel-a.log"
+wait_until 60 log_has 'tabname=messages' "$tmp/panel-a.log"
 check "the messages tab is up" $?
 read_layout "$(layout_for_tab "$tmp/panel-a.log" messages)"
 park_cursor
@@ -356,6 +398,56 @@ sleep 0.3
 
 quit_with_key
 check "Ctrl+Q closes the panel" $?
+
+echo "== call: pad, Call, end call =="
+if ! command -v python3 >/dev/null 2>&1; then
+    skip "python3 not installed (fake SIP server unavailable)"
+else
+    python3 "$here/tests/fake_sip_server.py" 25060 > "$tmp/sip.log" 2>&1 &
+    sip_pid=$!
+    wait_until 50 log_has 'listening on' "$tmp/sip.log"
+    check "the fake SIP server listens" $?
+
+    start_panel c
+    kill -0 "$panel_pid" 2>/dev/null
+    check "panel starts (call run)" $?
+    read_layout "$(last_dial_layout "$tmp/panel-c.log")"
+
+    for key in 1 0 0 2; do
+        key_click "$key"
+        sleep 0.1
+    done
+
+    at "$LAYOUT_CALL_X" "$LAYOUT_CALL_Y"
+    ydotool click 0xC0 >/dev/null 2>&1
+    park_cursor
+
+    wait_until 100 log_has 'INVITE answered' "$tmp/sip.log"
+    check "clicking Call answers the INVITE" $?
+    log_has 'INVITE.*1002' "$tmp/sip.log"
+    check "the INVITE goes to the typed number" $?
+    wait_until 100 dial_state_is "$tmp/panel-c.log" active
+    check "the panel shows the active call" $?
+
+    # The same button reads "end call" while busy, and the hold/record and
+    # transfer rows have pushed it down, so its new place is read back.
+    read_layout "$(last_dial_layout "$tmp/panel-c.log")"
+    at "$LAYOUT_CALL_X" "$LAYOUT_CALL_Y"
+    ydotool click 0xC0 >/dev/null 2>&1
+    park_cursor
+    wait_until 100 log_has 'BYE' "$tmp/sip.log"
+    check "clicking end call hangs up" $?
+    wait_until 100 dial_state_is "$tmp/panel-c.log" idle
+    check "the panel returns to ready" $?
+
+    close_panel
+    check "the call panel closes cleanly" $?
+    if [ -f "$tmp/panel-c.log" ] && grep -qi 'error' "$tmp/panel-c.log"; then
+        check "no QML errors during the call" 1
+    else
+        check "no QML errors during the call" 0
+    fi
+fi
 
 echo
 echo "== $pass passed, $fail failed, $skipped skipped"

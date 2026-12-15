@@ -674,7 +674,7 @@ bash tests/integration_test.sh # 139 end-to-end checks against a fake UDP SIP se
 bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 88 checks driving the browser panel's HTTP API, token, origin, busy-port and 40000-contact checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
-bash tests/gui_smoke.sh        # 11 checks that click and type into the panel
+bash tests/gui_smoke.sh        # 20 checks that click and type into the panel, plus a call placed from the pad
 bash tests/installed_panel_test.sh  # 11 checks on the installed panel: named config, baked binary path, layout, a killed dialer restarted, nothing left behind (needs ./install.sh and a session)
 node tests/panel_js_test.js    # 156 checks on the browser page's script: parses, every element id exists, escaping, contact paging, the inbox and a thread, the calls list and a transcript, the settings form, the lines the dialer sends, tab switching, the wired buttons and polling (needs node)
 node tests/qml_js_test.js      # 184 checks on the QML panel's script: parses, the settings form, dial pad, tabs, threads and messages, the calls list, panel position, the dialer's restart budget, and every line the dialer sends (needs node)
@@ -730,7 +730,10 @@ starts the panel against a throwaway config with registration and audio off,
 then uses `swaymsg` to place the cursor and `ydotool`/`wtype` to click and type.
 It checks that the panel comes up, that `+ new message` opens and Escape
 collapses the compose field, that the `×` and `Ctrl+Q` close the panel, and that
-nothing is left running. `tests/installed_panel_test.sh` checks the copy
+nothing is left running. It also starts `tests/fake_sip_server.py`, clicks
+`1 0 0 2` on the dial pad and Call, checks the server answered the INVITE to
+`1002` and the panel reports the call active, then clicks the same button (now
+`end call`) and waits for the BYE and the panel back at idle. `tests/installed_panel_test.sh` checks the copy
 `./install.sh` put on the machine rather than the checkout: `qs -c voipdialer`
 with a scratch `XDG_CONFIG_HOME` and a loopback config has to load the installed
 named config, spawn the binary path baked into it, report its first layout on

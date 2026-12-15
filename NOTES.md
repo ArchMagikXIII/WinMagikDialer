@@ -19,7 +19,7 @@ bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INV
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 88 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
-bash tests/gui_smoke.sh         # 11 checks, real clicks/keys into the panel
+bash tests/gui_smoke.sh         # 20 checks, real clicks/keys and a call from the panel
 node tests/panel_js_test.js     # 156 checks, the browser page's script
 node tests/qml_js_test.js       # 184 checks, the QML panel's script
 node tests/panel_browser_test.js # 24 checks, the browser page in real Chromium, a call included
@@ -632,12 +632,34 @@ dropping the muted flag from the call line, keeping End hidden during a call,
 and a pad key that leaves the field empty. The call section skips - and says
 so - when `python3` is missing; the drawing checks above still run.
 
+### A call placed from the QML panel
+
+The browser page had a real call driven from its pad; the QML panel only had
+the compose-field clicks in `gui_smoke.sh`. The panel now reports the dial pad
+keys and the Call/End button centre in its layout line alongside `callstate`,
+and reprints that line whenever the call state changes, so the smoke test can
+click `1 0 0 2` and Call at the places the panel itself reports instead of
+carrying a copy of the layout. The in-call hold/record and transfer rows push
+the button down (its centre moves from y=403 to y=499 in the test run), so the
+test reads the new line back before clicking `end call`.
+
+Against `tests/fake_sip_server.py` on the scratch config's port, the new
+section checks that the fake server listens, that the panel starts, that
+clicking Call answers an INVITE to `1002`, that the panel reports
+`callstate=active`, that clicking the same button sends the BYE, that the
+panel returns to `callstate=idle`, that the panel closes, and that its log has
+no QML errors - nine new checks, 20 in all, all passing. Dropping the pad's
+keystrokes made four checks fail (no INVITE) and making Call dial instead of
+hang up made the two hang-up checks fail. The call section skips when
+`python3` is missing; it writes screenshots that were not inspected this
+round.
+
 ### Verified
 
 `zig build`, `zig fmt --check`, 141 unit tests, integration 139, TCP 124,
 panel 88 and stress 3 all pass on this tree, as do the 157 checks in
 `tests/panel_js_test.js` and the 184 in `tests/qml_js_test.js`, and
-`gui_smoke` passed 11 of 11 against the refactored panel, and
+`gui_smoke` passed 20 of 20 (including the call from the pad), and
 `tests/installed_panel_test.sh` passed 11 of 11 on the installed copy
 (`./install.sh`, ReleaseSafe): named config loaded, the baked binary spawned
 as the dialer, layout reported on the Dial tab, a killed dialer replaced by a

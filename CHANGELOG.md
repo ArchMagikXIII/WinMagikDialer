@@ -324,6 +324,14 @@ extension, and a ring you can hear while the call is placed.
   without `python3`. Ten deliberate breakages, among them a 300 px card, a
   removed pad key, a Call that sends the wrong number and an End that sends
   nothing, each make it fail.
+- `tests/gui_smoke.sh` (now 20 checks) places a real call from the QML panel
+  against `tests/fake_sip_server.py`: the test reads the pad keys and the
+  Call/End button from the panel's own layout report, clicks `1 0 0 2` and
+  Call, asserts the server logged the INVITE to `1002` and answered it and
+  that the panel reports its state `active`, then clicks the same button (now
+  `end call`, shifted down by the in-call rows) and waits for the BYE and the
+  panel back at `idle`. Dropping the pad's keystrokes or making Call dial
+  instead of hang up each make it fail.
 - `tests/installed_panel_test.sh` (11 checks) launches the installed panel —
   the one whose `shell.qml` sits under `~/.local/share/voipdialer/gui` — the
   way a desktop session does, and checks that `qs -c voipdialer` loads that

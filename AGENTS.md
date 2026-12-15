@@ -33,7 +33,7 @@ bash tests/integration_test.sh                 # SIP over UDP against tests/fake
 bash tests/tcp_test.sh                         # TCP/TLS/Opus/glare against tests/fake_sip_tcp.py
 bash tests/panel_test.sh                       # loopback panel HTTP API, token and origin checks
 bash tests/stress_test.sh                      # concurrent calls sharing an allocator
-bash tests/gui_smoke.sh                        # drives the real panel UI (needs a display)
+bash tests/gui_smoke.sh                        # drives the real panel UI, a call from the pad included (needs a display)
 powershell -File windows/tcp-test.ps1          # the TCP/TLS suite against the Windows binary
 bash tests/installed_panel_test.sh             # the installed panel: named config, baked path, restart (needs ./install.sh and a display)
 node tests/panel_js_test.js                    # 157 checks on the browser page's script (needs node)
@@ -104,7 +104,7 @@ need only `zig fmt --check` plus the suite that asserts what you touched
   (x86_64/aarch64 Linux, x86_64 Windows, aarch64 macOS) and `SHA256SUMS`
   published cleanly.
 - Test counts on this tree: unit 141, integration 139, TCP 124, panel 88,
-  stress 3, `gui_smoke` 11 checks, `installed_panel_test` 11 checks, 157
+  stress 3, `gui_smoke` 20 checks, `installed_panel_test` 11 checks, 157
   checks on the browser page's script
   (`tests/panel_js_test.js`, needs `node`), 24 on the page in headless Chromium
   (`tests/panel_browser_test.js`, skips without a browser), 184 on the QML

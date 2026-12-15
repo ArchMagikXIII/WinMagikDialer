@@ -39,6 +39,9 @@ ShellRoot {
     return packagedBin
   }
 
+  // The keypad, shared by the Grid's Repeater and the layout report.
+  readonly property var padKeys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
+
   // Dialer state, mirrored from `state` lines.
   property bool registered: false
   property string callState: "idle"
@@ -778,12 +781,22 @@ ShellRoot {
     if (!reportLayout) return
     const tab = tabRow.mapToItem(null, 0, 0)
     const compose = composeRow.mapToItem(null, 0, 0)
+    const call = callButton.mapToItem(null, callButton.width / 2, callButton.height / 2)
+    const keys = []
+    for (let i = 0; i < padGrid.children.length && i < root.padKeys.length; i++) {
+      const child = padGrid.children[i]
+      const pos = child.mapToItem(null, child.width / 2, child.height / 2)
+      keys.push(root.padKeys[i] + ":" + Math.round(pos.x) + "," + Math.round(pos.y))
+    }
     console.log("voipdialer-panel-layout",
       "tabname=" + root.tab,
+      "callstate=" + root.callState,
       "card=" + Math.round(card.x) + "," + Math.round(card.y) + "," + card.width + "," + card.height,
       "tab=" + Math.round(tab.x + tabRow.width / 2) + "," + Math.round(tab.y + tabRow.height / 2),
       "compose=" + Math.round(compose.x + composeRow.width / 2) + "," + Math.round(compose.y + composeRow.height / 2),
-      "probe=" + Math.round(compose.x + 40) + "," + Math.round(compose.y + 4))
+      "probe=" + Math.round(compose.x + 40) + "," + Math.round(compose.y + 4),
+      "call=" + Math.round(call.x) + "," + Math.round(call.y),
+      "keys=" + keys.join(";"))
   }
 
   Timer {
@@ -795,6 +808,7 @@ ShellRoot {
   }
 
   onTabChanged: layoutTimer.restart()
+  onCallStateChanged: layoutTimer.restart()
 
   // The panel is a layer-shell surface, and wlr-layer-shell has no move
   // request: a surface's place is its anchors plus margins, and margin writes
@@ -1051,13 +1065,14 @@ ShellRoot {
               }
 
               Grid {
+                id: padGrid
                 Layout.alignment: Qt.AlignHCenter
                 columns: 3
                 rowSpacing: 8
                 columnSpacing: 8
 
                 Repeater {
-                  model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
+                  model: root.padKeys
 
                   Rectangle {
                     width: 104
@@ -1243,6 +1258,7 @@ ShellRoot {
                 }
 
                 Rectangle {
+                  id: callButton
                   Layout.fillWidth: true
                   Layout.preferredHeight: 44
                   radius: 12
