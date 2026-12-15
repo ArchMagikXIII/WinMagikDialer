@@ -4,10 +4,17 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.7] - 2026-12-15
+
+A Windows maintenance release: the missing-WebView2-runtime path is recorded
+and testable, the Windows suite checks the caller ID, and the fake SIP server
+no longer dies or duplicates media when a client retransmits.
 
 ### Added
 
+- The Windows host records a missing WebView2 runtime in `host.log`
+  (`WebView2 runtime not found; the backend was not started`) before exiting 1,
+  so the reason is on disk when the window cannot show it.
 - The Windows suite checks the caller ID a call and a text present, as the
   Linux suite does: `From` and `P-Asserted-Identity` carry
   `account.caller_id` while registration stays on the extension.

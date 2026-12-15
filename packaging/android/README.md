@@ -3,7 +3,7 @@
 This repository is the desktop `voipdialer` tree. It has no Android project:
 no `MainActivity`, `DialerService`, `AndroidManifest.xml`, `res/`, JNI glue,
 Gradle files, APK, or `assets/dialer.toml` in any commit, branch or tag. The
-newest version here is `0.2.6`, and the newest tag is `v0.2.5`.
+newest version here is `0.2.7`, and the newest tag is `v0.2.7`.
 The `0.2.20` Android sources are not recoverable from an APK; only the original
 build tree can supply them.
 

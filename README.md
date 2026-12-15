@@ -174,10 +174,10 @@ desktop entries, the icon and the docs; the Linux tarballs add the systemd
 unit. So a machine without Zig can still install it:
 
 ```bash
-tar -xzf voipdialer-0.2.6-x86_64-linux-gnu.tar.gz
-install -m 0755 voipdialer-0.2.6-x86_64-linux-gnu/voipdialer ~/.local/bin/
+tar -xzf voipdialer-0.2.7-x86_64-linux-gnu.tar.gz
+install -m 0755 voipdialer-0.2.7-x86_64-linux-gnu/voipdialer ~/.local/bin/
 install -d ~/.local/share/voipdialer/gui
-cp voipdialer-0.2.6-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
+cp voipdialer-0.2.7-x86_64-linux-gnu/gui/* ~/.local/share/voipdialer/gui/
 voipdialer doctor
 ```
 
