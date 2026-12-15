@@ -138,6 +138,13 @@ in `packaging/PKGBUILD` and `.SRCINFO` (`393cd907...` x86_64, `1b810cd2...`
 aarch64), and the release body was replaced with the
 `release-notes/v0.2.7.md` text (26 lines, 5 assets).
 
+The installer scenario now checks the installed host's missing-runtime path too
+(four more checks: exits, exits 1, logs `WebView2 runtime not found`, starts no
+backend), so the hook is covered through an actual `MagikDialer.exe` install.
+Verified locally after uninstalling the app: `-Only installer -Installer
+.\MagikDialer.exe` passed 11/11, then `install-windows.ps1 -SkipBuild` restored
+the 0.2.7 app with `caller_id` kept.
+
 ### Release 0.2.6
 
 Version 0.2.6 in `src/cli.zig`, `windows/AssemblyInfo.cs`, `packaging/PKGBUILD`,

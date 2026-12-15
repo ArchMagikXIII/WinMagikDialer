@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The Windows installer scenario checks the installed host's missing-runtime
+  path as well: with `VOIPDIALER_TEST_NO_WEBVIEW2=1` the copy unpacked into the
+  chosen folder exits 1, logs the reason in `host.log` and starts no backend.
+
 ## [0.2.7] - 2026-12-15
 
 A Windows maintenance release: the missing-WebView2-runtime path is recorded

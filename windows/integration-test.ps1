@@ -1659,6 +1659,37 @@ w.close()
             $recordedFull = if ($recorded) { [System.IO.Path]::GetFullPath($recorded) } else { '' }
             Check ($recordedFull -eq [System.IO.Path]::GetFullPath($target)) 'the Apps entry records the chosen folder'
 
+            # The installed copy must take the missing-runtime path too: exit 1,
+            # log the reason in host.log and start no backend. The hook only
+            # skips the modal box, so this runs unattended on a machine with
+            # the runtime installed.
+            $installedHost = Join-Path $target 'VoIPDialer.exe'
+            $hostLog = Join-Path $env:LOCALAPPDATA 'VoIPDialer\host.log'
+            Remove-Item -LiteralPath $hostLog -ErrorAction SilentlyContinue
+            $savedNoRuntime = $env:VOIPDIALER_TEST_NO_WEBVIEW2
+            $env:VOIPDIALER_TEST_NO_WEBVIEW2 = '1'
+            $noRuntime = $null
+            $noRuntimeExited = $false
+            try {
+                $noRuntime = Start-Process -FilePath $installedHost -WorkingDirectory $target -PassThru
+                $noRuntimeExited = $noRuntime.WaitForExit(30000)
+            } finally {
+                if ($null -eq $savedNoRuntime) {
+                    Remove-Item Env:VOIPDIALER_TEST_NO_WEBVIEW2 -ErrorAction SilentlyContinue
+                } else {
+                    $env:VOIPDIALER_TEST_NO_WEBVIEW2 = $savedNoRuntime
+                }
+            }
+            if (-not $noRuntimeExited) {
+                try { $noRuntime.Kill(); $noRuntime.WaitForExit(5000) | Out-Null } catch {}
+            }
+            Check $noRuntimeExited 'the installed host exits without the WebView2 runtime'
+            Check ($noRuntimeExited -and $noRuntime.ExitCode -eq 1) 'the installed host exits 1 without the runtime'
+            $hostLogText = ''
+            if (Test-Path -LiteralPath $hostLog) { $hostLogText = Get-Content -LiteralPath $hostLog -Raw }
+            Check ($hostLogText -match 'WebView2 runtime not found') 'the installed host log names the missing runtime'
+            Check (@(Get-Process -Name 'voipdialer-backend' -ErrorAction SilentlyContinue).Count -eq 0) 'the installed host starts no backend without the runtime'
+
             Start-Process -FilePath $installer -Wait -ArgumentList @('-Uninstall')
             Check (-not (Test-Path -LiteralPath $entry)) 'the uninstall removes the Apps entry'
             $left = @(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue |
