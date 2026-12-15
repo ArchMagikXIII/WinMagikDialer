@@ -76,13 +76,13 @@ update the Windows host and this document in the same change.
 | Path | Purpose |
 | --- | --- |
 | `build-windows.ps1` | Builds the Zig backend and C# host, fetches/pins the WebView2 SDK, and assembles `dist\VoIPDialer\`. |
-| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. Without the WebView2 runtime it shows a message with the runtime download address, starts no backend and exits 1 (no browser fallback). A failed start stops the backend before exiting 1. |
+| `windows/VoIPDialerHost.cs` | Native WinForms window. Starts `voipdialer-backend.exe panel` hidden, waits for the tokenized loopback URL, hosts it in WebView2, and sends `quit` when the window closes. The token is parsed but redacted from the host log. WebView2 environment creation overlaps backend startup. Without the WebView2 runtime it shows a message with the runtime download address, starts no backend and exits 1 (no browser fallback); `VOIPDIALER_TEST_NO_WEBVIEW2=1` takes the same path without the modal so the smoke test can check it. A failed start stops the backend before exiting 1. |
 | `windows/AssemblyInfo.cs` | Product/version metadata compiled into the host exe. |
 | `install-windows.ps1` | Installs the built app for the current user: mirrors `dist\VoIPDialer` into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping its `dialer.toml`), adds a Start Menu shortcut and an Apps entry, and carries its own `-Uninstall` (which keeps the installed `dialer.toml`). |
 | `windows/make-installer.ps1` | Packs `dist\VoIPDialer` into a zip (without ffmpeg unless `-WithFfmpeg`), embeds it in `windows\MagikDialerInstaller.cs` with csc, and writes the tracked `MagikDialer.exe` at the repository root. Embedding ffmpeg is for offline machines only: the result is over GitHub's 100 MB file limit, so it cannot be committed. |
 | `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
-| `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals and clean shutdown, then exits non-zero on failure. |
+| `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals, the missing-WebView2-runtime exit and clean shutdown, then exits non-zero on failure. |
 | `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, a two-sided call whose microphone is a WAV (`VOIPDIALER_CAPTURE_WAV`) for the turn-splitting and `turns: N` checks (`turns` on the `ipc` `history` rows too), SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting (with the parked call's re-INVITE applied), hold through the audio (a WAV for the microphone, `COUNT_CLIENT_RTP=1` and `idle N ms` on the server, the peer's silence read back from the recording), a session timer refreshing a held call, a refused call ACKed before its retransmission, a refresh refused `491` and retried, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs) and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite (including the suite's own installer/ffmpeg round trip against the exe it just built), uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
@@ -155,6 +155,7 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 `windows\smoke-test.ps1` checks, with no manual clicking:
 
 - the window opens with the black UI, 13.5px tab labels and no browser chrome;
+- without the WebView2 runtime (`VOIPDIALER_TEST_NO_WEBVIEW2=1`) it logs the reason, starts no backend and exits 1;
 - the backend runs without a console window and listens on loopback;
 - `host.log` shows `<token>` but never the 32-character capability;
 - `/` and `/api/command` return 404 without the token and a foreign `Host`
@@ -365,10 +366,14 @@ QML-pad call in `gui_smoke.sh`, merged after the 0.2.5 batch `bdf35c4`): the
 fork is up to date with upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
 skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
 `node tests/panel_js_test.js` (156/0), `node tests/qml_js_test.js` (184/0) and
-`node tests/panel_dom_test.mjs` (36/0) pass. The full Windows suite passes (203
+`node tests/panel_dom_test.mjs` (36/0) pass. The full Windows suite passes (207
 passed, 0 failed, 3 skipped on the last run), `windows/tcp-test.ps1` is green
-(100 passed, 0 failed, 3 skipped), `windows/smoke-test.ps1` passes 13/13 (the
-machine has the WebView2 runtime again, version 158.0.4370.61), and the tracked
+(100 passed, 0 failed, 3 skipped), `windows/smoke-test.ps1` passes 17/17 (the
+machine has the WebView2 runtime again, version 158.0.4370.61; the extra four
+checks are the missing-runtime path via `VOIPDIALER_TEST_NO_WEBVIEW2=1`), and
+the suite now also checks the caller ID on Windows (`From` and
+`P-Asserted-Identity`), while `tests/fake_sip_server.py` survives Windows UDP
+resets and replays the cached 200 for a retransmitted INVITE. The tracked
 `MagikDialer.exe` is rebuilt at 0.2.6 from that tree (released as `v0.2.6`, annotated tag on `cd02330`, installed app 0.2.6; Release runs `49619674336`/`49619621676`, CI `49619620674` and Windows app `49619620911` all green, and the published `v0.2.6` `SHA256SUMS` is pinned in `packaging/PKGBUILD` and `.SRCINFO`). `Windows app` run
 `49395166566` (commit `b54d200`) was the first green job since 2026-12-08: 7
 unit checks, integration 210 passed / 0 failed / 2 skipped, TCP 100 / 0 / 3, no

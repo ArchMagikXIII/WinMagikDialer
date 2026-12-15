@@ -5,7 +5,7 @@ changed most recently, how it was verified, and what is known to be missing.
 User-facing documentation lives in `README.md`; this file is the record of
 decisions and state.
 
-Last updated: 2026-12-14.
+Last updated: 2026-12-15.
 
 ## Build and test
 
@@ -53,6 +53,53 @@ exists and `zig` on `PATH` otherwise, which is how CI runs them.
   recordings and the real `dialer.toml` stay out of it (see `.gitignore`),
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
+
+## Latest increment: the Windows CI timeout, retransmitted INVITEs and the missing-runtime path (complete)
+
+### Why the Windows app job failed once
+
+The failed attempt of `Windows app` (`49621861873`, attempt 1) and the
+`windows-suite-logs` artifact showed one cause behind all ten failures: the
+fake SIP server was dead from the core scenario onward. `server.log.err` had
+`ConnectionResetError: [WinError 10054]` in `main()`'s `recvfrom`, and
+`server.log` showed four identical INVITEs answered with four separate RTP
+streams - the client had retransmitted during a slow moment, each answer
+opened new media, so `media: ... lost -16` failed as well as the later
+`turns`/SRTP registration timeouts (`registration request failed: Timeout`).
+
+`tests/fake_sip_server.py` now:
+
+- calls `ignore_udp_resets()` (`SIO_UDP_CONNRESET`, Windows only) on its
+  sockets and catches `ConnectionResetError`/`OSError` in the main loop, the
+  RTCP reader and `send`, so one departed peer cannot stop the server;
+- caches the 200 OK of an outbound INVITE by Call-ID and CSeq and replays the
+  same bytes for a retransmitted INVITE (RFC 3261 17.2.1) instead of opening
+  another media socket and RTP thread.
+
+Checked with a direct UDP retransmit: two 200 answers byte-identical, one
+`RTP ->` line, no stderr. `windows/integration-test.ps1 -SkipBuild -Only core`
+passed 64/64 on the local tree.
+
+### Caller ID on Windows, and the missing runtime
+
+The Linux suite's caller-ID checks are now in the Windows core scenario too:
+`New-DialerConfig -CallerId 3527821543` runs a text and a call against the fake
+server and asserts `From: "Test Phone" <sip:3527821543@` (at least twice) and
+`P-Asserted-Identity: "Test Phone" <sip:3527821543@`, while registration stays
+on `1001`. That verifies the code path from config to wire on Windows; what a
+real callee's phone displays still needs a human call from extension 102, and
+the installed `%LOCALAPPDATA%\Programs\VoIPDialer\dialer.toml` keeps
+`caller_id = "3527821543"` across reinstall.
+
+`windows/VoIPDialerHost.cs` checks `VOIPDIALER_TEST_NO_WEBVIEW2=1` in
+`HasWebView2Runtime()` and skips the modal `MessageBox` only for that hook, so
+the missing-runtime path is testable on a machine that has the runtime. It
+also writes `host.log` through `EnsureLogFile()` on that path
+(`WebView2 runtime not found; the backend was not started`).
+`windows/smoke-test.ps1` grew four checks (17 total): the host exits, exits 1,
+logs the reason, and starts no backend. First run failed after a cold build
+because the 15 s wait was shorter than process start on a loaded machine; the
+wait now follows `$TimeoutSeconds` and awaits the kill.
 
 ## Latest increment: upstream 4f3df8b and release 0.2.6 (complete)
 

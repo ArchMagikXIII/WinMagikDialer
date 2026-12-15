@@ -71,6 +71,9 @@ client_rtp_lock = threading.Lock()
 # 17.1.2.2 has the server retransmit that response until the ACK terminates
 # the transaction.
 refusal = {"cseq": None, "acked": threading.Event(), "retransmits": 0}
+# The 200 OK an outbound INVITE was answered with, so a retransmitted INVITE
+# gets the same bytes back instead of opening a second media stream.
+invite_answer = {"key": None, "raw": None}
 refresh_491s = {"n": 0}
 incoming_started = {"value": False}
 waiting_started = {"value": False}
@@ -132,7 +135,29 @@ def build_response(req, code, reason, extra=None, body=b"", content_type=None):
 
 
 def send(sock, data, addr):
-    sock.sendto(data, addr)
+    try:
+        sock.sendto(data, addr)
+    except OSError as exc:
+        # A peer that just went away can make Windows report the previous ICMP
+        # "port unreachable" here; it is not a reason to stop the server.
+        log("send failed:", exc)
+
+
+def ignore_udp_resets(sock):
+    """Stop Windows turning an ICMP port-unreachable into a fatal socket error.
+
+    The server sends replies to clients that may already have exited; the next
+    recvfrom then raises ConnectionResetError (WSAECONNRESET 10054) and kills
+    the single-threaded loop, taking every later scenario with it. The ioctl
+    exists only on Windows, where Python exposes it as SIO_UDP_CONNRESET.
+    """
+    ioctl = getattr(socket, "SIO_UDP_CONNRESET", None)
+    if ioctl is None:
+        return
+    try:
+        sock.ioctl(ioctl, False)
+    except OSError:
+        pass
 
 
 def parse_auth(value):
@@ -253,12 +278,14 @@ def open_media():
     listen instead of having to follow our source address.
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ignore_udp_resets(sock)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
 
     rtcp = None
     try:
         rtcp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ignore_udp_resets(rtcp)
         rtcp.bind(("127.0.0.1", port + 1))
         rtcp.settimeout(0.02)
     except OSError as e:
@@ -330,6 +357,8 @@ def stream_rtp(target, stop, media=None):
             try:
                 data, addr = rtcp.recvfrom(1500)
             except socket.timeout:
+                data = None
+            except OSError:
                 data = None
             if data:
                 index = srtcp_index(data)
@@ -707,6 +736,14 @@ def handle_invite(req, addr):
         log(f"re-INVITE accepted (cseq {cseq})")
         return
 
+    answer_key = f"{req.header('call-id')}|{req.header('cseq')}"
+    if invite_answer["key"] == answer_key and invite_answer["raw"] is not None:
+        # RFC 3261 17.2.1: a retransmitted request gets the same response, and
+        # replaying it keeps one media stream instead of one per retransmit.
+        send(SOCK, invite_answer["raw"], addr)
+        log("retransmitted INVITE answered with the cached 200")
+        return
+
     body = req.body.decode("utf-8", "replace")
     port = re.search(r"m=audio (\d+)", body)
     ip = re.search(r"c=IN IP4 ([\d.]+)", body)
@@ -768,7 +805,10 @@ def handle_invite(req, addr):
         extras.append(f"Session-Expires: {agreed}")
         extras.append("Supported: timer")
         log("session timer:", agreed)
-    send(SOCK, build_response(req, 200, "OK", extra=extras, body=sdp, content_type="application/sdp"), addr)
+    answer = build_response(req, 200, "OK", extra=extras, body=sdp, content_type="application/sdp")
+    invite_answer["key"] = answer_key
+    invite_answer["raw"] = answer
+    send(SOCK, answer, addr)
     call_state["media_port"] = media_port
     call_state["dialog"] = {
         "call_id": req.header("call-id"),
@@ -861,10 +901,20 @@ def handle_refer(req, addr):
 def main():
     global SOCK
     SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ignore_udp_resets(SOCK)
     SOCK.bind(LISTEN)
     log("listening on", LISTEN)
     while True:
-        data, addr = SOCK.recvfrom(65535)
+        try:
+            data, addr = SOCK.recvfrom(65535)
+        except ConnectionResetError:
+            # Windows reports the previous send's ICMP error here; the socket
+            # is fine and the next packet still arrives.
+            log("ignored a UDP connection reset from a departed peer")
+            continue
+        except OSError as exc:
+            log("recvfrom failed:", exc)
+            continue
 
         if data.startswith(b"SIP/2.0"):
             status = data.split(b" ")[1].decode()

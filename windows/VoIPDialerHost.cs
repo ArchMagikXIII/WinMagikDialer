@@ -140,8 +140,23 @@ namespace VoipDialerHost
             StopBackend();
         }
 
+        // Smoke test hook: a machine with the runtime installed cannot reach
+        // the missing-runtime path otherwise. With VOIPDIALER_TEST_NO_WEBVIEW2
+        // the host reports the runtime as missing and skips the modal box that
+        // waits for a human, so the exit path can be checked unattended.
+        private static bool TestNoWebView2
+        {
+            get
+            {
+                string value = Environment.GetEnvironmentVariable("VOIPDIALER_TEST_NO_WEBVIEW2");
+                return value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         private static bool HasWebView2Runtime()
         {
+            if (TestNoWebView2)
+                return false;
             try
             {
                 return !string.IsNullOrEmpty(
@@ -161,13 +176,16 @@ namespace VoipDialerHost
             ExitCode = 1;
             LogLine("WebView2 runtime not found; the backend was not started");
             status.Text = "WebView2 Runtime is not installed.";
-            MessageBox.Show(this,
-                "VoIP Dialer needs Microsoft Edge WebView2 Runtime to show its window, " +
-                "and it is not installed on this computer.\n\n" +
-                "Install the WebView2 Runtime from Microsoft:\n" +
-                "https://developer.microsoft.com/microsoft-edge/webview2/\n\n" +
-                "Then start VoIP Dialer again.",
-                "VoIP Dialer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!TestNoWebView2)
+            {
+                MessageBox.Show(this,
+                    "VoIP Dialer needs Microsoft Edge WebView2 Runtime to show its window, " +
+                    "and it is not installed on this computer.\n\n" +
+                    "Install the WebView2 Runtime from Microsoft:\n" +
+                    "https://developer.microsoft.com/microsoft-edge/webview2/\n\n" +
+                    "Then start VoIP Dialer again.",
+                    "VoIP Dialer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             Close();
         }
 
@@ -425,6 +443,25 @@ namespace VoipDialerHost
         private static readonly Regex TokenUrl =
             new Regex(@"http://127\.0\.0\.1:\d+/[0-9a-fA-F]+/");
 
+        private void EnsureLogFile()
+        {
+            // A missing runtime never reaches StartBackendAsync, which is the
+            // other place that opens host.log; append here so that reason is
+            // on disk for the smoke test and for whoever runs the app.
+            if (logFile != null)
+                return;
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                logFile = new StreamWriter(Path.Combine(DataDir, "host.log"), true, Encoding.UTF8);
+                logFile.AutoFlush = true;
+            }
+            catch
+            {
+                logFile = null;
+            }
+        }
+
         private void LogLine(string line)
         {
             // Never persist the panel capability. The backend prints the
@@ -437,6 +474,8 @@ namespace VoipDialerHost
                     backendLog.Remove(0, backendLog.Length - 24576);
                 try
                 {
+                    if (logFile == null)
+                        EnsureLogFile();
                     if (logFile != null)
                         logFile.WriteLine(line);
                 }

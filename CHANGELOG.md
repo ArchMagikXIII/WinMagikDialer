@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The Windows suite checks the caller ID a call and a text present, as the
+  Linux suite does: `From` and `P-Asserted-Identity` carry
+  `account.caller_id` while registration stays on the extension.
+- `windows\smoke-test.ps1` covers the missing-WebView2-runtime path: with
+  `VOIPDIALER_TEST_NO_WEBVIEW2=1` the host logs that the runtime is missing to
+  `host.log`, starts no backend and exits 1. The modal box is skipped only for
+  that hook, so the check runs on a machine that has the runtime.
+
+### Fixed
+
+- `tests/fake_sip_server.py` survives a Windows UDP `ConnectionResetError`
+  (WSAECONNRESET 10054) from a client that just exited, which used to kill the
+  single-threaded loop and fail every later check in the run, and answers a
+  retransmitted INVITE with the cached 200 instead of opening a second media
+  stream, which had driven the RTCP `lost` count negative.
+
 ## [0.2.5] - 2026-12-14
 
 ### Added

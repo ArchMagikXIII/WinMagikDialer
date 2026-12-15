@@ -117,6 +117,33 @@ finally {
     Remove-Item $doctorOut, $doctorErr -ErrorAction SilentlyContinue
 }
 
+# A machine without the WebView2 runtime must say so, start no backend and
+# exit 1. VOIPDIALER_TEST_NO_WEBVIEW2 takes that path without the modal box,
+# which would wait for a click, so it can be checked on a machine that has it.
+Remove-Item $log -ErrorAction SilentlyContinue
+$savedNoRuntime = $env:VOIPDIALER_TEST_NO_WEBVIEW2
+$env:VOIPDIALER_TEST_NO_WEBVIEW2 = '1'
+$noRuntime = $null
+try {
+    $noRuntime = Start-Process -FilePath $hostExe -WorkingDirectory $dist -PassThru
+    $noRuntimeExited = $noRuntime.WaitForExit($TimeoutSeconds * 1000)
+} finally {
+    if ($null -eq $savedNoRuntime) {
+        Remove-Item Env:VOIPDIALER_TEST_NO_WEBVIEW2 -ErrorAction SilentlyContinue
+    } else {
+        $env:VOIPDIALER_TEST_NO_WEBVIEW2 = $savedNoRuntime
+    }
+}
+if (-not $noRuntimeExited) {
+    try { $noRuntime.Kill(); $noRuntime.WaitForExit(5000) | Out-Null } catch {}
+}
+Check $noRuntimeExited 'without the WebView2 runtime the host exits'
+Check ($noRuntimeExited -and $noRuntime.ExitCode -eq 1) 'without the runtime the host exits 1'
+$noRuntimeLog = ''
+if (Test-Path $log) { $noRuntimeLog = Get-Content $log -Raw }
+Check ($noRuntimeLog -match 'WebView2 runtime not found') 'the host log names the missing runtime'
+Check ((Get-BackendProcesses).Count -eq 0) 'without the runtime no backend starts'
+
 Remove-Item $log -ErrorAction SilentlyContinue
 
 $app = $null

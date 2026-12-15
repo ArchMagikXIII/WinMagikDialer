@@ -119,7 +119,8 @@ function New-DialerConfig {
         [string]$TranscribeCmd = '',
         [string]$Transport = '',
         [bool]$SplitTurns = $false,
-        [bool]$Capture = $false
+        [bool]$Capture = $false,
+        [string]$CallerId = ''
     )
 
     $data = $DataDir -replace '\\', '/'
@@ -148,6 +149,9 @@ function New-DialerConfig {
         'password = "secret"'
         'display_name = "Test Phone"'
         'number = "1001"'
+    )
+    if ($CallerId) { $lines += "caller_id = `"$CallerId`"" }
+    $lines += @(
         ''
         '[audio]'
         'enabled = true'
@@ -722,6 +726,26 @@ else:
         Check ($run.ExitCode -eq 0) 'encrypted call exits cleanly'
         Check (Test-Log $srtpLog 'SRTP enabled') 'dialer enabled SRTP on the encrypted call'
         Check (Test-Log (Join-Path $dir 'server.log') 'SRTCP report from client (index 0') 'encrypted call sends SRTCP reports'
+
+        # Last in core, because it adds a stored text and a call record. The
+        # caller id goes into the From user and P-Asserted-Identity of an
+        # outbound INVITE and MESSAGE; registration stays on 1001.
+        Write-Host '-- caller id'
+        $callerCfg = Join-Path $dir 'dialer-caller.toml'
+        New-DialerConfig -Path $callerCfg -Port 25060 -LocalPort 25073 -DataDir (Join-Path $dir 'caller-data') `
+            -CallerId '3527821543'
+        $callerSmsLog = Join-Path $dir 'sms-caller.log'
+        $code = Invoke-Cli -LogPath $callerSmsLog -Arguments @('--config', $callerCfg, 'sms', '1002', 'from the did')
+        Check ($code -eq 0) 'sms with a caller id succeeds'
+        $callerCallLog = Join-Path $dir 'call-caller.log'
+        $run = Invoke-Interactive -LogPath $callerCallLog -Arguments @('--config', $callerCfg, 'call', '1002') -Script @(
+            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 'h' }
+        )
+        Check ($run.ExitCode -eq 0) 'call with a caller id succeeds'
+        Check ((Get-LogCount (Join-Path $dir 'server.log') 'From: "Test Phone" <sip:3527821543@') -ge 2) `
+            'a call and a text both present the caller id'
+        Check (Test-Log (Join-Path $dir 'server.log') 'P-Asserted-Identity: "Test Phone" <sip:3527821543@') `
+            'the caller id is also sent as P-Asserted-Identity'
 
         Stop-FakeServer $server
         Start-Sleep -Milliseconds 500
