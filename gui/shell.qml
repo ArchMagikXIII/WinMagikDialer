@@ -87,10 +87,14 @@ ShellRoot {
   property string openPeer: ""
   property var threadItems: []
   property string draft: ""
+  // Half-written messages kept per peer, so switching conversations neither
+  // loses a draft nor carries it into the wrong chat.
+  property var drafts: ({})
   // New-conversation composer: the thread list only shows peers that already
   // have messages, so this is how a number with none gets its first one.
   property bool composing: false
   property string composePeer: ""
+  property var composeSuggestions: []
   property int restarts: 0
   // Set once the user closed the panel, so the dialer exiting is not treated
   // as a crash to recover from.
@@ -363,10 +367,33 @@ ShellRoot {
     send("transcript " + callId)
   }
 
+  function saveDraft(peer, text) {
+    var copy = {}
+    for (var key in drafts) copy[key] = drafts[key]
+    if (String(peer).length > 0) {
+      if (String(text || "").length > 0) copy[peer] = String(text)
+      else delete copy[peer]
+    }
+    drafts = copy
+  }
+
+  function closeThread() {
+    if (openPeer.length > 0) saveDraft(openPeer, draft)
+    openPeer = ""
+    draft = ""
+    threadItems = []
+    summaryText = ""
+    summarising = false
+    pendingSms = []
+  }
+
   function openThread(p) {
+    if (openPeer.length > 0 && openPeer !== p) saveDraft(openPeer, draft)
     openPeer = p
+    draft = drafts[p] || ""
     composing = false
     composePeer = ""
+    composeSuggestions = []
     threadItems = []
     summaryText = ""
     summarising = false
@@ -376,7 +403,24 @@ ShellRoot {
 
   function startCompose() {
     composePeer = ""
+    composeSuggestions = []
     composing = true
+  }
+
+  // Phone-book entries matching what is typed in the new-message field; six
+  // is enough because the cached book can hold 40000 entries.
+  function composeMatches(query) {
+    var q = String(query || "").trim().toLowerCase()
+    if (q.length === 0) return []
+    var out = []
+    for (var i = 0; i < contactsList.length && out.length < 6; i++) {
+      var c = contactsList[i]
+      var name = String(c.name || "")
+      var number = String(c.number || "")
+      if (name.toLowerCase().indexOf(q) >= 0 || number.toLowerCase().indexOf(q) >= 0)
+        out.push({ name: name || number, number: number })
+    }
+    return out
   }
 
   // What was typed becomes a peer. An exact contact name (or number) resolves
@@ -402,6 +446,7 @@ ShellRoot {
     pendingSms = pendingSms.concat([{ text: draft }])
     send("sms " + openPeer + " " + draft)
     draft = ""
+    saveDraft(openPeer, "")
     bubbleList.positionViewAtEnd()
   }
 
@@ -433,6 +478,66 @@ ShellRoot {
     var today = new Date()
     if (d.toDateString() === today.toDateString()) return Qt.formatTime(d, "hh:mm")
     return Qt.formatDate(d, "MMM d") + " " + Qt.formatTime(d, "hh:mm")
+  }
+
+  // The conversation list shows a short clock for today and a date before it.
+  function fmtListTime(ms) {
+    if (!ms) return ""
+    var d = new Date(ms)
+    var now = new Date()
+    if (d.toDateString() === now.toDateString()) return Qt.formatTime(d, "hh:mm")
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    if (d.toDateString() === yesterday.toDateString()) return "Yesterday"
+    return Qt.formatDate(d, "MMM d")
+  }
+
+  function dayKey(ms) {
+    if (!ms) return ""
+    var d = new Date(ms)
+    return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate()
+  }
+
+  function dayLabel(ms) {
+    if (!ms) return ""
+    var d = new Date(ms)
+    var now = new Date()
+    if (d.toDateString() === now.toDateString()) return "Today"
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    if (d.toDateString() === yesterday.toDateString()) return "Yesterday"
+    return Qt.formatDate(d, "MMM d")
+  }
+
+  // A contact name when the phone book has one, the peer otherwise.
+  function peerName(p) {
+    for (var i = 0; i < contactsList.length; i++) {
+      if (String(contactsList[i].number) === String(p))
+        return String(contactsList[i].name || p)
+    }
+    return String(p)
+  }
+
+  function peerInitial(p) {
+    var name = peerName(p).trim()
+    return name.length > 0 ? name.charAt(0).toUpperCase() : "#"
+  }
+
+  // The thread header shows the number under a known contact's name.
+  function peerDetail(p) {
+    var peer = String(p || "")
+    return peerName(peer) !== peer && peer.length > 0 ? peer : "text message"
+  }
+
+  function draftPreview(p, last) {
+    var text = String((drafts || {})[p] || "")
+    return text.length > 0 ? "Draft: " + text : String(last || "")
+  }
+
+  function avatarColor(p) {
+    var palette = ["#89b4fa", "#a6e3a1", "#f9e2af", "#f38ba8", "#cba6f7", "#94e2d5"]
+    var hash = 0
+    var s = String(p)
+    for (var i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) >>> 0
+    return palette[hash % palette.length]
   }
 
   function fmtDuration(seconds) {
@@ -1417,8 +1522,8 @@ ShellRoot {
                 anchors.right: parent.right
                 height: 34
                 visible: root.openPeer.length === 0
-                radius: 11
-                color: root.inset
+                radius: 17
+                color: root.surface
                 border.width: 1
                 border.color: threadFindInput.activeFocus ? root.accent : "#2a2a3e"
 
@@ -1445,7 +1550,7 @@ ShellRoot {
                   anchors.leftMargin: 10
                   anchors.verticalCenter: parent.verticalCenter
                   visible: root.threadFind.length === 0
-                  text: "find conversations"
+                  text: "Search conversations"
                   color: root.subtext
                   font.pixelSize: 12
                 }
@@ -1490,10 +1595,16 @@ ShellRoot {
                     color: root.text
                     font.pixelSize: 12
                     font.family: "monospace"
-                    onTextChanged: root.composePeer = text
+                    onTextChanged: {
+                      root.composePeer = text
+                      root.composeSuggestions = root.composeMatches(text)
+                    }
                     onAccepted: root.openComposed()
                     onVisibleChanged: if (visible) forceActiveFocus()
-                    Keys.onEscapePressed: root.composing = false
+                    Keys.onEscapePressed: {
+                      root.composing = false
+                      root.composeSuggestions = []
+                    }
                   }
 
                   Text {
@@ -1516,7 +1627,7 @@ ShellRoot {
 
                   Text {
                     anchors.centerIn: parent
-                    text: root.composing ? "open" : "+ new message"
+                    text: root.composing ? "open" : "+ New message"
                     color: root.text
                     font.pixelSize: 11
                   }
@@ -1529,7 +1640,7 @@ ShellRoot {
                 }
               }
 
-              // Conversation list.
+              // Conversation list: an avatar, the last line and its time.
               ListView {
                 anchors.top: composeRow.bottom
                 anchors.topMargin: 8
@@ -1538,57 +1649,92 @@ ShellRoot {
                 anchors.bottom: parent.bottom
                 visible: root.openPeer.length === 0
                 clip: true
-                spacing: 4
+                spacing: 2
                 model: root.threads
 
                 delegate: Rectangle {
                   width: ListView.view.width
-                  height: 56
-                  radius: 10
-                  color: threadMouse.pressed ? root.surfaceHover : root.surface
+                  height: 64
+                  radius: 14
+                  color: threadMouse.pressed ? root.surfaceHover
+                    : (modelData.unread > 0 ? root.surface : "transparent")
 
-                  ColumnLayout {
+                  RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 10
+                    anchors.leftMargin: 6
                     anchors.rightMargin: 10
-                    anchors.topMargin: 8
-                    anchors.bottomMargin: 8
-                    spacing: 2
+                    spacing: 10
 
-                    RowLayout {
-                      Layout.fillWidth: true
-                      spacing: 6
-
-                      Text {
-                        Layout.fillWidth: true
-                        text: modelData.peer
-                        color: root.text
-                        font.pixelSize: 13
-                        font.family: "monospace"
-                        elide: Text.ElideRight
-                      }
+                    Rectangle {
+                      Layout.preferredWidth: 42
+                      Layout.preferredHeight: 42
+                      radius: 21
+                      color: root.avatarColor(modelData.peer)
 
                       Text {
-                        visible: modelData.unread > 0
-                        text: modelData.unread + " new"
-                        color: root.accent
-                        font.pixelSize: 10
-                      }
-
-                      Text {
-                        text: root.fmtDay(modelData.at)
-                        color: root.subtext
-                        font.pixelSize: 10
-                        font.family: "monospace"
+                        anchors.centerIn: parent
+                        text: root.peerInitial(modelData.peer)
+                        color: "#11111b"
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
                       }
                     }
 
-                    Text {
+                    ColumnLayout {
                       Layout.fillWidth: true
-                      text: modelData.last
-                      color: root.subtext
-                      font.pixelSize: 11
-                      elide: Text.ElideRight
+                      spacing: 2
+
+                      RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                          Layout.fillWidth: true
+                          text: root.peerName(modelData.peer)
+                          color: root.text
+                          font.pixelSize: 13
+                          font.weight: modelData.unread > 0 ? Font.DemiBold : Font.Normal
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          text: root.fmtListTime(modelData.at)
+                          color: modelData.unread > 0 ? root.accent : root.subtext
+                          font.pixelSize: 10
+                        }
+                      }
+
+                      RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                          Layout.fillWidth: true
+                          text: root.draftPreview(modelData.peer, modelData.last)
+                          color: modelData.unread > 0 || (root.drafts[modelData.peer] || "").length > 0
+                            ? root.text : root.subtext
+                          font.pixelSize: 11
+                          font.weight: modelData.unread > 0 ? Font.DemiBold : Font.Normal
+                          elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                          visible: modelData.unread > 0
+                          Layout.preferredWidth: Math.max(18, unreadLabel.implicitWidth + 8)
+                          Layout.preferredHeight: 18
+                          radius: 9
+                          color: root.accent
+
+                          Text {
+                            id: unreadLabel
+                            anchors.centerIn: parent
+                            text: modelData.unread
+                            color: "#11111e"
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                          }
+                        }
+                      }
                     }
                   }
 
@@ -1596,6 +1742,65 @@ ShellRoot {
                     id: threadMouse
                     anchors.fill: parent
                     onClicked: root.openThread(modelData.peer)
+                  }
+                }
+              }
+
+              // Suggestions drop over the conversation list while a new peer
+              // is being typed; picking one opens that number's thread.
+              Rectangle {
+                id: composeSuggestBox
+                anchors.top: composeRow.bottom
+                anchors.topMargin: 4
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: Math.min(root.composeSuggestions.length, 5) * 36 + 8
+                visible: root.composing && root.composeSuggestions.length > 0
+                z: 20
+                radius: 10
+                color: root.surface
+                border.width: 1
+                border.color: "#2a2a3e"
+
+                ListView {
+                  anchors.fill: parent
+                  anchors.margins: 4
+                  clip: true
+                  spacing: 2
+                  model: root.composeSuggestions
+
+                  delegate: Rectangle {
+                    width: ListView.view.width
+                    height: 34
+                    radius: 8
+                    color: suggestMouse.pressed ? root.surfaceHover : "transparent"
+
+                    RowLayout {
+                      anchors.fill: parent
+                      anchors.leftMargin: 8
+                      anchors.rightMargin: 8
+                      spacing: 8
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: modelData.name
+                        color: root.text
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        text: modelData.number
+                        color: root.subtext
+                        font.pixelSize: 10
+                      }
+                    }
+
+                    MouseArea {
+                      id: suggestMouse
+                      anchors.fill: parent
+                      onClicked: root.openThread(modelData.number)
+                    }
                   }
                 }
               }
@@ -1619,44 +1824,70 @@ ShellRoot {
                   spacing: 8
 
                   Rectangle {
-                    Layout.preferredWidth: 26
-                    Layout.preferredHeight: 26
-                    radius: 8
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    radius: 16
                     color: backMouse.pressed ? root.surfaceHover : root.surface
 
                     Text {
                       anchors.centerIn: parent
-                      text: "<"
+                      text: "‹"
                       color: root.text
-                      font.pixelSize: 13
+                      font.pixelSize: 18
                     }
 
                     MouseArea {
                       id: backMouse
                       anchors.fill: parent
-                      onClicked: root.openPeer = ""
+                      onClicked: root.closeThread()
                     }
                   }
 
-                  Text {
+                  Rectangle {
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    radius: 16
+                    color: root.avatarColor(root.openPeer)
+
+                    Text {
+                      anchors.centerIn: parent
+                      text: root.peerInitial(root.openPeer)
+                      color: "#11111b"
+                      font.pixelSize: 13
+                      font.weight: Font.DemiBold
+                    }
+                  }
+
+                  ColumnLayout {
                     Layout.fillWidth: true
-                    text: root.openPeer
-                    color: root.text
-                    font.pixelSize: 13
-                    font.family: "monospace"
-                    elide: Text.ElideRight
+                    spacing: 0
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: root.peerName(root.openPeer)
+                      color: root.text
+                      font.pixelSize: 13
+                      font.weight: Font.DemiBold
+                      elide: Text.ElideRight
+                    }
+
+                    Text {
+                      text: root.peerDetail(root.openPeer)
+                      color: root.subtext
+                      font.pixelSize: 10
+                    }
                   }
 
                   // AI summary of this conversation, produced off the UI thread.
                   Rectangle {
                     Layout.preferredWidth: 30
-                    Layout.preferredHeight: 26
-                    radius: 8
+                    Layout.preferredHeight: 30
+                    radius: 15
                     color: root.summarising ? root.accent : root.surface
 
                     Text {
                       anchors.centerIn: parent
-                      text: "ai"
+                      text: root.summarising ? "…" : "ai"
                       color: root.summarising ? "#1e1e2e" : root.text
                       font.pixelSize: 11
                     }
@@ -1668,9 +1899,9 @@ ShellRoot {
                   }
 
                   Rectangle {
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 26
-                    radius: 8
+                    Layout.preferredWidth: 42
+                    Layout.preferredHeight: 30
+                    radius: 15
                     color: callMouse.pressed ? root.surfaceHover : root.surface
 
                     Text {
@@ -1719,14 +1950,14 @@ ShellRoot {
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   clip: true
-                  spacing: 6
+                  spacing: 3
                   model: root.threadItems
                   onCountChanged: positionViewAtEnd()
 
                   // Queued messages, shown until the server answers.
                   footer: Column {
                     width: bubbleList.width
-                    spacing: 6
+                    spacing: 4
 
                     Repeater {
                       model: root.pendingSms
@@ -1737,21 +1968,33 @@ ShellRoot {
 
                         Rectangle {
                           id: pendingBubble
-                          width: pendingLabel.width + 16
-                          height: pendingLabel.height + 12
+                          width: Math.max(pendingLabel.width, pendingTime.implicitWidth) + 20
+                          height: pendingLabel.height + pendingTime.height + 18
                           x: parent.width - width
-                          radius: 10
-                          color: Qt.rgba(0.537, 0.706, 0.980, 0.45)
+                          radius: 17
+                          color: root.accent
+                          opacity: 0.6
 
                           Text {
                             id: pendingLabel
-                            x: 8
-                            y: 6
-                            width: Math.min(implicitWidth, Math.floor(parent.parent.width * 0.76))
+                            x: 10
+                            y: 7
+                            width: Math.min(implicitWidth, Math.floor(parent.parent.width * 0.72))
                             text: modelData.text
                             color: "#1e1e2e"
                             font.pixelSize: 12
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                          }
+
+                          Text {
+                            id: pendingTime
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 4
+                            text: "sending…"
+                            color: "#35507a"
+                            font.pixelSize: 9
                           }
                         }
                       }
@@ -1762,25 +2005,61 @@ ShellRoot {
                   delegate: Item {
                     id: bubbleRow
                     width: ListView.view.width
-                    height: bubble.height + 4
+                    height: (showDay ? 26 : 0) + bubble.height + (grouped ? 3 : 8)
+                    readonly property bool showDay: index === 0 ||
+                      root.dayKey(modelData.at) !== root.dayKey(root.threadItems[index - 1].at)
+                    readonly property bool grouped: !showDay && index > 0 &&
+                      root.threadItems[index - 1].dir === modelData.dir
+                    readonly property bool out: modelData.dir === "out"
+
+                    Rectangle {
+                      id: dayChip
+                      visible: bubbleRow.showDay
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      y: 4
+                      width: dayChipLabel.implicitWidth + 18
+                      height: 20
+                      radius: 10
+                      color: root.surface
+
+                      Text {
+                        id: dayChipLabel
+                        anchors.centerIn: parent
+                        text: root.dayLabel(modelData.at)
+                        color: root.subtext
+                        font.pixelSize: 10
+                      }
+                    }
 
                     Rectangle {
                       id: bubble
-                      width: bubbleText.width + 16
-                      height: bubbleText.height + 12
-                      x: modelData.dir === "out" ? bubbleRow.width - width : 0
-                      radius: 10
-                      color: modelData.dir === "out" ? root.accent : root.surface
+                      y: bubbleRow.showDay ? 26 : 0
+                      width: Math.max(bubbleText.width, bubbleTime.width) + 20
+                      height: bubbleText.height + bubbleTime.height + 20
+                      x: bubbleRow.out ? bubbleRow.width - width : 0
+                      radius: 17
+                      color: bubbleRow.out ? root.accent : root.surface
 
                       Text {
                         id: bubbleText
-                        x: 8
-                        y: 6
-                        width: Math.min(implicitWidth, Math.floor(bubbleRow.width * 0.76))
+                        x: 10
+                        y: 8
+                        width: Math.min(implicitWidth, Math.floor(bubbleRow.width * 0.72))
                         text: modelData.text
-                        color: modelData.dir === "out" ? "#1e1e2e" : root.text
+                        color: bubbleRow.out ? "#1e1e2e" : root.text
                         font.pixelSize: 12
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                      }
+
+                      Text {
+                        id: bubbleTime
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 5
+                        text: root.fmtTime(modelData.at) + (bubbleRow.out ? "  ✓" : "")
+                        color: bubbleRow.out ? "#35507a" : root.subtext
+                        font.pixelSize: 9
                       }
                     }
                   }
@@ -1792,17 +2071,17 @@ ShellRoot {
 
                   Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 38
-                    radius: 11
-                    color: root.inset
+                    Layout.preferredHeight: 40
+                    radius: 20
+                    color: root.surface
                     border.width: 1
                     border.color: draftInput.activeFocus ? root.accent : "#2a2a3e"
 
                     TextInput {
                       id: draftInput
                       anchors.fill: parent
-                      anchors.leftMargin: 10
-                      anchors.rightMargin: 10
+                      anchors.leftMargin: 14
+                      anchors.rightMargin: 14
                       verticalAlignment: TextInput.AlignVCenter
                       color: root.text
                       font.pixelSize: 13
@@ -1819,27 +2098,27 @@ ShellRoot {
 
                     Text {
                       anchors.left: parent.left
-                      anchors.leftMargin: 10
+                      anchors.leftMargin: 14
                       anchors.verticalCenter: parent.verticalCenter
                       visible: root.draft.length === 0
-                      text: "message " + root.openPeer
+                      text: "Text message"
                       color: root.subtext
                       font.pixelSize: 13
                     }
                   }
 
                   Rectangle {
-                    Layout.preferredWidth: 54
-                    Layout.preferredHeight: 38
-                    radius: 11
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    radius: 20
                     color: sendMouse.pressed ? root.surfaceHover : root.accent
 
                     Text {
                       anchors.centerIn: parent
-                      text: "send"
-                      color: "#1e1e2e"
-                      font.pixelSize: 12
-                      font.weight: Font.DemiBold
+                      text: "↑"
+                      color: root.surface
+                      font.pixelSize: 18
+                      font.weight: Font.Bold
                     }
 
                     MouseArea {

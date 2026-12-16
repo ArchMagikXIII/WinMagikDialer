@@ -27,6 +27,18 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The QML panel's Messages tab now reads like a modern phone chat app:
+  conversation rows carry an avatar, contact name, short time and unread
+  badge; threads show date separators, grouped rounded bubbles, sent ticks and
+  a pill composer. `+ New message` suggests matching phone-book entries, drafts
+  stay with their conversation and preview as `Draft: …`, the header shows a
+  known contact's number, and the send button stays dimmed until there is
+  text. The browser panel keeps the AAWS Messages board unchanged.
+- The integration suites prove extension 102's caller-ID path: registration and
+  `Contact` stay on `102`, while calls and texts present `3527821543` in `From`
+  and `P-Asserted-Identity`. The fake SIP server accepts `SIP_USER` and
+  `SIP_PASSWORD` and logs `Contact` on INVITE/MESSAGE and `From` on REGISTER;
+  `tests/integration_test.sh` has 144 checks and `tests/qml_js_test.js` 205.
 - Closing the Windows window minimizes it to the taskbar instead of stopping
   the dialer, so incoming calls still arrive while it is minimized; the window
   is resizable with a 360x520 minimum. End the process from Task Manager to

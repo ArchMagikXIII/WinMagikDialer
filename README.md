@@ -229,19 +229,22 @@ wherever you like on the screen; the position is remembered for next time
   page renders the first 200 matches, says so and offers `show more contacts`
   for the next page, because one row per contact from a 40000-entry directory
   would stall the page.
-- **Msgs** — the conversation list stays beside the open thread and marks the
-  row that is open, so another conversation is one click away. Each row names
-  who was contacted - the phone book's name over the number that was dialled -
-  with the last line, the time and an unread count. A thread shows every
-  message stored for that number as bubbles, with a composer plus a `call`
-  shortcut and `ai` for a summary of the thread (produced off the UI thread).
-  With no thread open the pane says `pick a conversation` and its composer is
-  off. The field above the list opens a conversation for a number or contact
-  name that has none yet. The find box above the list searches the message text
-  - the dialer filters it,
-  since the messages live in its store - and each row then shows the message
-  that matched. Sent messages appear as a faded bubble until the server
-  accepts them, and the composer stays usable while that is in flight.
+- **Msgs** — a modern chat layout: each conversation row carries an avatar
+  with the contact's initial, the contact's name when the phone book knows the
+  number, a short time, the last line and an unread badge; the open thread
+  shows date separators, rounded bubbles grouped by sender, a sent tick on
+  outgoing messages and a pill composer with a round send button, plus a
+  `call` shortcut and `ai` for a summary of the thread (produced off the UI
+  thread). `+ New message` opens a conversation for a number or contact name
+  that has none yet and suggests matching phone-book entries as you type;
+  picking one opens that number's thread. Drafts stay with their own
+  conversation while you look at another one, and the conversation list
+  previews them as `Draft: …`. The thread header shows the number under a
+  known contact's name and the send button stays dimmed until there is text.
+  The find box above the list searches the message text - the dialer filters
+  it, since the messages live in its store - and each row then shows the
+  message that matched. Sent messages appear as a faded bubble until the
+  server accepts them, and the composer stays usable while that is in flight.
   Opening a thread marks only that conversation read.
 - **Calls** — recent calls with direction, duration, status, the AI summary
   when one exists and, under it, `talk Me 12s, Peer 9s` and `N turns` from the
@@ -670,14 +673,14 @@ confirm the signalling and RTP path.
 
 ```bash
 zig build test                 # 148 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
-bash tests/integration_test.sh # 139 end-to-end checks against a fake UDP SIP server
+bash tests/integration_test.sh # 144 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
 bash tests/panel_test.sh       # 89 checks driving the browser panel's HTTP API, token, origin, busy-port and 40000-contact checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 20 checks that click and type into the panel, plus a call placed from the pad
 bash tests/installed_panel_test.sh  # 11 checks on the installed panel: named config, baked binary path, layout, a killed dialer restarted, nothing left behind (needs ./install.sh and a session)
 node tests/panel_js_test.js    # 149 checks on the browser page's script: parses, every element id exists, themes, panel version, the AAWS board frame and text buttons, contact paging, the calls list and find box, the settings form, the lines the dialer sends, dial hold, keypad tones, tab switching and polling (needs node)
-node tests/qml_js_test.js      # 184 checks on the QML panel's script: parses, the settings form, dial pad, tabs, threads and messages, the calls list, panel position, the dialer's restart budget, and every line the dialer sends (needs node)
+node tests/qml_js_test.js      # 205 checks on the QML panel's script: parses, the settings form, dial pad, tabs, chat avatars and day labels, message suggestions and per-chat drafts, the calls list, panel position, the dialer's restart budget, and every line the dialer sends (needs node)
 node tests/panel_browser_test.js  # 24 checks on the browser page in real headless Chromium: it loads, every tab switches and draws, the setup form matches the config, nothing overflows at 320/390/412 px, and a call placed from the pad reaches a fake SIP server, shows active with its clock, mutes and hangs up (needs node and a Chromium-family browser)
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
 bash packaging/android/test-check-bundled-config.sh  # 23 checks on the APK config gate

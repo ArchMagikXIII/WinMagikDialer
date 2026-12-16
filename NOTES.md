@@ -14,7 +14,7 @@ Last updated: 2026-12-16.
 zig build                       # zig-out/bin/voipdialer
 zig build test                  # unit tests (build step)
 zig test src/main.zig -lc       # 148 passed, 4 skipped
-bash tests/integration_test.sh  # 139 checks, fake UDP SIP server
+bash tests/integration_test.sh  # 144 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
 bash tests/panel_test.sh        # 89 checks, the browser panel's HTTP API
@@ -22,11 +22,11 @@ bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 20 checks, real clicks/keys and a call from the panel
 node tests/panel_js_test.js     # 149 checks, the browser page's script
 node tests/panel_dom_test.mjs   # 22 checks, the browser page against a stub DOM
-node tests/qml_js_test.js       # 184 checks, the QML panel's script
+node tests/qml_js_test.js       # 205 checks, the QML panel's script
 node tests/panel_browser_test.js # 24 checks, the browser page in real Chromium, a call included
 bash tests/installed_panel_test.sh  # 11 checks, the installed panel and its child
 bash packaging/android/test-check-bundled-config.sh  # 23 checks, APK config gate
-.\windows\integration-test.ps1  # 209 checks, the Windows app end to end (PowerShell)
+.\windows\integration-test.ps1  # 214 checks, the Windows app end to end (PowerShell)
 .\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
@@ -54,6 +54,39 @@ exists and `zig` on `PATH` otherwise, which is how CI runs them.
   recordings and the real `dialer.toml` stay out of it (see `.gitignore`),
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
+
+## Latest increment: upstream Messages tab and extension-102 caller-ID proof (complete)
+
+Ported upstream `2b95af2` and `b433c57` from `upstream/main` (base
+`4f3df8b`). The fork keeps its AAWS v1.9 `gui/panel.html` untouched: its Msgs
+tab is the AAWS Messages board, so the upstream browser chat restyle,
+suggestions and drafts do not apply there. `gui/shell.qml` took upstream's
+modern Messages tab: conversation avatars, names and unread badges, day
+separators, grouped rounded bubbles with sent ticks, a pill composer,
+`+ New message` contact suggestions, per-conversation drafts previewed as
+`Draft: …`, the header number subtitle and the send button dimmed until there
+is text. The fork's registration-failure detail (`register_failed` carrying
+`message`) is preserved.
+
+`tests/fake_sip_server.py` takes `SIP_USER`/`SIP_PASSWORD` from the
+environment (defaults `1001`/`secret`) and logs `Contact` on INVITE/MESSAGE
+and `From` on REGISTER. `tests/integration_test.sh` runs the caller-ID block
+against a clean server as extension 102 and asserts registration, digest auth
+and `Contact` stay on 102 while `From` and `P-Asserted-Identity` carry
+`3527821543`. The Windows integration core scenario mirrors those nine checks
+with `New-DialerConfig -Username/-Number`. `tests/qml_js_test.js` is upstream's
+205 checks; the fork's browser panel suites remain 149
+(`tests/panel_js_test.js`), 22 (`tests/panel_dom_test.mjs`) and 24
+(`tests/panel_browser_test.js`, Linux CI).
+
+Verified locally on Windows: `node tests/qml_js_test.js` 205/0,
+`node tests/panel_js_test.js` 149/0, `node tests/panel_dom_test.mjs` 22 checks,
+`bash -n tests/integration_test.sh`, Python compile of the fake server, and
+`windows/integration-test.ps1 -SkipBuild -Only core` 69 passed / 0 failed
+(including the 9 extension-102 caller-ID checks), and the full Windows suite
+passed 214 passed / 0 failed / 3 skipped (the installer scenario skips while
+the app is installed). Linux `tests/integration_test.sh`,
+`tests/panel_test.sh` and `tests/panel_browser_test.js` run in CI.
 
 ## Latest increment: the AAWS panel v1.9 and host activation from Documents/AAF (complete)
 

@@ -120,9 +120,12 @@ function New-DialerConfig {
         [string]$Transport = '',
         [bool]$SplitTurns = $false,
         [bool]$Capture = $false,
-        [string]$CallerId = ''
+        [string]$CallerId = '',
+        [string]$Username = '1001',
+        [string]$Number = ''
     )
 
+    $accountNumber = if ($Number) { $Number } else { $Username }
     $data = $DataDir -replace '\\', '/'
     $registerText = if ($Register) { 'true' } else { 'false' }
     $autoText = if ($AutoAnswer) { 'true' } else { 'false' }
@@ -145,10 +148,10 @@ function New-DialerConfig {
     $lines += @(
         ''
         '[account]'
-        'username = "1001"'
+        "username = `"$Username`""
         'password = "secret"'
         'display_name = "Test Phone"'
-        'number = "1001"'
+        "number = `"$accountNumber`""
     )
     if ($CallerId) { $lines += "caller_id = `"$CallerId`"" }
     $lines += @(
@@ -727,27 +730,42 @@ else:
         Check (Test-Log $srtpLog 'SRTP enabled') 'dialer enabled SRTP on the encrypted call'
         Check (Test-Log (Join-Path $dir 'server.log') 'SRTCP report from client (index 0') 'encrypted call sends SRTCP reports'
 
-        # Last in core, because it adds a stored text and a call record. The
-        # caller id goes into the From user and P-Asserted-Identity of an
-        # outbound INVITE and MESSAGE; registration stays on 1001.
-        Write-Host '-- caller id'
+        # Last in core, because it adds a stored text and a call record. A clean
+        # server and log prove that extension 102 authenticates and registers as
+        # itself while calls and texts present 3527821543 in From and
+        # P-Asserted-Identity and keep the extension in Contact.
+        Write-Host '-- caller id: extension 102 presents 3527821543'
+        Stop-FakeServer $server
+        Start-Sleep -Milliseconds 500
+        $callerServerLog = Join-Path $dir 'server-caller.log'
+        $callerServer = Start-FakeServer -Port 25060 -LogPath $callerServerLog -Environment @{ SIP_USER = '102' }
         $callerCfg = Join-Path $dir 'dialer-caller.toml'
         New-DialerConfig -Path $callerCfg -Port 25060 -LocalPort 25073 -DataDir (Join-Path $dir 'caller-data') `
-            -CallerId '3527821543'
+            -CallerId '3527821543' -Username '102' -Number '102'
         $callerSmsLog = Join-Path $dir 'sms-caller.log'
         $code = Invoke-Cli -LogPath $callerSmsLog -Arguments @('--config', $callerCfg, 'sms', '1002', 'from the did')
         Check ($code -eq 0) 'sms with a caller id succeeds'
         $callerCallLog = Join-Path $dir 'call-caller.log'
         $run = Invoke-Interactive -LogPath $callerCallLog -Arguments @('--config', $callerCfg, 'call', '1002') -Script @(
-            @{ WaitFile = (Join-Path $dir 'server.log'); WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 'h' }
+            @{ WaitFile = $callerServerLog; WaitFilePattern = 'INVITE answered'; TimeoutMs = 20000; DelayMs = 3000; Line = 'h' }
         )
         Check ($run.ExitCode -eq 0) 'call with a caller id succeeds'
-        Check ((Get-LogCount (Join-Path $dir 'server.log') 'From: "Test Phone" <sip:3527821543@') -ge 2) `
+        Check ((Get-LogCount $callerServerLog 'From: "Test Phone" <sip:3527821543@') -ge 2) `
             'a call and a text both present the caller id'
-        Check (Test-Log (Join-Path $dir 'server.log') 'P-Asserted-Identity: "Test Phone" <sip:3527821543@') `
+        Check (Test-Log $callerServerLog 'P-Asserted-Identity: "Test Phone" <sip:3527821543@') `
             'the caller id is also sent as P-Asserted-Identity'
+        Check ((Get-LogCount $callerServerLog '  Contact: <sip:102@') -ge 2) `
+            'a call and a text still address the extension in Contact'
+        Check (Test-Log $callerServerLog 'digest check: ok') `
+            'extension 102 authenticated with its own credentials'
+        Check (Test-Log $callerServerLog '  From: "Test Phone" <sip:102@') `
+            'registration stays on extension 102'
+        Check (-not (Test-Log $callerServerLog '  Contact: <sip:3527821543@')) `
+            'the public number never appears in Contact'
+        Check (Test-LogRegex $callerServerLog 'registered.*sip:102@') `
+            'the registered contact is extension 102'
 
-        Stop-FakeServer $server
+        Stop-FakeServer $callerServer
         Start-Sleep -Milliseconds 500
     }
 

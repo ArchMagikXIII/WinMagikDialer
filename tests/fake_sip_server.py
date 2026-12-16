@@ -22,8 +22,8 @@ import time
 
 LISTEN = ("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 25060)
 REALM = "voipdialer-test"
-USER = "1001"
-PASSWORD = "secret"
+USER = os.environ.get("SIP_USER", "1001")
+PASSWORD = os.environ.get("SIP_PASSWORD", "secret")
 NONCE = "abcdef1234567890"
 SERVER_TAG = "srvtag42"
 
@@ -943,9 +943,12 @@ def main():
         # caller ID, so the integration suite reads it back from here.
         if req.method in ("INVITE", "MESSAGE"):
             log("  From:", req.header("from"))
+            if req.header("contact"):
+                log("  Contact:", req.header("contact"))
             if req.header("p-asserted-identity"):
                 log("  P-Asserted-Identity:", req.header("p-asserted-identity"))
         if req.method == "REGISTER":
+            log("  From:", req.header("from"))
             handle_register(req, addr)
         elif req.method == "INVITE":
             handle_invite(req, addr)

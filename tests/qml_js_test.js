@@ -120,8 +120,10 @@ const expected = [
   "toggleSetting", "cycleSetting", "saveSettings", "probeMicrophone", "quitPanel",
   "historyCommand", "refreshCalls", "threadsCommand", "refreshThreads", "refresh",
   "switchTab", "press", "backspace", "dial", "hangup", "swapCalls", "transferCall",
-  "toggleCall", "openThread", "startCompose", "resolveComposed", "openComposed",
-  "sendSms", "dropPending", "requestSummary", "clock", "fmtTime", "fmtDay",
+  "toggleCall", "saveDraft", "closeThread", "openThread", "startCompose", "composeMatches",
+  "resolveComposed", "openComposed", "sendSms", "dropPending", "requestSummary", "clock",
+  "fmtTime", "fmtDay", "fmtListTime", "dayKey", "dayLabel", "peerName", "peerInitial",
+  "peerDetail", "draftPreview", "avatarColor",
   "fmtDuration", "clampPanelX", "clampPanelY", "loadPanelPosition",
   "savePanelPosition", "commitPanelPosition", "handleLine", "dialerStarted",
   "dialerStopped",
@@ -182,8 +184,10 @@ function makeScope() {
     openPeer: "",
     threadItems: [],
     draft: "",
+    drafts: {},
     composing: false,
     composePeer: "",
+    composeSuggestions: [],
     restarts: 0,
     quitting: false,
     pendingSms: [],
@@ -346,7 +350,22 @@ global.Date = class extends realDate {
 };
 check("today shows only the time", api.fmtDay(now) === "09:05", api.fmtDay(now));
 check("an older day shows the date too", api.fmtDay(at - 86400000 * 3) === "Dec 11 09:05", api.fmtDay(at - 86400000 * 3));
+check("a conversation from today shows the time", api.fmtListTime(now) === "09:05", api.fmtListTime(now));
+check("a conversation from yesterday says so", api.fmtListTime(now - 86400000) === "Yesterday", api.fmtListTime(now - 86400000));
+check("an older conversation shows the date", api.fmtListTime(now - 86400000 * 3) === "Dec 11", api.fmtListTime(now - 86400000 * 3));
+check("today's messages share a day separator label", api.dayLabel(now) === "Today", api.dayLabel(now));
+check("yesterday's messages get their own label", api.dayLabel(now - 86400000) === "Yesterday", api.dayLabel(now - 86400000));
+check("two messages on one day share a day key", api.dayKey(now) === api.dayKey(now + 3600000), api.dayKey(now));
 global.Date = realDate;
+
+console.log("== chat avatars and names ==");
+fresh();
+scope.contactsList = [{ name: "alice smith", number: "101" }];
+check("a peer name comes from the phone book", api.peerName("101") === "alice smith", api.peerName("101"));
+check("an unknown peer stays its number", api.peerName("202") === "202", api.peerName("202"));
+check("the avatar initial is the first letter", api.peerInitial("101") === "A", api.peerInitial("101"));
+check("an avatar color is stable for a peer", api.avatarColor("101") === api.avatarColor("101"), api.avatarColor("101"));
+check("an empty peer still gets an avatar initial", api.peerInitial("") === "#", api.peerInitial(""));
 
 
 console.log("== the settings form ==");
@@ -470,7 +489,38 @@ scope.contactsList = [
 check("a contact name resolves to its number", api.resolveComposed("  alice smith ") === "101", api.resolveComposed("  alice smith "));
 check("a typed number resolves to itself", api.resolveComposed(" 202 ") === "202", api.resolveComposed(" 202 "));
 check("an unknown peer is used as typed", api.resolveComposed(" 5551234 ") === "5551234", api.resolveComposed(" 5551234 "));
+check(
+  "new-message suggestions match names and numbers",
+  api.composeMatches("  ALI ").length === 1 && api.composeMatches("  ALI ")[0].number === "101" &&
+    api.composeMatches("20")[0].number === "202" && api.composeMatches("").length === 0,
+  JSON.stringify(api.composeMatches("  ALI ")),
+);
+scope.contactsList = Array.from({ length: 20 }, (_, i) => ({ name: "Test " + i, number: "70" + i }));
+check("the suggestion list stops at six", api.composeMatches("test").length === 6, String(api.composeMatches("test").length));
+scope.contactsList = [
+  { name: "Alice Smith", number: "101" },
+  { name: "Bob", number: "202" },
+];
+check("a known contact's thread header shows its number", api.peerDetail("101") === "101", api.peerDetail("101"));
+check("an unknown peer keeps the text message subtitle", api.peerDetail("999") === "text message", api.peerDetail("999"));
 
+// Drafts belong to one conversation, not to the composer as a whole.
+scope.openPeer = "101";
+scope.draft = "half written";
+api.openThread("202");
+check("leaving a conversation keeps its draft", scope.drafts["101"] === "half written" && scope.draft === "", `drafts=${JSON.stringify(scope.drafts)} draft=${scope.draft}`);
+check("the conversation list previews that draft", api.draftPreview("202", "old") === "old" && api.draftPreview("101", "old") === "Draft: half written", api.draftPreview("101", "old"));
+scope.draft = "to bob";
+api.openThread("101");
+check("returning brings the saved draft back", scope.drafts["202"] === "to bob" && scope.draft === "half written", `drafts=${JSON.stringify(scope.drafts)} draft=${scope.draft}`);
+api.closeThread();
+check("closing a thread stores its draft and clears the composer", scope.openPeer === "" && scope.draft === "" && scope.drafts["101"] === "half written", `open=${scope.openPeer} draft=${scope.draft}`);
+check("opening and closing drafts asked for those threads", written().join(",") === "thread 202,thread 101", written().join(","));
+scope.drafts = {};
+api.startCompose();
+check("starting a new message resets suggestions", scope.composing === true && scope.composeSuggestions.length === 0 && scope.composePeer === "", scope.composePeer);
+
+scope.composing = true;
 scope.composePeer = "";
 api.openComposed();
 check("an empty composer opens nothing", written().length === 0 && scope.openPeer === "", scope.openPeer);
@@ -485,7 +535,7 @@ scope.draft = "on my way";
 api.sendSms();
 check("a message is sent", written()[0] === "sms 101 on my way", written()[0]);
 check("it shows as pending until the dialer answers", scope.pendingSms.length === 1 && scope.pendingSms[0].text === "on my way", JSON.stringify(scope.pendingSms));
-check("the draft is cleared", scope.draft === "", scope.draft);
+check("the draft is cleared", scope.draft === "" && !scope.drafts["101"], `${scope.draft} ${JSON.stringify(scope.drafts)}`);
 check("the list scrolls to the new bubble", scope.bubbleList.ends === 1, String(scope.bubbleList.ends));
 
 api.sendSms();

@@ -944,18 +944,41 @@ grep -q "BYE" "$tmp16/server.log"; check "BYE still ended the call" "$?"
 
 # Last, because it adds a stored text and a call record that the counts in
 # the inbox and history sections above would otherwise see.
-echo "== caller id =="
-# Registration stays on the account's own number; only the outbound From is
-# the public one, which is what a PBX reads as the caller ID.
-sed 's/^number = "1001"$/number = "1001"\ncaller_id = "3527821543"/' "$tmp/dialer.toml" > "$tmp/caller.toml"
-"$bin" --config "$tmp/caller.toml" sms 1002 "from the did" > "$tmp/sms_caller.log" 2>&1
+echo "== caller id: extension 102 presents 3527821543 =="
+# A clean server and log so every identity line below belongs to this run.
+# Registration authenticates and registers as 102; only the outbound From of
+# a call or text carries the public number.
+tmp17="/tmp/voipdialer-e2e-caller"
+rm -rf "$tmp17" && mkdir -p "$tmp17"
+sed -e 's/local_port = 25070/local_port = 25990/' \
+    -e 's/port = 25060/port = 25980/' \
+    -e 's/^username = "1001"$/username = "102"/' \
+    -e 's/^number = "1001"$/number = "102"\ncaller_id = "3527821543"/' \
+    -e 's#/tmp/voipdialer-e2e/data#/tmp/voipdialer-e2e-caller/data#' \
+    "$tmp/dialer.toml" > "$tmp17/dialer.toml"
+SIP_USER=102 python3 "$here/tests/fake_sip_server.py" 25980 > "$tmp17/server.log" 2>&1 &
+server17_pid=$!
+trap 'kill $server_pid $server2_pid $server3_pid $server4_pid $server5_pid $server6_pid $server7_pid $server8_pid $server9_pid $server10_pid $server11_pid $server12_pid $server13_pid $server14_pid $server15_pid $server16_pid $server17_pid 2>/dev/null' EXIT
+sleep 0.6
+
+"$bin" --config "$tmp17/dialer.toml" sms 1002 "from the did" > "$tmp17/sms_caller.log" 2>&1
 check "sms with a caller id succeeds" "$?"
-( sleep 2; echo "h" ) | "$bin" --config "$tmp/caller.toml" call 1002 > "$tmp/call_caller.log" 2>&1
+( sleep 2; echo "h" ) | "$bin" --config "$tmp17/dialer.toml" call 1002 > "$tmp17/call_caller.log" 2>&1
 check "call with a caller id succeeds" "$?"
-[ "$(grep -c 'From: "Test Phone" <sip:3527821543@' "$tmp/server.log")" -ge 2 ]
+[ "$(grep -c 'From: "Test Phone" <sip:3527821543@' "$tmp17/server.log")" -ge 2 ]
 check "a call and a text both present the caller id" "$?"
-grep -q 'P-Asserted-Identity: "Test Phone" <sip:3527821543@' "$tmp/server.log"
+grep -q 'P-Asserted-Identity: "Test Phone" <sip:3527821543@' "$tmp17/server.log"
 check "the caller id is also sent as P-Asserted-Identity" "$?"
+[ "$(grep -c '  Contact: <sip:102@' "$tmp17/server.log")" -ge 2 ]
+check "a call and a text still address the extension in Contact" "$?"
+grep -q 'digest check: ok' "$tmp17/server.log"
+check "extension 102 authenticated with its own credentials" "$?"
+grep -q '  From: "Test Phone" <sip:102@' "$tmp17/server.log"
+check "registration stays on extension 102" "$?"
+! grep -q '  Contact: <sip:3527821543@' "$tmp17/server.log"
+check "the public number never appears in Contact" "$?"
+grep -q 'registered.*sip:102@' "$tmp17/server.log"
+check "the registered contact is extension 102" "$?"
 
 echo
 echo "total passed: $pass   failed: $fail"
