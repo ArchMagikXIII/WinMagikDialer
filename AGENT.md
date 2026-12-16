@@ -387,7 +387,8 @@ on Linux). The machine has WebView2 runtime 158.0.4370.61;
 `MagikDialer.exe` was rebuilt (1.3 MB, sha256 `730fd5c7...`) and the installed
 app 0.2.7 in `%LOCALAPPDATA%\Programs\VoIPDialer` matches `dist` (host
 `3c37d59b...`, backend `4668f540...`, panel `f8b8ab54...`) with `dialer.toml`
-kept (`caller_id = "3527821543"`). `9e11f43` is
+kept (`caller_id = "3527821543"`). On `c73879a`: CI `49852376880` and
+`Windows app` `49852376960` are green. `9e11f43` is
 released as `v0.2.7` (annotated tag on `adaa028`, the tracked `MagikDialer.exe`
 rebuilt at 0.2.7 from that tree, installed app 0.2.7 in
 `%LOCALAPPDATA%\Programs\VoIPDialer` with hashes matching `dist` and

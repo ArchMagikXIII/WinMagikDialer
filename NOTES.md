@@ -119,7 +119,9 @@ panel), `windows\make-installer.ps1 -SkipBuild` rebuilt the tracked
 Not verified locally: `tests/panel_test.sh` (hung on Windows loopback/process
 semantics) and `tests/panel_browser_test.js` (skips here without a Unix-named
 browser; a temporary Windows-adapted run hung in Git Bash). CI runs both on
-Linux.
+Linux. GitHub runs on `c73879a`: CI `49852376880` and `Windows app`
+`49852376960`, both green (the Windows run also passed the installer round
+trip and TCP suite).
 
 ## Latest increment: the Windows CI timeout, retransmitted INVITEs and the missing-runtime path (complete)
 
