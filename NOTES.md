@@ -87,6 +87,8 @@ Verified locally on Windows: `node tests/qml_js_test.js` 205/0,
 passed 214 passed / 0 failed / 3 skipped (the installer scenario skips while
 the app is installed). Linux `tests/integration_test.sh`,
 `tests/panel_test.sh` and `tests/panel_browser_test.js` run in CI.
+GitHub runs on `e63452f`: CI `49858455883` and `Windows app` `49858455889`,
+both green.
 
 ## Latest increment: the AAWS panel v1.9 and host activation from Documents/AAF (complete)
 
