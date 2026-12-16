@@ -55,6 +55,29 @@ exists and `zig` on `PATH` otherwise, which is how CI runs them.
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
 
+## Latest increment: a tray icon and clean quit for the Windows host (complete)
+
+Closing the window minimizes the phone to the taskbar, which left Task Manager
+as the only way to stop it. The host now adds a system tray icon whose menu
+has `Open VoIP Dialer` and `Quit` (double-click also restores the window), and
+`VoIPDialer.exe --quit` hands a quit message to the running instance over the
+existing activation pipe. Both paths use `QuitForReal`, so `OnFormClosing`
+stops the backend cleanly (the panel `quit` request, then the tree kill
+fallback) and disposes the tray icon. A second launch with `--quit` when no
+instance is running simply exits 0. The tray icon is created once the panel is
+ready and disposed on close, including the backend-exit path.
+
+`windows/smoke-test.ps1` now has 31 checks: it starts the app, minimizes it,
+restores it with a second launch, quits it with `--quit` (handoff exits 0, the
+host exits and the backend stops), then launches again to check the existing
+tree-kill path. `build-windows.ps1 -SmokeTest` passed 31/31.
+
+`MagikDialer.exe` was rebuilt (1.3 MB, sha256
+`6d5ba60ccb9d3d65435ea115a6327075812d6473bfdbb9a42a1b21ec45ac5975`) and the
+installed app 0.2.7 in `%LOCALAPPDATA%\Programs\VoIPDialer` matches `dist`
+(host `cc14c481...`, backend `4668f540...`, panel `f8b8ab54...`), with
+`dialer.toml` kept (`caller_id = "3527821543"`).
+
 ## Latest increment: upstream Messages tab and extension-102 caller-ID proof (complete)
 
 Ported upstream `2b95af2` and `b433c57` from `upstream/main` (base

@@ -245,8 +245,42 @@ try {
         Check $false 'the second launch restores the window (no main window handle)'
     }
 
-    # There is no close-to-quit in the window by design; stop the test copy the
-    # way Task Manager would and check the tree goes with it.
+    # A second launch with --quit asks the running window to exit cleanly,
+    # which is what the tray icon's Quit menu calls too.
+    $quit = $null
+    try {
+        $quit = Start-Process -FilePath $hostExe -ArgumentList '--quit' -WorkingDirectory $dist -PassThru
+        $quitExited = $quit.WaitForExit(10000)
+        Check $quitExited '--quit hands off to the running window and exits'
+        Check ($quitExited -and $quit.ExitCode -eq 0) '--quit exits 0'
+    } finally {
+        if ($quit -and -not $quit.HasExited) {
+            & taskkill /PID $quit.Id /T /F 2>$null | Out-Null
+        }
+    }
+    $hostExited = $app.WaitForExit(15000)
+    Check $hostExited '--quit closes the running host'
+    Start-Sleep -Milliseconds 500
+    Check ((Get-BackendProcesses).Count -eq 0) 'the backend stops with the host'
+
+    # Stopping the host the way Task Manager does still takes the tree with it.
+    $app = Start-Process -FilePath $hostExe -WorkingDirectory $dist -PassThru
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        Start-Sleep -Milliseconds 250
+        $app.Refresh()
+    } while (-not $app.HasExited -and
+             $app.MainWindowTitle -ne 'VoIP Dialer' -and
+             (Get-Date) -lt $deadline)
+    Check ($app.MainWindowTitle -eq 'VoIP Dialer') 'the window opens again for the tree stop'
+    $backends = @()
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $backends = Get-BackendProcesses
+        if ($backends.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    Check ($backends.Count -ge 1) 'the backend starts again for the tree stop'
     if (-not $app.HasExited) {
         & taskkill /PID $app.Id /T /F 2>$null | Out-Null
     }

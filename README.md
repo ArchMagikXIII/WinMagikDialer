@@ -796,8 +796,10 @@ as a console program:
   WinForms window (`windows/VoIPDialerHost.cs`) that starts `voipdialer panel`
   without a console and hosts the page in WebView2. The window owns the backend
   process; closing the window minimizes it to the taskbar so the dialer keeps
-  answering calls (Alt+F4 and the taskbar's Close do the same; end the process
-  from Task Manager to quit), and the window is resizable down to 360x520. The
+  answering calls (Alt+F4 and the taskbar's Close do the same), and the window
+  is resizable down to 360x520. A tray icon restores the window on double-click
+  or Open and offers Quit, which stops the backend cleanly; `VoIPDialer.exe
+  --quit` asks the running instance to quit the same way. The
   panel can raise and focus the window for an incoming call; a second launch
   hands its first argument (including a `tel:` link) to the running window and
   dials it once the page is ready. There is no browser tab, chrome or address
@@ -809,8 +811,8 @@ as a console program:
   your checkout's `dialer.toml`: a config with a password in it is replaced in
   `dist\` by the starter `windows\dialer.toml`, and `windows\make-installer.ps1`
   refuses to pack a folder whose config still has one. `build-windows.ps1 -SmokeTest`
-  launches the packaged app, checks the window, token refusal, close-to-minimize
-  and clean tree shutdown, and closes it. The host carries product/version metadata, and the
+  launches the packaged app, checks the window, token refusal, close-to-minimize,
+  `--quit` and clean tree shutdown, and closes it. The host carries product/version metadata, and the
   build refuses while the app is open so `dist\` is never half-updated. When
   ffmpeg is on `PATH` or `%FFMPEG_DIR%` names its folder, `ffmpeg.exe` and
   `ffplay.exe` are copied into the folder, so video works without installing

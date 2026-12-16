@@ -30,6 +30,8 @@ namespace VoipDialerHost
     internal static class Activation
     {
         internal const string PipeName = "MagikDialer.Desktop.Activate.v1";
+        // A second launch with --quit sends this sentinel instead of a number.
+        internal const string QuitMessage = "!quit";
 
         // A number arriving on the command line or through the activation pipe:
         // strip a tel: scheme, keep dial characters only, and cap the length.
@@ -60,7 +62,9 @@ namespace VoipDialerHost
         [STAThread]
         private static int Main(string[] args)
         {
-            string number = Activation.Clean(args != null && args.Length > 0 ? args[0] : "");
+            string first = args != null && args.Length > 0 ? args[0] : "";
+            bool quitRequested = string.Equals(first, "--quit", StringComparison.OrdinalIgnoreCase);
+            string number = quitRequested ? "" : Activation.Clean(first);
             bool created;
             using (var mutex = new Mutex(true, "VoIPDialer.Desktop.SingleInstance", out created))
             {
@@ -68,13 +72,18 @@ namespace VoipDialerHost
                 {
                     // A second launch hands its number (if any) to the running
                     // window and wakes that window instead of opening another.
-                    if (!HandOff(number))
+                    // --quit asks the running window to shut the app down.
+                    string handoff = quitRequested ? Activation.QuitMessage : number;
+                    if (!HandOff(handoff))
                     {
-                        MessageBox.Show("VoIP Dialer is already running.", "VoIP Dialer",
-                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        if (!quitRequested)
+                            MessageBox.Show("VoIP Dialer is already running.", "VoIP Dialer",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                     return 0;
                 }
+                if (quitRequested)
+                    return 0;
 
                 NativeMethods.SetCurrentProcessExplicitAppUserModelID("Magik.VoIPDialer");
                 Application.EnableVisualStyles();
@@ -126,6 +135,7 @@ namespace VoipDialerHost
         private bool allowClose;
         private volatile bool stopListening;
         private string pendingNumber;
+        private NotifyIcon trayIcon;
 
         // Set when the window could not show the panel; Program.Main returns it.
         internal int ExitCode { get; private set; }
@@ -219,6 +229,7 @@ namespace VoipDialerHost
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            DisposeTrayIcon();
             LogLine("form closing, reason " + e.CloseReason + ", allowClose " + allowClose);
             if (closing)
                 return;
@@ -315,6 +326,7 @@ namespace VoipDialerHost
                 status.Visible = false;
                 webView.Visible = true;
                 webView.Focus();
+                ShowTrayIcon();
             }
             catch (Exception ex)
             {
@@ -471,6 +483,48 @@ namespace VoipDialerHost
             webView.Source = new Uri(url + (url.IndexOf('?') >= 0 ? "&" : "?") + "app=1");
         }
 
+        private void ShowTrayIcon()
+        {
+            // Closing the window keeps the dialer running in the taskbar, so
+            // the tray icon gives it a visible way out without Task Manager.
+            try
+            {
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("Open VoIP Dialer", null, delegate { RestoreAndFocus(); });
+                menu.Items.Add("Quit", null, delegate { RequestQuit(); });
+                trayIcon = new NotifyIcon();
+                trayIcon.Icon = Icon ?? SystemIcons.Application;
+                trayIcon.Text = "VoIP Dialer";
+                trayIcon.ContextMenuStrip = menu;
+                trayIcon.DoubleClick += delegate { RestoreAndFocus(); };
+                trayIcon.Visible = true;
+            }
+            catch (Exception ex)
+            {
+                trayIcon = null;
+                LogLine("tray: " + ex.Message);
+            }
+        }
+
+        private void DisposeTrayIcon()
+        {
+            if (trayIcon == null)
+                return;
+            try
+            {
+                trayIcon.Visible = false;
+                trayIcon.Dispose();
+            }
+            catch { }
+            trayIcon = null;
+        }
+
+        private void RequestQuit()
+        {
+            LogLine("quit requested");
+            QuitForReal();
+        }
+
         private void StartActivationListener()
         {
             var thread = new Thread(ActivationLoop);
@@ -512,6 +566,12 @@ namespace VoipDialerHost
                         using (var reader = new StreamReader(server, Encoding.UTF8))
                         {
                             text = reader.ReadToEnd();
+                        }
+                        if (text == Activation.QuitMessage)
+                        {
+                            try { BeginInvoke(new Action(RequestQuit)); }
+                            catch { }
+                            continue;
                         }
                         string number = Activation.Clean(text);
                         try { BeginInvoke(new Action<string>(OnActivated), number); }

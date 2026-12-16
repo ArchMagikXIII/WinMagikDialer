@@ -24,6 +24,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Windows installer scenario checks the installed host's missing-runtime
   path as well: with `VOIPDIALER_TEST_NO_WEBVIEW2=1` the copy unpacked into the
   chosen folder exits 1, logs the reason in `host.log` and starts no backend.
+- The Windows host has a system tray icon: double-click or Open restores the
+  window and Quit shuts the dialer down cleanly, stopping the backend;
+  `VoIPDialer.exe --quit` asks the running instance to quit the same way.
+  Closing the window still minimizes it to the taskbar.
 
 ### Changed
 
@@ -41,8 +45,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `tests/integration_test.sh` has 144 checks and `tests/qml_js_test.js` 205.
 - Closing the Windows window minimizes it to the taskbar instead of stopping
   the dialer, so incoming calls still arrive while it is minimized; the window
-  is resizable with a 360x520 minimum. End the process from Task Manager to
-  quit (the missing-runtime and backend-exit paths still close it themselves).
+  is resizable with a 360x520 minimum. Quit from the tray icon or with
+  `VoIPDialer.exe --quit` to stop the dialer and its backend cleanly (the
+  missing-runtime and backend-exit paths still close it themselves).
 - The browser panel dropped the old in-panel thread list and composer, the
   call transcript viewer, the contact-add row and the Mic/Speaker sliders; the
   backend commands behind them remain for the QML panel and the CLI.
