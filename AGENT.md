@@ -393,7 +393,8 @@ app 0.2.7 in `%LOCALAPPDATA%\Programs\VoIPDialer` matches `dist` (host
 kept (`caller_id = "3527821543"`). On `c73879a`: CI `49852376880` and
 `Windows app` `49852376960` are green. On `e63452f` (the upstream
 Messages/caller-ID sync): CI `49858455883` and `Windows app` `49858455889`
-are green. `9e11f43` is
+are green. On `624f098` (tray Quit and `--quit`): CI `49869661541` and
+`Windows app` `49869661773` are green. `9e11f43` is
 released as `v0.2.7` (annotated tag on `adaa028`, the tracked `MagikDialer.exe`
 rebuilt at 0.2.7 from that tree, installed app 0.2.7 in
 `%LOCALAPPDATA%\Programs\VoIPDialer` with hashes matching `dist` and

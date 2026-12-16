@@ -76,7 +76,8 @@ tree-kill path. `build-windows.ps1 -SmokeTest` passed 31/31.
 `6d5ba60ccb9d3d65435ea115a6327075812d6473bfdbb9a42a1b21ec45ac5975`) and the
 installed app 0.2.7 in `%LOCALAPPDATA%\Programs\VoIPDialer` matches `dist`
 (host `cc14c481...`, backend `4668f540...`, panel `f8b8ab54...`), with
-`dialer.toml` kept (`caller_id = "3527821543"`).
+`dialer.toml` kept (`caller_id = "3527821543"`). GitHub runs on `624f098`:
+CI `49869661541` and `Windows app` `49869661773`, both green.
 
 ## Latest increment: upstream Messages tab and extension-102 caller-ID proof (complete)
 
