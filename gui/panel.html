@@ -1,4 +1,81 @@
 <!doctype html>
+<!-- panel.html  v1.9  12/16/2026 09:20 AM Eastern
+     VERSION HISTORY (newest first)
+     v1.9  12/16/2026 09:20 AM  The panel version is on screen. It sits under
+                                the account name, next to the SIP line, on
+                                every tab - so which panel is loaded is never
+                                a guess, and a copy that did not land shows up
+                                in one glance instead of three messages.
+                                PANEL_VERSION at the top of the script holds
+                                it; bump it with the comment at the top of
+                                this file.
+                                Also: the contacts footer no longer calls a
+                                result of 500 or more capped and tells you to
+                                type to search the whole book. The dialer
+                                searches the whole book already, on every
+                                keystroke, and sends up to 100,000 rows. That
+                                line had been wrong since 12/13.
+     v1.8  12/15/2026 03:20 PM  Texting from where the number already is. A
+                                text button sits on the Dial tab, on every
+                                Contacts row and on every Calls row; it opens
+                                the Msgs tab at that number's thread on the
+                                board (/m?num=). A + new button on the Msgs
+                                tab opens the board's compose screen
+                                (/m?new=1), which searches by name, Customer
+                                ID or part of a number - that is how a number
+                                never texted before gets its first message.
+                                The Calls tab's old text button showed the
+                                stored call transcript, not messages; it and
+                                its viewer are removed. Call transcripts are
+                                read on the board.
+     v1.7  12/15/2026 11:50 AM  The Msgs tab is now the AAWS Messages board.
+                                The tab frames http://10.0.0.150:8089/m - the
+                                same page the phone's home-screen shortcut
+                                opens - so the board stays the single source
+                                and there is no second copy of the inbox in
+                                this panel. The dialer's own thread list,
+                                thread view, compose box and AI summary are
+                                gone from the Msgs tab. The frame loads the
+                                first time the tab is opened, not at startup.
+                                BOARD_URL at the top of the script is the
+                                address.
+     v1.6  12/15/2026 11:20 AM  A ringing call also asks the MagikDialer window
+                                to come to the front. The page cannot raise a
+                                native window itself, so it posts "ring" to the
+                                host, which does it. In a plain browser the
+                                post is a no-op and nothing changes.
+     v1.5  12/15/2026 10:05 AM  An incoming call brings the Dial tab to the
+                                front. A call that arrived while another tab
+                                was open rang in the headset with nothing on
+                                screen to answer it, because the banner lives
+                                on the Dial tab and nothing switched to it.
+     v1.4  12/14/2026 05:50 PM  The number box empties itself when a call
+                                ends, so the next call never starts with
+                                the last number still sitting in it.
+     v1.3  12/14/2026 11:35 AM  The backend reports idle for the whole time an
+                                outbound call is ringing - it only reports a
+                                call once the far end answers. The panel was
+                                re-arming after 4 seconds and going back to
+                                "ready to dial" while the other phone was still
+                                ringing. "Dialing..." now holds until the call
+                                connects, fails, or DIAL_HOLD_SECS runs out,
+                                and the line under the button says so too.
+     v1.2  12/14/2026 11:25 AM  The Call button reads "Dialing..." while it is
+                                disabled, so a press is visibly taken and not
+                                just dimmed.
+     v1.1  12/14/2026 10:55 AM  Amber notices clear themselves after
+                                NOTICE_WARN_SECS. The notice also clears when a
+                                call ends, not only when a new one starts. Call
+                                is disabled from the press until the backend
+                                reports a state, so a double-press cannot fire
+                                a second `call` command. Keypad presses make a
+                                local DTMF tone. "use strict" restored to the
+                                first statement of the script. Theme picker
+                                wiring moved to the end of wire() behind a
+                                guard.
+     v1.0  12/14/2026           Three themes, DEFAULT_THEME = "warm", Colours
+                                picker on the Setup tab.
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -22,18 +99,43 @@
   command line. The server only answers its own origin and host.
 -->
 <style>
-  :root {
+  /* AAWS 12/13/2026: clear button inside the contacts search field. */
+  /* AAWS 12/14/2026: the Colours picker must not swallow its own label. */
+  #theme { flex: 0 0 auto; width: 130px; }
+  .searchwrap { position: relative; display: flex; }
+  .searchwrap input { width: 100%; padding-right: 30px; }
+  #searchclear {
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    width: 22px; height: 22px; padding: 0; line-height: 1;
+    border: 0; border-radius: 50%; cursor: pointer;
+    background: var(--surface-3); color: var(--sub); font-size: 15px;
+  }
+  #searchclear:hover { background: var(--border-strong); color: var(--text); }
+  /* =========================================================================
+     THEMES - AAWS 12/14/2026
+     Pick one in Setup to try it now. To make it the one that comes up every
+     time, change DEFAULT_THEME at the top of the script near the bottom of
+     this file: "dark", "light" or "warm". It is a single word on one line.
+     ========================================================================= */
+  :root, html[data-theme="dark"] {
     color-scheme: dark;
     --bg: #000000;
     --surface: #0a0a0b;
     --surface-2: #101012;
     --surface-3: #17171a;
     --inset: #050506;
+    --inset-2: #070707;
     --border: #1b1b1f;
     --border-strong: #2a2a30;
+    --rule: #131316;
+    --hover: #0c0c0e;
     --text: #f4f4f5;
     --sub: #8b8b93;
     --dim: #5c5c64;
+    --pre-ink: #d4d4d8;
+    --scroll: #26262b;
+    --scroll-hover: #34343a;
+    --shadow: rgba(0, 0, 0, .8);
     --accent: #14b8a6;
     --accent-strong: #2dd4bf;
     --accent-rgb: 20, 184, 166;
@@ -41,29 +143,112 @@
     --red: #f87171;
     --green: #4ade80;
     --yellow: #fbbf24;
+    --on-yellow: #11111b;
+    --bubble-out: #f4f4f5;
+    --bubble-out-ink: #09090b;
+    --bubble-out-sub: #52525b;
+    --danger-bg: #190b0b;
+    --danger-border: #3a1717;
+    --danger-ink: #fca5a5;
+    --danger-bg-hover: #260f0f;
+    --danger-border-hover: #6b2020;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #f4f4f5;
+    --surface-2: #ebebed;
+    --surface-3: #e0e0e4;
+    --inset: #fafafa;
+    --inset-2: #f7f7f8;
+    --border: #d4d4d8;
+    --border-strong: #a1a1aa;
+    --rule: #e4e4e7;
+    --hover: #ededf0;
+    --text: #09090b;
+    --sub: #52525b;
+    --dim: #71717a;
+    --pre-ink: #3f3f46;
+    --scroll: #c4c4ca;
+    --scroll-hover: #a1a1aa;
+    --shadow: rgba(0, 0, 0, .18);
+    --accent: #0d7d70;
+    --accent-strong: #0b655b;
+    --accent-rgb: 13, 125, 112;
+    --accent-ink: #ffffff;
+    --red: #b91c1c;
+    --green: #15803d;
+    --yellow: #a16207;
+    --on-yellow: #ffffff;
+    --bubble-out: #0d7d70;
+    --bubble-out-ink: #ffffff;
+    --bubble-out-sub: #cdeae6;
+    --danger-bg: #fee2e2;
+    --danger-border: #fca5a5;
+    --danger-ink: #991b1b;
+    --danger-bg-hover: #fecaca;
+    --danger-border-hover: #ef4444;
+  }
+
+  html[data-theme="warm"] {
+    color-scheme: light;
+    --bg: #fdf8e4;
+    --surface: #f8f1d6;
+    --surface-2: #f3e9c6;
+    --surface-3: #ecdfb2;
+    --inset: #fffdf2;
+    --inset-2: #fbf6e2;
+    --border: #e0d3a8;
+    --border-strong: #c0ae78;
+    --rule: #ece0bb;
+    --hover: #f2e8c8;
+    --text: #1c1708;
+    --sub: #5c5330;
+    --dim: #7c7148;
+    --pre-ink: #3a3318;
+    --scroll: #d6c795;
+    --scroll-hover: #bfae76;
+    --shadow: rgba(60, 50, 10, .18);
+    --accent: #0d7d70;
+    --accent-strong: #0b655b;
+    --accent-rgb: 13, 125, 112;
+    --accent-ink: #ffffff;
+    --red: #a52121;
+    --green: #15803d;
+    --yellow: #8a6508;
+    --on-yellow: #ffffff;
+    --bubble-out: #0d7d70;
+    --bubble-out-ink: #ffffff;
+    --bubble-out-sub: #cdeae6;
+    --danger-bg: #fbe3dd;
+    --danger-border: #e9a99c;
+    --danger-ink: #8e2418;
+    --danger-bg-hover: #f7d2c9;
+    --danger-border-hover: #cf5e4b;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    background: #000; color: var(--text);
+    background: var(--bg); color: var(--text);
     font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     display: flex; align-items: center; justify-content: center;
   }
-  ::selection { background: var(--accent); color: #000; }
-  * { scrollbar-width: thin; scrollbar-color: #26262b transparent; }
+  ::selection { background: var(--accent); color: var(--accent-ink); }
+  * { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: #232327; border-radius: 8px; border: 2px solid #000; }
-  ::-webkit-scrollbar-thumb:hover { background: #34343a; }
+  ::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 8px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); }
 
   #card {
     width: 400px; height: 660px; max-width: 100vw; max-height: 100vh;
     background: var(--bg); border: 1px solid var(--border); border-radius: 16px;
     display: flex; flex-direction: column; overflow: hidden;
-    box-shadow: 0 24px 80px rgba(0, 0, 0, .8);
+    box-shadow: 0 24px 80px var(--shadow);
   }
-  html.standalone body { background: #000; }
+  html.standalone body { background: var(--bg); }
   html.standalone #card {
     width: 100%; height: 100%; max-width: none; max-height: none;
     border: 0; border-radius: 0; box-shadow: none;
@@ -124,8 +309,8 @@
   button:disabled { opacity: .4; cursor: default; transform: none; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
   button.primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
-  button.danger { background: #190b0b; border-color: #3a1717; color: #fca5a5; }
-  button.danger:hover { background: #260f0f; border-color: #6b2020; }
+  button.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-ink); }
+  button.danger:hover { background: var(--danger-bg-hover); border-color: var(--danger-border-hover); }
   button.ghost { background: transparent; border-color: transparent; color: var(--sub); }
   button.ghost:hover { background: var(--surface-2); color: var(--text); }
   button.on { background: rgba(var(--accent-rgb), .12); border-color: rgba(var(--accent-rgb), .42); color: var(--accent-strong); }
@@ -142,7 +327,7 @@
   input:focus, select:focus {
     outline: none; border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .14);
-    background: #070708;
+    background: var(--inset-2);
   }
   select {
     appearance: none; -webkit-appearance: none; padding-right: 30px;
@@ -152,7 +337,7 @@
     background-position: calc(100% - 16px) 16px, calc(100% - 11px) 16px;
     background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
   }
-  select option { background: #0a0a0b; color: var(--text); }
+  select option { background: var(--surface); color: var(--text); }
 
   #number {
     height: 48px; font-size: 21px; font-weight: 500;
@@ -183,50 +368,13 @@
   .pad.small button { height: 34px; min-height: 0; font-size: 13px; }
 
   #back { width: 46px; flex: none; font-size: 16px; }
+  /* AAWS 12/15/2026 (v1.8): the text button next to Call. */
+  #textnum { flex: none; height: 44px; font-size: 12.5px; }
   #call, #hangup { height: 44px; font-size: 14px; }
   #incall button { height: 34px; font-size: 11.5px; }
 
-  /* The two level sliders sit directly under Call/End: both half the row, so
-     they line up with the buttons above and never wrap on a narrow card. */
-  .volumes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .vol { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-  .vol-label {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-    font-size: 9.5px; font-weight: 700; letter-spacing: .08em;
-    text-transform: uppercase; color: var(--sub);
-  }
-  .vol-label b {
-    color: var(--text); font-weight: 600; letter-spacing: 0;
-    font-variant-numeric: tabular-nums;
-  }
-  /* The shared input rule is 38px tall and inset; a range needs none of that. */
-  input[type="range"] {
-    -webkit-appearance: none; appearance: none;
-    width: 100%; height: 18px; margin: 0; padding: 0;
-    background: transparent; border: 0; border-radius: 0;
-  }
-  input[type="range"]:hover { border: 0; }
-  input[type="range"]:focus { outline: none; box-shadow: none; background: transparent; }
-  input[type="range"]::-webkit-slider-runnable-track {
-    height: 4px; border-radius: 999px;
-    background: var(--inset); border: 1px solid var(--border);
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none; appearance: none;
-    width: 13px; height: 13px; margin-top: -5px; border-radius: 50%;
-    background: var(--accent); border: 2px solid #0a0a0b; cursor: pointer;
-    box-shadow: 0 0 0 1px rgba(var(--accent-rgb), .5);
-  }
-  input[type="range"]:hover::-webkit-slider-thumb { background: var(--accent-strong); }
-  input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .28);
-  }
-
-  #newnumber { flex: none; width: 124px; }
-  #savecontact { flex: none; }
-
   .incoming {
-    background: #070707; border: 1px solid rgba(var(--accent-rgb), .35);
+    background: var(--inset-2); border: 1px solid rgba(var(--accent-rgb), .35);
     border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px;
     box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .04);
   }
@@ -236,17 +384,22 @@
     list-style: none; margin: 0; padding: 0;
     display: flex; flex-direction: column;
     border: 1px solid var(--border); border-radius: 12px;
-    overflow: hidden; background: #050506;
+    background: var(--inset);
+    /* AAWS 12/13/2026: was overflow:hidden, inside a section pinned to
+       height:100%. Any list longer than the window was simply clipped - no
+       scrollbar, no way to reach the rest. min-height:0 lets a flex child
+       shrink below its content, which is what makes the scroll appear. */
+    overflow-x: hidden; overflow-y: auto; min-height: 0;
   }
   .list:empty { display: none; }
   .list li {
     display: flex; gap: 8px; align-items: center;
-    padding: 11px 12px; border-bottom: 1px solid #131316;
+    padding: 11px 12px; border-bottom: 1px solid var(--rule);
     background: transparent; cursor: pointer; overflow: hidden;
     transition: background .12s ease;
   }
   .list li:last-child { border-bottom: 0; }
-  .list li:hover { background: #0c0c0e; }
+  .list li:hover { background: var(--hover); }
   .list li .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .list li .tail {
     margin-left: auto; color: var(--sub); font-size: 11px;
@@ -267,7 +420,7 @@
   }
   /* The words the search was for, inside the line that matched. */
   .list li .hit mark {
-    background: var(--yellow); color: #11111b;
+    background: var(--yellow); color: var(--on-yellow);
     border-radius: 3px; padding: 0 1px;
   }
   .bubbles { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
@@ -281,26 +434,26 @@
   .bubble.in { border-bottom-left-radius: 4px; }
   .bubble.out {
     align-self: flex-end;
-    background: #f4f4f5; border-color: #f4f4f5; color: #09090b;
+    background: var(--bubble-out); border-color: var(--bubble-out); color: var(--bubble-out-ink);
     border-bottom-right-radius: 4px;
   }
   .bubble.pending { opacity: .5; }
   .bubble .at { display: block; color: var(--dim); font-size: 10px; margin-top: 3px; }
-  .bubble.out .at { color: #52525b; }
+  .bubble.out .at { color: var(--bubble-out-sub); }
 
   .summary {
-    background: #070707; border: 1px solid var(--border);
+    background: var(--inset-2); border: 1px solid var(--border);
     border-left: 2px solid var(--yellow);
     padding: 9px 11px; border-radius: 10px;
-    font-size: 12px; line-height: 1.5; color: #d4d4d8;
+    font-size: 12px; line-height: 1.5; color: var(--pre-ink);
     white-space: pre-wrap;
   }
 
   .transcript {
-    background: #070707; border: 1px solid var(--border);
+    background: var(--inset-2); border: 1px solid var(--border);
     border-left: 2px solid var(--accent);
     padding: 9px 11px; border-radius: 10px;
-    font-size: 11.5px; line-height: 1.5; color: #d4d4d8;
+    font-size: 11.5px; line-height: 1.5; color: var(--pre-ink);
     white-space: pre-wrap; word-break: break-word; margin: 0;
   }
   .list li button.tail {
@@ -329,27 +482,16 @@
   }
   #configpath { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* The conversation list stays beside an open thread, so the rest of them are
-     one click away and the list never covers what was sent to whom. */
-  #tab-msgs { flex-direction: row; align-items: stretch; gap: 10px; height: 100%; }
-  #msgs-index, #msgs-thread { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  #msgs-index { flex: 0 0 36%; min-width: 116px; }
-  #msgs-thread { flex: 1; min-width: 0; }
-  /* The index column is narrow: the new-conversation field takes its own line
-     and the button sits under it, so neither is squeezed to a few characters. */
-  #msgs-index .row { flex-wrap: wrap; }
-  #newpeer, #newopen { flex: 1 0 100%; }
-  #msgs-index .list { flex: 1; min-height: 0; overflow-y: auto; }
-  #msgs-thread .bubbles { flex: 1; min-height: 0; overflow-y: auto; }
-  /* The open conversation in the list, and the number under a name: a thread is
-     the number that was contacted, even when the book knows whose it is. */
-  .list li.open { background: rgba(var(--accent-rgb), .08); box-shadow: inset 2px 0 0 var(--accent); }
-  .list li .num {
-    flex-basis: 100%; color: var(--dim); font-size: 11px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* AAWS 12/15/2026 (v1.7): the Msgs tab is a frame onto the AAWS Messages
+     board. The frame fills the tab; the board brings its own styling. */
+  #tab-msgs { height: 100%; gap: 8px; }
+  #boardframe {
+    flex: 1; min-height: 0; width: 100%;
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--inset);
   }
 
-  footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: #000; }
+  footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); min-height: 38px; background: var(--bg); }
   #notice { flex: 1; color: var(--sub); font-size: 11px; }
   #notice.warn { color: var(--yellow); }
   #callinfo { margin-top: 0; padding-top: 0; color: var(--sub); font-size: 11.5px; text-align: center; }
@@ -415,18 +557,7 @@
         <button id="back" class="ghost" title="backspace">⌫</button>
         <button id="call" class="primary grow">Call</button>
         <button id="hangup" class="danger grow hidden">End</button>
-      </div>
-      <div class="volumes" id="volumes">
-        <label class="vol" for="micvol">
-          <span class="vol-label">Mic <b id="micvalue">100%</b></span>
-          <input id="micvol" type="range" min="0" max="100" step="1" value="100"
-            aria-label="microphone volume">
-        </label>
-        <label class="vol" for="speakervol">
-          <span class="vol-label">Speaker <b id="speakervalue">100%</b></span>
-          <input id="speakervol" type="range" min="0" max="100" step="1" value="100"
-            aria-label="speaker volume">
-        </label>
+        <button id="textnum" title="text this number on the AAWS Messages board">text</button>
       </div>
       <div id="incall" class="row hidden">
         <button id="mute" class="grow">Mute</button>
@@ -443,44 +574,23 @@
 
     <section id="tab-contacts" class="hidden">
       <div class="row">
-        <input id="search" class="grow" placeholder="search names and numbers">
+        <div class="grow searchwrap">
+          <input id="search" placeholder="search names and numbers">
+          <button id="searchclear" type="button" title="clear" hidden>&times;</button>
+        </div>
         <button id="sync">sync</button>
       </div>
-      <div class="row">
-        <input id="newname" class="grow" placeholder="name">
-        <input id="newnumber" placeholder="number">
-        <button id="savecontact" class="primary">save</button>
-      </div>
       <ul class="list" id="contactlist"></ul>
-      <button id="morecontacts" class="hidden">show more contacts</button>
       <div class="muted" id="contactmeta"></div>
     </section>
 
     <section id="tab-msgs" class="hidden">
-      <div id="msgs-index">
-        <div class="row">
-          <input id="threadfind" class="grow" placeholder="find messages">
-        </div>
-        <div class="row">
-          <input id="newpeer" class="grow" placeholder="new message to">
-          <button id="newopen" class="primary">new</button>
-        </div>
-        <ul class="list" id="threadlist"></ul>
+      <div class="row">
+        <span class="muted grow">AAWS Messages</span>
+        <button id="boardnew" title="start a message to someone not texted before - search by name, Customer ID or number">+ new</button>
+        <button id="boardlist" class="ghost" title="back to the board and load it again">board</button>
       </div>
-      <div id="msgs-thread">
-        <div class="row">
-          <b class="grow" id="threadpeer">no conversation open</b>
-          <button id="threadsave" title="add this number to your contacts">save</button>
-          <button id="threadcall">call</button>
-          <button id="threadai">ai</button>
-        </div>
-        <div class="bubbles grow" id="bubbles"></div>
-        <div class="summary hidden" id="summary"></div>
-        <div class="row">
-          <input id="draft" class="grow" placeholder="message">
-          <button id="send" class="primary">send</button>
-        </div>
-      </div>
+      <iframe id="boardframe" title="AAWS Messages"></iframe>
     </section>
 
     <section id="tab-calls" class="hidden">
@@ -489,13 +599,6 @@
         <button id="refreshcalls">refresh</button>
       </div>
       <ul class="list" id="calllist"></ul>
-      <div id="calltext-wrap" class="hidden">
-        <div class="row">
-          <span class="muted grow" id="calltext-peer"></span>
-          <button id="calltext-close" class="ghost">close</button>
-        </div>
-        <pre class="transcript" id="calltext"></pre>
-      </div>
     </section>
 
     <section id="tab-setup" class="hidden">
@@ -505,6 +608,14 @@
         <button id="rescan">rescan</button>
       </div>
       <p class="muted hidden" id="probeline"></p>
+      <div class="row">
+        <span class="muted grow">Colours</span>
+        <select id="theme" title="changes now; set DEFAULT_THEME in panel.html to keep it">
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+          <option value="warm">Warm</option>
+        </select>
+      </div>
       <div class="form" id="form"><p class="muted">loading settings…</p></div>
       <div class="row"><button id="save" class="primary grow">save and reconnect</button></div>
     </section>
@@ -518,6 +629,60 @@
 
 <script>
 "use strict";
+
+// =============================================================================
+// COLOURS - AAWS 12/14/2026
+// Change the one word below to pick what MagikDialer looks like when it starts:
+//     "dark"    black background, light text  (how it shipped)
+//     "light"   white background, black text
+//     "warm"    pale yellow background, black text
+// Save the file, then close and reopen MagikDialer.
+// The Colours box on the Setup tab switches it straight away for a look, but
+// it is THIS line that decides what comes up next time.
+// =============================================================================
+const DEFAULT_THEME = "warm";
+
+// =============================================================================
+// PANEL VERSION - AAWS 12/16/2026
+// Shown under the account name on every tab. Bump it together with the version
+// in the comment block at the top of this file.
+// =============================================================================
+const PANEL_VERSION = "1.9";
+
+// =============================================================================
+// AAWS MESSAGES BOARD - AAWS 12/15/2026
+// The Msgs tab frames this page. It is the same board the phone's home-screen
+// shortcut opens, served by aaws_phone_service.py on AAFOC-SERVER. Change the
+// address here if the service ever moves.
+// =============================================================================
+const BOARD_URL = "http://10.0.0.150:8089/m";
+
+// =============================================================================
+// FEEDBACK AND TIMING - AAWS 12/14/2026
+// NOTICE_WARN_SECS  seconds an amber warning stays in the footer before it
+//                   clears itself. 0 turns the auto-clear off.
+// KEY_TONE_SECS     how long the beep lasts when a keypad key is pressed.
+// KEY_TONE_GAIN     how loud that beep is, 0 to 1. 0 turns the beep off.
+// =============================================================================
+const NOTICE_WARN_SECS = 10;
+// AAWS 12/15/2026: an incoming call jumps to the Dial tab, where the Answer
+// and Decline buttons are. Set this to false to stay on whatever tab is open.
+const SWITCH_TO_DIAL_ON_RING = true;
+// How long "Dialing..." may stay up when the backend never reports anything.
+// Set it a little above dial.ring_timeout_secs on the Setup tab.
+const DIAL_HOLD_SECS = 45;
+const KEY_TONE_SECS = 0.12;
+const KEY_TONE_GAIN = 0.18;
+
+function applyTheme(name) {
+  const ok = (name === "dark" || name === "light" || name === "warm") ? name : DEFAULT_THEME;
+  document.documentElement.setAttribute("data-theme", ok);
+  const box = document.getElementById("theme");
+  if (box && box.value !== ok) box.value = ok;
+  return ok;
+}
+// Set before anything renders, so the window never flashes the wrong colour.
+applyTheme(DEFAULT_THEME);
 
 const ROWS = [
   { section: "Server" },
@@ -537,7 +702,6 @@ const ROWS = [
   { key: "account.password", label: "Password", kind: "text", secret: true },
   { key: "account.display_name", label: "Display name", kind: "text" },
   { key: "account.number", label: "Number", kind: "text" },
-  { key: "account.caller_id", label: "Caller ID", kind: "text" },
   { section: "Audio" },
   { key: "audio.enabled", label: "Audio", kind: "bool" },
   { key: "audio.capture", label: "Microphone", kind: "bool" },
@@ -572,10 +736,6 @@ const ROWS = [
   { key: "dial.ring_timeout_secs", label: "Ring timeout (s)", kind: "number" },
   { key: "dial.strip_prefix", label: "Strip prefix", kind: "text" },
   { key: "dial.dial_prefix", label: "Dial prefix", kind: "text" },
-  { key: "dial.ringback", label: "Ringback tone", kind: "bool" },
-  { key: "dial.ringback_on_secs", label: "Ringback on (s)", kind: "number" },
-  { key: "dial.ringback_off_secs", label: "Ringback off (s)", kind: "number" },
-  { key: "dial.ringtone", label: "Incoming ring tone", kind: "bool" },
   { section: "Contacts" },
   { key: "contacts.url", label: "Phone book URL", kind: "text" },
   { key: "contacts.tls_verify", label: "Verify TLS", kind: "bool" },
@@ -587,15 +747,16 @@ const S = {
   registered: false, callState: "idle", peer: "", duration: 0,
   muted: false, held: false, recording: false, unread: 0,
   incoming: false, caller: "", notice: "", account: "", domain: "",
-  tab: "dial", search: "", contactRows: 200, contacts: [], threads: [], history: [],
+  tab: "dial", search: "", contacts: [], threads: [], history: [],
   historyQuery: "", threadQuery: "",
   callId: "", callText: "",
-  openPeer: "", threadItems: [], pending: [],
+  openPeer: "", threadItems: [], composing: false, pending: [],
   settingsValues: {}, settingsLoaded: false, configPath: "",
   captureDevices: [], playbackDevices: [], settingsGeneration: -1,
   summarising: false, summaryText: "", syncing: false,
   waiting: false, parked: "", probeText: "",
   seq: 0, failures: 0, started: false, stateAt: 0,
+  dialing: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -694,10 +855,27 @@ async function send(cmd) {
   }
 }
 
+// AAWS 12/14/2026: #notice is a sticky banner - nothing ever cleared it on its
+// own, so an amber warning sat there until the next dial. A warning now clears
+// itself after NOTICE_WARN_SECS, and only if nothing else has written the line
+// in the meantime.
+let noticeTimer = null;
+
 function notice(text, warn) {
-  S.notice = String(text || "");
-  $("#notice").textContent = S.notice;
+  const shown = String(text || "");
+  S.notice = shown;
+  $("#notice").textContent = shown;
   $("#notice").classList.toggle("warn", !!warn);
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+  if (warn && shown.length > 0 && NOTICE_WARN_SECS > 0) {
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (S.notice === shown) notice("");
+    }, NOTICE_WARN_SECS * 1000);
+  }
 }
 
 // The dialer filters the list itself: only it holds the stored transcripts, so
@@ -707,16 +885,18 @@ function historyCommand() {
   return words.length > 0 ? "history 20 " + words : "history";
 }
 
-// Same for the inbox: the page does not hold the messages, so the words go to
-// the dialer and only the conversations with a matching message come back.
-function threadsCommand() {
-  const words = S.threadQuery.trim();
-  return words.length > 0 ? "threads " + words : "threads";
+// AAWS 12/13/2026: same for the phone book. 40,750 entries will not fit in
+// the page, and asking without words got the first 500 and filtered those -
+// so a name that sorted past the first 500 could not be found at all. The
+// words now go to the dialer, which filters the WHOLE book, exactly as the
+// inbox and the history already do.
+function contactsCommand() {
+  const words = S.search.trim();
+  return words.length > 0 ? "contacts " + words : "contacts";
 }
 
 function refresh() {
-  send("contacts");
-  send(threadsCommand());
+  send(contactsCommand());
   send(historyCommand());
 }
 
@@ -744,7 +924,8 @@ function fmtDuration(seconds) {
 
 function renderHeader() {
   $("#account").textContent = S.account || "voipdialer";
-  $("#domain").textContent = S.domain ? "SIP · " + S.domain : "no SIP server";
+  $("#domain").textContent = (S.domain ? "SIP · " + S.domain : "no SIP server") +
+    " · panel v" + PANEL_VERSION;
   const reg = $("#reg");
   reg.textContent = S.registered ? "registered" : "not registered";
   reg.className = "tag " + (S.registered ? "ok" : "bad");
@@ -760,6 +941,9 @@ function renderDial() {
   $("#incoming").classList.toggle("hidden", !S.incoming);
   $("#caller").textContent = S.caller || "unknown";
   $("#call").classList.toggle("hidden", busy);
+  $("#call").disabled = S.dialing;
+  // AAWS 12/14/2026: dimming alone did not read as "it took". The word does.
+  $("#call").textContent = S.dialing ? "Dialing..." : "Call";
   $("#hangup").classList.toggle("hidden", !busy);
   $("#incall").classList.toggle("hidden", !inCall);
   $("#transferrow").classList.toggle("hidden", !inCall);
@@ -779,119 +963,47 @@ function renderDial() {
     const flags = [S.muted ? "muted" : "", S.held ? "held" : "", S.recording ? "rec" : "",
       S.parked ? "waiting " + S.parked : ""].filter(Boolean).join(" · ");
     text = (S.peer || "call") + " · " + clock(elapsed) + (flags ? " · " + flags : "");
+  } else if (S.dialing) {
+    // AAWS 12/14/2026: the backend has not answered yet. "ready to dial" here
+    // was wrong - the other phone is ringing.
+    text = "dialing...";
   } else {
     text = S.registered ? "ready to dial" : "not registered";
   }
   $("#callinfo").textContent = text;
 }
 
-// The phone book can hold 40000 entries and every row is a DOM node, so the
-// list renders a page of them and the search box is the way into the rest.
-// Without the cut, a full PBX directory locks the page up for seconds on every
-// poll that carries it.
-const CONTACT_ROWS = 200;
-
 function renderContacts() {
-  const query = S.search.trim().toLowerCase();
-  const shown = S.contacts.filter((c) =>
-    !query || c.name.toLowerCase().includes(query) || c.number.toLowerCase().includes(query));
-  setHTML("#contactlist", shown.slice(0, S.contactRows).map((c) =>
+  // AAWS 12/13/2026: the dialer has already filtered. Filtering again here is
+  // what limited the search to whatever had been downloaded.
+  const query = S.search.trim();
+  const shown = S.contacts;
+  setHTML("#contactlist", shown.map((c) =>
     '<li data-number="' + esc(c.number) + '">' +
       '<span class="name">' + esc(c.name || c.number) + "</span>" +
       '<span class="tail">' + esc(c.number) + "</span>" +
+      '<button class="ghost tail" data-text="' + esc(c.number) + '" ' +
+        'title="text this contact on the AAWS Messages board">text</button>' +
     "</li>").join(""));
-  const more = shown.length > S.contactRows
-    ? ", first " + S.contactRows + " shown" : "";
-  $("#contactmeta").textContent = shown.length + " of " + S.contacts.length + " contacts" + more +
-    (S.syncing ? " · syncing…" : "");
-  $("#morecontacts").classList.toggle("hidden", shown.length <= S.contactRows);
+  // AAWS 12/16/2026 (v1.9): the dialer's snapshot cap is 100,000 entries, not
+  // 500, and it filters the WHOLE book on every keystroke. The old line called
+  // any result of 500 or more capped and told him to type to search the whole
+  // book - wrong since the 12/13 fix, and the first thing the footer said.
+  const capped = shown.length >= 100000;
+  let meta;
+  if (query.length > 0) {
+    meta = shown.length === 0 ? "no matches"
+         : shown.length + (shown.length === 1 ? " match" : " matches") + (capped ? "+ · narrow it further" : "");
+  } else {
+    meta = shown.length + " contacts" + (capped ? "+ · more than the dialer sends at once" : "");
+  }
+  $("#contactmeta").textContent = meta + (S.syncing ? " · syncing…" : "");
   $("#sync").disabled = S.syncing;
-}
-
-function renderThreads() {
-  if (S.threads.length === 0 && S.threadQuery.trim().length > 0) {
-    setHTML("#threadlist", '<li class="muted">no conversations match</li>');
-    return;
-  }
-  // Every row says who was contacted: the book's name for the number, with the
-  // number itself on the line under it, then the last thing written. The open
-  // thread is marked, so the list beside it says which conversation is on
-  // screen.
-  const rows = S.threads.map((t) => {
-    const peer = String(t.peer);
-    const label = threadLabel(peer);
-    return '<li class="wrap' + (peer === S.openPeer ? " open" : "") + '" data-peer="' + esc(peer) + '" title="' + esc(label) + '">' +
-      '<span class="name">' + esc(label) + "</span>" +
-      (t.unread > 0 ? '<span class="unread">' + t.unread + "</span>" : "") +
-      '<span class="tail">' + esc(fmtTime(t.at)) + "</span>" +
-      (label === peer ? "" : '<span class="num">' + esc(peer) + "</span>") +
-      '<span class="num">' + esc(String(t.last || "").slice(0, 48)) + "</span>" +
-    "</li>";
-  }).join("");
-  // Marking a row must not scroll the list back to the top.
-  const top = $("#threadlist").scrollTop;
-  setHTML("#threadlist", rows);
-  $("#threadlist").scrollTop = top;
-}
-
-// The header names the person when the phone book knows the number, and always
-// shows the number that was contacted.
-function savedContact(peer) {
-  const hit = S.contacts.find((c) => String(c.number) === String(peer));
-  return hit && hit.name && hit.name !== peer ? hit : null;
-}
-
-function threadLabel(peer) {
-  const hit = savedContact(peer);
-  return hit ? hit.name + " · " + peer : peer;
-}
-
-function renderThread() {
-  const open = S.openPeer.length > 0;
-  // The list stays visible, so an empty pane says how to fill it rather than
-  // disappearing, and nothing that sends is live until a thread is open.
-  $("#threadpeer").textContent = open ? threadLabel(S.openPeer) : "no conversation open";
-  $("#threadcall").disabled = !open;
-  $("#threadai").disabled = !open || S.summarising;
-  $("#threadai").textContent = S.summarising ? "…" : "ai";
-  // The number in an open thread can be saved without leaving the messages
-  // tab; one that is already in the book has nothing to add.
-  const saved = open ? savedContact(S.openPeer) : null;
-  $("#threadsave").disabled = !open || saved !== null;
-  $("#threadsave").title = !open ? "add this number to your contacts"
-    : saved !== null ? saved.name + " is already in your contacts"
-    : "add " + S.openPeer + " to your contacts";
-  $("#draft").disabled = !open;
-  $("#send").disabled = !open;
-  $("#draft").placeholder = open ? "message" : "pick a conversation";
-  const summary = $("#summary");
-  summary.classList.toggle("hidden", !S.summaryText);
-  summary.textContent = S.summaryText;
-  if (!open) {
-    setHTML("#bubbles", '<div class="muted">pick a conversation from the list</div>');
-    return;
-  }
-
-  const bubbles = S.threadItems.map((m) =>
-    '<div class="bubble ' + (m.dir === "out" ? "out" : "in") + '">' + esc(m.text) +
-      '<span class="at">' + esc(fmtTime(m.at)) + "</span></div>");
-  for (const pending of S.pending) {
-    bubbles.push('<div class="bubble out pending">' + esc(pending.text) + "</div>");
-  }
-  if (bubbles.length === 0) bubbles.push('<div class="muted">no messages yet - say something</div>');
-  const html = bubbles.join("");
-  const changed = rendered["#bubbles"] !== html;
-  setHTML("#bubbles", html);
-  if (changed) {
-    const list = $("#bubbles");
-    list.scrollTop = list.scrollHeight;
-  }
 }
 
 function renderCalls() {
   if (S.history.length === 0 && S.historyQuery.trim().length > 0) {
     setHTML("#calllist", '<li class="muted">no calls match</li>');
-    renderCallText();
     return;
   }
   setHTML("#calllist", S.history.map((c) => {
@@ -902,34 +1014,15 @@ function renderCalls() {
     return '<li data-peer="' + esc(c.peer) + '"' + (hit ? ' class="wrap"' : "") + ">" +
       '<span class="name">' + (c.dir === "out" ? "→ " : "← ") + esc(c.peer) + "</span>" +
       (c.talk ? '<span class="tail" title="who spoke for how long">' + esc(c.talk) + "</span>" : "") +
-      (c.turns != null ? '<span class="tail" title="how many turns the transcript was cut into">' + esc(c.turns) + " turns</span>" : "") +
       (c.summary ? '<span class="tail">' + esc(String(c.summary).slice(0, 40)) + "</span>" : "") +
       '<span class="tail">' + esc(c.status || "") +
       (c.duration ? " · " + esc(fmtDuration(c.duration)) : "") + "</span>" +
       '<span class="tail">' + esc(fmtTime(c.at)) + "</span>" +
-      '<button class="ghost tail" data-read="' + esc(c.id || "") + '" ' +
-        'title="show the transcript stored for this call">text</button>' +
+      '<button class="ghost tail" data-text="' + esc(c.peer) + '" ' +
+        'title="text this number on the AAWS Messages board">text</button>' +
       hit +
     "</li>";
   }).join(""));
-  renderCallText();
-}
-
-// The transcript under the list. The dialer answers with the text it already
-// stored at hangup, so nothing is transcribed again to read it.
-function renderCallText() {
-  const open = S.callId.length > 0;
-  $("#calltext-wrap").classList.toggle("hidden", !open);
-  if (!open) return;
-  const row = S.history.find((c) => String(c.id || "") === S.callId);
-  $("#calltext-peer").textContent = row ? row.peer : S.callId;
-  $("#calltext").textContent = S.callText;
-}
-
-function closeCallText() {
-  S.callId = "";
-  S.callText = "";
-  renderCallText();
 }
 
 function settingValue(key) {
@@ -987,8 +1080,6 @@ function render() {
   renderHeader();
   renderDial();
   renderContacts();
-  renderThreads();
-  renderThread();
   renderCalls();
   renderSettings();
 }
@@ -997,6 +1088,7 @@ function render() {
 
 function applyState(msg) {
   const previous = S.callState;
+  const wasIncoming = S.incoming;
   S.registered = !!msg.registered;
   S.callState = String(msg.state || "idle");
   S.peer = String(msg.peer || "");
@@ -1008,38 +1100,27 @@ function applyState(msg) {
   S.waiting = !!msg.waiting;
   S.parked = String(msg.parked || "");
   S.stateAt = Date.now();
+  // AAWS 12/14/2026: the backend has reported a state, so the Call button is
+  // re-armed whether the call went through or not.
+  if (S.callState !== "idle") clearDialing();
   // A waiting call (a second one ringing behind the active one) keeps the
   // banner up just like a first ring does.
   S.incoming = S.callState === "ringing_in" || S.waiting;
+  // AAWS 12/15/2026: only on the edge, so a ring that lasts twenty seconds
+  // does not drag the tab back every time the state is polled.
+  if (S.incoming && !wasIncoming) showIncoming();
   // A finished call changes the history and the recordings list.
-  if (previous !== "idle" && S.callState === "idle") refresh();
-}
-
-function openThread(peer) {
-  // A name the book knows becomes its number before anything is sent, so the
-  // thread opens on the key the messages are stored under.
-  S.openPeer = resolveComposed(peer);
-  S.threadItems = [];
-  S.summaryText = "";
-  S.summarising = false;
-  S.pending = [];
-  dropRendered("#bubbles");
-  // The list marks the row straight away; the reply fills the bubbles.
-  renderThreads();
-  renderThread();
-  send("thread " + S.openPeer);
-}
-
-// What was typed becomes a peer. An exact contact name resolves to the number
-// messages are stored under, so a thread started by name is not stored under a
-// different key than the reply arrives on.
-function resolveComposed(text) {
-  const trimmed = text.trim();
-  const query = trimmed.toLowerCase();
-  for (const c of S.contacts) {
-    if (String(c.name).toLowerCase() === query || String(c.number) === trimmed) return String(c.number);
+  if (previous !== "idle" && S.callState === "idle") {
+    clearDialing();
+    // AAWS 12/14/2026 (v1.4): empty the number box when the call ends, so the
+    // next call does not start with the last number still in it.
+    $("#number").value = "";
+    // AAWS 12/14/2026: clear the banner when the call ENDS, not only when the
+    // next one starts. Any event line that arrives after this still sets its
+    // own message, because poll() applies the state before the lines.
+    notice("");
+    refresh();
   }
-  return trimmed;
 }
 
 function handleLine(msg) {
@@ -1058,26 +1139,10 @@ function handleLine(msg) {
   }
   if (msg.type === "contacts") {
     S.contacts = msg.items || [];
-    // A fresh directory starts its list from the top again.
-    S.contactRows = CONTACT_ROWS;
-    return;
-  }
-  if (msg.type === "threads") {
-    S.threads = msg.items || [];
     return;
   }
   if (msg.type === "history") {
     S.history = msg.items || [];
-    return;
-  }
-  if (msg.type === "transcript") {
-    // Only the row that asked; a stale reply for another call is dropped.
-    if (String(msg.id || "") !== S.callId) return;
-    const text = msg.text === null || msg.text === undefined ? "" : String(msg.text);
-    S.callText = text.length > 0 ? text
-      : "no transcript stored for this call - a recording is transcribed at " +
-        "hangup when ai.transcribe_cmd (or a key) is configured";
-    renderCallText();
     return;
   }
   if (msg.type === "probe") {
@@ -1088,28 +1153,12 @@ function handleLine(msg) {
     $("#probe").textContent = "test mic";
     return;
   }
-  if (msg.type === "thread") {
-    const peer = String(msg.peer || "");
-    const asked = String(msg.asked || peer);
-    // A thread opened by a contact name answers with the number it resolved to,
-    // so accept either spelling and stay on the number from then on.
-    if (peer !== S.openPeer && asked !== S.openPeer) return;
-    if (peer !== S.openPeer) {
-      S.openPeer = peer;
-      dropRendered("#bubbles");
-    }
-    S.threadItems = msg.items || [];
-    // Anything the dialer already stored is no longer pending.
-    const stored = new Set(S.threadItems.filter((m) => m.dir === "out").map((m) => m.text));
-    S.pending = S.pending.filter((p) => !stored.has(p.text));
-    return;
-  }
   if (msg.type === "sms") return;
   if (msg.type === "sync") {
     S.syncing = msg.state === "started";
     if (msg.state === "done") {
       notice("contacts updated (" + Number(msg.count || 0) + ")");
-      send("contacts");
+      send(contactsCommand());
     } else if (msg.state === "failed") {
       notice("sync failed: " + String(msg.message || "?"), true);
     } else {
@@ -1117,26 +1166,9 @@ function handleLine(msg) {
     }
     return;
   }
-  if (msg.type === "summary") {
-    S.summarising = msg.state === "started";
-    if (msg.state === "done") {
-      S.summaryText = String(msg.text || "");
-      notice("");
-    } else if (msg.state === "failed") {
-      S.summaryText = "";
-      notice("summary failed: " + String(msg.message || "?"), true);
-    }
-    return;
-  }
   if (msg.type !== "event") return;
 
   switch (msg.event) {
-    case "contact_added":
-      notice("saved " + String(msg.name || "") + " · " + String(msg.number || ""));
-      send("contacts");
-      break;
-    case "volume":
-      break;
     case "ready":
       S.account = String(msg.account || "");
       S.domain = String(msg.domain || "");
@@ -1157,33 +1189,23 @@ function handleLine(msg) {
     case "incoming_call":
       S.caller = String(msg.display || msg.from || "unknown");
       S.incoming = true;
+      showIncoming();
       notice("");
       break;
     case "message":
       notice(String(msg.from) + ": " + String(msg.text));
-      refresh();
-      if (S.openPeer === String(msg.from)) send("thread " + S.openPeer);
       break;
-    case "message_sent": {
-      const text = String(msg.text || "");
-      S.pending = S.pending.filter((p) => p.text !== text);
-      notice(msg.delivered === false
-        ? "accepted for " + String(msg.peer) + " - the server did not confirm delivery"
-        : "sent to " + String(msg.peer));
-      refresh();
-      if (S.openPeer === String(msg.peer)) send("thread " + S.openPeer);
+    case "message_sent":
+      notice("sent to " + String(msg.peer));
       break;
-    }
-    case "message_failed": {
-      const text = String(msg.text || "");
-      S.pending = S.pending.filter((p) => p.text !== text);
+    case "message_failed":
       notice("not sent: " + String(msg.message || "?"), true);
       break;
-    }
     case "busy":
       notice("line busy - " + String(msg.from) + " is calling", true);
       break;
     case "remote_hangup":
+      clearDialing();
       notice("call ended by the other side");
       break;
     case "waiting_ended":
@@ -1227,6 +1249,7 @@ function handleLine(msg) {
       }
       break;
     case "error":
+      clearDialing();
       notice(String(msg.message), true);
       break;
   }
@@ -1249,7 +1272,6 @@ async function poll() {
       // snapshots again instead of silently showing stale lists.
       refresh();
       send("settings");
-      if (S.openPeer) send("thread " + S.openPeer);
     }
     if (data.state) applyState(data.state);
     for (const line of data.lines) handleLine(line);
@@ -1264,6 +1286,67 @@ async function poll() {
 
 // --- interaction ----------------------------------------------------------
 
+// AAWS 12/14/2026: local keypad feedback. The backend sends no early media, so
+// pressing a key produced no sound at all. These are the real DTMF pairs, made
+// in the page with Web Audio - they are feedback for the person at the keyboard
+// and are never sent down the line. The backend still does the real `dtmf`.
+const DTMF = {
+  "1": [697, 1209], "2": [697, 1336], "3": [697, 1477],
+  "4": [770, 1209], "5": [770, 1336], "6": [770, 1477],
+  "7": [852, 1209], "8": [852, 1336], "9": [852, 1477],
+  "*": [941, 1209], "0": [941, 1336], "#": [941, 1477],
+};
+
+let audioCtx = null;
+
+function keyTone(key) {
+  const pair = DTMF[key];
+  if (!pair || KEY_TONE_GAIN <= 0 || KEY_TONE_SECS <= 0) return;
+  try {
+    if (audioCtx === null) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = new Ctx();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const at = audioCtx.currentTime;
+    const end = at + KEY_TONE_SECS;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(KEY_TONE_GAIN, at + 0.008);
+    gain.gain.setValueAtTime(KEY_TONE_GAIN, end - 0.015);
+    gain.gain.linearRampToValueAtTime(0, end);
+    gain.connect(audioCtx.destination);
+    for (const hz of pair) {
+      const osc = audioCtx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(hz, at);
+      osc.connect(gain);
+      osc.start(at);
+      osc.stop(end + 0.02);
+    }
+  } catch (e) {
+    // No output device, or audio blocked. Silence is not worth an error line.
+  }
+}
+
+// AAWS 12/15/2026: bring the Dial tab forward for a ringing call. The banner,
+// Answer and Decline all live there, so a call that arrives while Contacts or
+// Msgs is open is otherwise audible and invisible.
+function showIncoming() {
+  if (SWITCH_TO_DIAL_ON_RING && S.tab !== "dial") switchTab("dial");
+  // AAWS 12/15/2026: ask the Windows host to raise its window. Only the
+  // WebView2 host is listening; a browser tab has no chrome.webview and the
+  // try/catch keeps a missing one from killing the rest of the handler.
+  try {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage("ring");
+    }
+  } catch (e) {
+    // No host to tell. The tab switch above has already happened.
+  }
+}
+
 function switchTab(tab) {
   S.tab = tab;
   for (const button of document.querySelectorAll("nav button")) {
@@ -1274,11 +1357,12 @@ function switchTab(tab) {
   }
   if (tab === "setup") send("settings");
   else if (tab !== "dial") refresh();
-  if (tab === "msgs" && S.openPeer.length === 0) send(threadsCommand());
+  if (tab === "msgs") showBoard();
   render();
 }
 
 function typeKey(key) {
+  keyTone(key);
   if (S.callState === "active") {
     send("dtmf " + key);
     return;
@@ -1287,23 +1371,91 @@ function typeKey(key) {
   field.value = (field.value || "") + key;
 }
 
+// AAWS 12/14/2026: one place that takes the Call button out of its dialing
+// state, so every path - answered, rejected, hung up, or nothing at all -
+// leaves it armed.
+let dialTimer = null;
+
+function clearDialing() {
+  if (dialTimer !== null) {
+    clearTimeout(dialTimer);
+    dialTimer = null;
+  }
+  S.dialing = false;
+  $("#call").disabled = false;
+}
+
 function dial() {
   const field = $("#number");
   const target = (field.value || "").trim();
   if (target.length === 0) return;
+  // AAWS 12/14/2026: a second press sent a second `call` command, which came
+  // back as error.Busy -> "already in a call" and then sat in the footer. The
+  // button is dead from the press until the backend reports a state.
+  if (S.dialing || S.callState !== "idle") return;
+  S.dialing = true;
+  $("#call").disabled = true;
   notice("");
   send("call " + target);
+  // The backend stays idle while the far end rings, so the hold cannot key off
+  // the state alone. It ends when the call connects or fails; this is only the
+  // backstop for a command that lands nowhere.
+  if (dialTimer !== null) clearTimeout(dialTimer);
+  dialTimer = setTimeout(clearDialing, DIAL_HOLD_SECS * 1000);
 }
 
-function sendSms() {
-  const draft = $("#draft");
-  const text = (draft.value || "").trim();
-  if (!S.openPeer || !text) return;
-  S.pending.push({ text });
-  send("sms " + S.openPeer + " " + text);
-  draft.value = "";
-  dropRendered("#bubbles");
-  renderThread();
+// AAWS 12/15/2026 (v1.7): the board frame. src is set once, the first time the
+// Msgs tab is opened, so nothing reaches the server while the app is starting.
+// Reload re-sets src with a changing parameter, because the frame is on a
+// different origin than this page and its own location cannot be touched.
+function setBoard(url) {
+  const frame = $("#boardframe");
+  if (frame) frame.setAttribute("src", url);
+}
+
+function showBoard() {
+  const frame = $("#boardframe");
+  if (frame && !frame.getAttribute("src")) frame.setAttribute("src", BOARD_URL);
+}
+
+// The board list again, cache-busted, whatever the frame was showing.
+function openBoardList() {
+  setBoard(BOARD_URL + (BOARD_URL.indexOf("?") < 0 ? "?" : "&") + "t=" + Date.now());
+  switchTab("msgs");
+}
+
+// AAWS 12/15/2026 (v1.8): the board's compose screen. It searches by name,
+// Customer ID or any part of a number, so a number never texted before can be
+// reached without pasting anything.
+function openBoardNew() {
+  setBoard(BOARD_URL + (BOARD_URL.indexOf("?") < 0 ? "?" : "&") + "new=1");
+  switchTab("msgs");
+}
+
+// Ten digits is what a thread is keyed on, so 1-800 and +1 forms are trimmed
+// and anything that is not a plain number is refused rather than guessed at.
+function tenDigits(value) {
+  const digits = String(value || "").replace(/[^0-9]/g, "");
+  if (digits.length === 11 && digits.charAt(0) === "1") return digits.slice(1);
+  return digits.length === 10 ? digits : "";
+}
+
+// AAWS 12/15/2026 (v1.8): open the board at one number's thread.
+function openBoardNumber(value) {
+  const num = tenDigits(value);
+  if (num.length !== 10) {
+    notice("a ten-digit number is needed to open a message thread", true);
+    return;
+  }
+  setBoard(BOARD_URL + (BOARD_URL.indexOf("?") < 0 ? "?" : "&") + "num=" + num);
+  switchTab("msgs");
+}
+
+// The Dial tab's text button: whatever is in the number box, or the number of
+// the call that is up when the box is empty.
+function textDialled() {
+  const typed = ($("#number").value || "").trim();
+  openBoardNumber(typed.length > 0 ? typed : S.peer);
 }
 
 function wire() {
@@ -1341,114 +1493,57 @@ function wire() {
     if (event.key === "Enter") dial();
   });
 
+  // AAWS 12/13/2026: the list narrows as each letter is typed. 120ms is short
+  // enough to feel immediate and long enough that holding a key down does not
+  // put one request per repeat on the wire; the dialer is on loopback, so the
+  // round trip is sub-millisecond either way.
+  let searchTimer = null;
+  function runSearch() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { searchTimer = null; send(contactsCommand()); }, 120);
+  }
   $("#search").addEventListener("input", (event) => {
     S.search = event.target.value;
-    S.contactRows = CONTACT_ROWS;
-    renderContacts();
+    $("#searchclear").hidden = S.search.length === 0;
+    runSearch();
   });
-  $("#morecontacts").addEventListener("click", () => {
-    S.contactRows += CONTACT_ROWS;
-    renderContacts();
+  // Escape clears it too - the habit of anyone who types for a living.
+  $("#search").addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && S.search.length > 0) {
+      event.preventDefault();
+      clearSearch();
+    }
   });
+  function clearSearch() {
+    S.search = "";
+    $("#search").value = "";
+    $("#searchclear").hidden = true;
+    $("#search").focus();
+    runSearch();
+  }
+  $("#searchclear").addEventListener("click", clearSearch);
   $("#sync").addEventListener("click", () => {
     S.syncing = true;
     renderContacts();
     send("sync");
   });
   $("#contactlist").addEventListener("click", (event) => {
+    // The text button messages the contact; the rest of the row still puts the
+    // number in the dialer, which is what it did before.
+    const texter = event.target.closest("button[data-text]");
+    if (texter) {
+      openBoardNumber(texter.dataset.text || "");
+      return;
+    }
     const row = event.target.closest("li[data-number]");
     if (!row) return;
     $("#number").value = row.dataset.number;
     switchTab("dial");
   });
 
-  // The sliders: the label follows the thumb while it is dragged and the
-  // command goes out on release, so a drag is one command and not one per pixel.
-  for (const vol of [
-    { slider: "#micvol", label: "#micvalue", command: "mic" },
-    { slider: "#speakervol", label: "#speakervalue", command: "speaker" },
-  ]) {
-    const slider = $(vol.slider);
-    let saved = 100;
-    try { saved = Number(localStorage.getItem("vol." + vol.command)) || 100; } catch (e) {}
-    saved = Math.min(100, Math.max(0, saved));
-    slider.value = String(saved);
-    $(vol.label).textContent = saved + "%";
-    // Sent once at startup so a fresh call starts where the sliders are.
-    send(vol.command + " " + saved);
-    slider.addEventListener("input", () => {
-      $(vol.label).textContent = slider.value + "%";
-    });
-    slider.addEventListener("change", () => {
-      const value = Number(slider.value);
-      $(vol.label).textContent = value + "%";
-      try { localStorage.setItem("vol." + vol.command, String(value)); } catch (e) {}
-      send(vol.command + " " + value);
-    });
-  }
-
-  const saveContact = () => {
-    const number = ($("#newnumber").value || "").trim();
-    const name = ($("#newname").value || "").trim();
-    if (!number) {
-      notice("a contact needs a number", true);
-      return;
-    }
-    send("contact add " + number + (name ? " " + name : ""));
-    $("#newnumber").value = "";
-    $("#newname").value = "";
-  };
-  $("#savecontact").addEventListener("click", saveContact);
-  for (const field of [$("#newname"), $("#newnumber")]) {
-    field.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") saveContact();
-    });
-  }
-
-  $("#threadlist").addEventListener("click", (event) => {
-    const row = event.target.closest("li[data-peer]");
-    if (row) openThread(row.dataset.peer);
-  });
-  // One command per pause in typing, as in the calls tab.
-  let threadTimer = 0;
-  $("#threadfind").addEventListener("input", (event) => {
-    S.threadQuery = event.target.value;
-    clearTimeout(threadTimer);
-    threadTimer = setTimeout(() => send(threadsCommand()), 180);
-  });
-  $("#threadfind").addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-    clearTimeout(threadTimer);
-    send(threadsCommand());
-  });
-  const openComposed = () => {
-    const field = $("#newpeer");
-    const peer = resolveComposed(field.value || "");
-    if (!peer) return;
-    field.value = "";
-    openThread(peer);
-  };
-  $("#newopen").addEventListener("click", openComposed);
-  $("#newpeer").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") openComposed();
-  });
-  $("#threadsave").addEventListener("click", () => {
-    if (S.openPeer) send("contact add " + S.openPeer);
-  });
-  $("#threadcall").addEventListener("click", () => {
-    if (S.openPeer) send("call " + S.openPeer);
-  });
-  $("#threadai").addEventListener("click", () => {
-    if (!S.openPeer || S.summarising) return;
-    S.summarising = true;
-    notice("summarising " + S.openPeer + "…");
-    send("summary " + S.openPeer);
-    renderThread();
-  });
-  $("#send").addEventListener("click", sendSms);
-  $("#draft").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") sendSms();
-  });
+  $("#boardnew").addEventListener("click", openBoardNew);
+  $("#boardlist").addEventListener("click", openBoardList);
+  $("#textnum").addEventListener("click", textDialled);
 
   $("#refreshcalls").addEventListener("click", () => send(historyCommand()));
   // One command per pause in typing rather than one per keystroke; the dialer
@@ -1456,7 +1551,6 @@ function wire() {
   let findTimer = 0;
   $("#callfind").addEventListener("input", (event) => {
     S.historyQuery = event.target.value;
-    closeCallText();
     clearTimeout(findTimer);
     findTimer = setTimeout(() => send(historyCommand()), 180);
   });
@@ -1466,19 +1560,11 @@ function wire() {
     send(historyCommand());
   });
   $("#calllist").addEventListener("click", (event) => {
-    // The transcript button reads the stored text; the rest of the row still
-    // puts the number in the dialer, which is what it did before.
-    const read = event.target.closest("button[data-read]");
-    if (read) {
-      const id = read.dataset.read || "";
-      if (S.callId === id) {
-        closeCallText();
-        return;
-      }
-      S.callId = id;
-      S.callText = "loading…";
-      renderCallText();
-      send("transcript " + id);
+    // The text button messages that number; the rest of the row still puts it
+    // in the dialer, which is what it did before.
+    const texter = event.target.closest("button[data-text]");
+    if (texter) {
+      openBoardNumber(texter.dataset.text || "");
       return;
     }
     const row = event.target.closest("li[data-peer]");
@@ -1486,7 +1572,6 @@ function wire() {
     $("#number").value = row.dataset.peer;
     switchTab("dial");
   });
-  $("#calltext-close").addEventListener("click", closeCallText);
 
   $("#rescan").addEventListener("click", () => {
     notice("asking the dialer for the devices again…");
@@ -1525,6 +1610,23 @@ function wire() {
       event.preventDefault();
     }
   });
+
+  // AAWS 12/14/2026: the theme picker is wired LAST and behind a guard. It used
+  // to sit in the middle of wire(); a missing or unhappy control there would
+  // throw and every listener after it - rescan, test mic, save, and the keyboard
+  // dialling handler above - would never attach, with no visible error.
+  try {
+    const box = $("#theme");
+    if (box) {
+      box.value = document.documentElement.getAttribute("data-theme") || DEFAULT_THEME;
+      box.addEventListener("change", (event) => {
+        applyTheme(event.target.value);
+        notice("colours changed - edit DEFAULT_THEME in panel.html to keep it");
+      });
+    }
+  } catch (e) {
+    // The panel works without a colour picker.
+  }
 }
 
 // The state line carries the call duration at the moment it changed, so tick
@@ -1537,3 +1639,4 @@ poll();
 </script>
 </body>
 </html>
+<!-- panel.html  v1.9  12/16/2026 09:20 AM Eastern  END of panel.html -->

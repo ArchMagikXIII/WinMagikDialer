@@ -8,9 +8,35 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The browser panel is the AAWS panel v1.9: a warm default theme with a
+  Colours picker (Dark, Light, Warm), the panel version beside the account, the
+  AAWS Messages board framed in the Msgs tab (`http://10.0.0.150:8089/m`),
+  `text` buttons on the Dial, Contacts and Calls tabs that open the board for
+  that number, `+ new` and `board` controls there, local DTMF key tones on the
+  keypad, amber notices that clear themselves, a `Dialing...` hold on the Call
+  button, and an incoming call that switches to the Dial tab and posts `ring`
+  to the host.
+- The Windows host raises and focuses its window when the panel posts `ring`,
+  hands a second launch's first argument (including `tel:` links) through the
+  `MagikDialer.Desktop.Activate.v1` pipe, and dials that number once the panel
+  is ready. A second launch exits 0; starting it with no number just restores
+  the window.
 - The Windows installer scenario checks the installed host's missing-runtime
   path as well: with `VOIPDIALER_TEST_NO_WEBVIEW2=1` the copy unpacked into the
   chosen folder exits 1, logs the reason in `host.log` and starts no backend.
+
+### Changed
+
+- Closing the Windows window minimizes it to the taskbar instead of stopping
+  the dialer, so incoming calls still arrive while it is minimized; the window
+  is resizable with a 360x520 minimum. End the process from Task Manager to
+  quit (the missing-runtime and backend-exit paths still close it themselves).
+- The browser panel dropped the old in-panel thread list and composer, the
+  call transcript viewer, the contact-add row and the Mic/Speaker sliders; the
+  backend commands behind them remain for the QML panel and the CLI.
+  `tests/panel_js_test.js` (149 checks), `tests/panel_dom_test.mjs` (22
+  checks), `tests/panel_test.sh` (89 checks) and the Windows suite's page
+  checks were updated for the new panel and host.
 
 ## [0.2.7] - 2026-12-15
 

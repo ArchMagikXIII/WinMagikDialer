@@ -82,30 +82,32 @@ update the Windows host and this document in the same change.
 | `windows/make-installer.ps1` | Packs `dist\VoIPDialer` into a zip (without ffmpeg unless `-WithFfmpeg`), embeds it in `windows\MagikDialerInstaller.cs` with csc, and writes the tracked `MagikDialer.exe` at the repository root. Embedding ffmpeg is for offline machines only: the result is over GitHub's 100 MB file limit, so it cannot be committed. |
 | `windows/MagikDialerInstaller.cs` | The single-file installer: extracts the embedded payload into `%LOCALAPPDATA%\Programs\VoIPDialer` (keeping `dialer.toml`), writes the Start Menu shortcut and the Apps entry, launches the app, and removes all of it with `-Uninstall` (keeping the config) via a scheduled self-delete. `-Dir <folder>` installs elsewhere (an upgrade reuses the folder recorded in the Apps entry, and a drive root is refused because uninstall empties it), `-Desktop` adds a desktop shortcut, `-NoLaunch` skips the launch, and video gets ffmpeg from a download: when `ffmpeg.exe`/`ffplay.exe` are neither beside the app nor on `PATH` it offers to fetch them into the folder (`-WithFfmpeg` does that without asking, `-NoFfmpeg` never does). |
 | `MagikDialer.exe` | Tracked, ready-to-copy installer built by `windows\make-installer.ps1`. Rebuild and commit it whenever the app changes, or other machines install a stale build. |
-| `windows/smoke-test.ps1` | Launches the packaged app, checks the window, backend, token redaction, 404/403 refusals, the missing-WebView2-runtime exit and clean shutdown, then exits non-zero on failure. |
+| `windows/smoke-test.ps1` | Launches the packaged app and checks the window, backend, token redaction, 404/403 refusals, the missing-WebView2-runtime exit, close-to-minimize with the backend still running, second-launch activation/handoff and restore, and clean tree shutdown (25 checks). |
 | `windows/integration-test.ps1` | The Windows port of `tests/integration_test.sh`: puts the bundled ffmpeg in `dist\VoIPDialer` on `PATH` and drives `zig-out\bin\voipdialer.exe` against `tests/fake_sip_server.py` through registration, a refused registration, calls, stereo recording with a local transcription, a two-sided call whose microphone is a WAV (`VOIPDIALER_CAPTURE_WAV`) for the turn-splitting and `turns: N` checks (`turns` on the `ipc` `history` rows too), SRTP, video in both directions, CANCEL, proxy routing, IPC, the panel's video notice and its `get video` download, transfer, call waiting (with the parked call's re-INVITE applied), hold through the audio (a WAV for the microphone, `COUNT_CLIENT_RTP=1` and `idle N ms` on the server, the peer's silence read back from the recording), a session timer refreshing a held call, a refused call ACKed before its retransmission, a refresh refused `491` and retried, the daemon, a busy `local_port`, a `MagikDialer.exe` install/uninstall round trip (skipped when the app is already installed; `-Installer <exe>` points it at a freshly built copy, which is what CI runs), including the installed host's missing-runtime exit (`VOIPDIALER_TEST_NO_WEBVIEW2=1`), and `doctor --json`, `--capture` and the timed `--transcribe` probe. |
 | `windows/daemon-stop.py` | Starts `daemon` in its own process group, sends `CTRL_BREAK_EVENT` after a delay and returns its exit code, so the suite can check the graceful stop Windows has instead of `SIGTERM`. |
 | `.github/workflows/windows.yml` | Fork-only CI job: runs the unit tests and the standalone build on `windows-latest`, verifies the payload and version metadata, runs the integration suite (including the suite's own installer/ffmpeg round trip against the exe it just built), uploads the artifact. Keep it separate from upstream's `ci.yml` to avoid merge conflicts. |
 | `windows/app.manifest` | Per-monitor DPI awareness and supported-OS declarations. |
 | `windows/app.ico`, `windows/make-icon.ps1` | App/taskbar icon matching `packaging/voipdialer.svg`. |
 | `windows/dialer.toml` | Starter config used when the repo has no `dialer.toml`: loopback and `register = false` so the app opens before a PBX is configured. |
-| `gui/panel.html` | Cross-platform panel. The black theme and `?app=1` standalone layout are fork-specific; upstream logic, DOM ids and protocol handling must be preserved during merges. |
+| `gui/panel.html` | Cross-platform panel, the AAWS panel v1.9 from `Documents/AAF` (themes with default `warm`, `PANEL_VERSION`, the AAWS Messages board frame and `text` buttons). The `?app=1` standalone layout is fork-specific; preserve the AAWS logic, DOM ids and host `ring` message during merges. |
 | `README.md` Windows section | Keep the Windows build/host documentation accurate when upstream edits nearby text. |
 | `.gitignore` | `dist/` is ignored; the build output never goes into Git. |
 
 ## UI invariants
 
-The Windows app should stay pure black, minimal and professional:
+The browser panel is the AAWS v1.9 panel (default theme `warm`; the Colours
+select switches `dark`, `light` and `warm`; `PANEL_VERSION` is shown in the
+header). Those themes replace the fork's old pure-black-only styling, so port
+AAWS panel updates rather than re-applying a black stylesheet:
 
-- Background `#000000`, near-black surfaces, hairline `#1b1b1f` borders.
-- Teal accent `#14b8a6` (`#2dd4bf` on hover), white primary text.
-- Tab labels stay at **13.5px** (and the active tab keeps its 2px teal
-  underline).
-- The dial pad fills the vertical space instead of leaving a gap under the Call
-  button; keypad letters are part of the design.
+- The Msgs tab frames the AAWS Messages board (`BOARD_URL`); the `text`
+  buttons on Dial, Contacts and Calls open the board for that number, and the
+  board is the single source of message state.
 - Browser mode keeps the 400x660 floating card. `?app=1` switches to the
   full-bleed `html.standalone` layout used by the native window.
 - Keep the native title bar; do not replace it with custom window chrome.
+- Keep the AAWS panel version comment and bump `PANEL_VERSION` when the page
+  changes.
 
 ## Build and test
 
@@ -154,7 +156,7 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
 
 `windows\smoke-test.ps1` checks, with no manual clicking:
 
-- the window opens with the black UI, 13.5px tab labels and no browser chrome;
+- the window opens with the AAWS panel, no browser chrome, and the title `VoIP Dialer`;
 - without the WebView2 runtime (`VOIPDIALER_TEST_NO_WEBVIEW2=1`) it logs the reason, starts no backend and exits 1;
 - the backend runs without a console window and listens on loopback;
 - `host.log` shows `<token>` but never the 32-character capability;
@@ -162,7 +164,12 @@ cannot leave a half-updated `dist\`. Close the window before rebuilding.
   returns 403;
 - `doctor` exits in a few seconds when no SIP server answers (the UDP
   `OPTIONS` ping times out instead of hanging);
-- closing the window exits the host and leaves no `voipdialer-backend.exe`;
+- closing the window minimizes it to the taskbar instead of stopping the host,
+  the backend keeps running (both the panel and its `ipc` child), and the window
+  is minimized;
+- a second launch hands off through the activation pipe, exits 0, leaves one
+  host and no second backend, and restores the existing window;
+- killing the host tree leaves no `voipdialer-backend.exe`;
 - `dist\VoIPDialer\dialer.toml` survives rebuilds.
 
 ### Local SIP check without a PBX
@@ -334,9 +341,10 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Upstream areas that need care
 
-- `gui/panel.html` — upstream UI logic and fork-specific styling live in the
-  same file. Re-apply the black theme and UI invariants if upstream rewrites
-  the stylesheet or markup.
+- `gui/panel.html` — the AAWS v1.9 panel (themes, board frame, `PANEL_VERSION`)
+  and the fork's `?app=1` standalone layout live in the same file. When porting
+  upstream, keep the AAWS panel and its host `ring` message and re-apply only
+  the fork's standalone pieces.
 - `src/cli.zig` (`cmdGui`, `cmdPanel`, `cmdIpc`) — upstream may change the
   panel/IPC contract; keep the host's URL parsing and `quit` shutdown working.
 - `src/panel.zig` — endpoint paths, the per-launch token URL and
@@ -361,19 +369,25 @@ run on Linux with `python3` and `/tmp`, so keep the two in step.
 
 ## Where things stand
 
-State as of 2026-12-15, at 0.2.7 (released) on top of upstream `4f3df8b` (the
-QML-pad call in `gui_smoke.sh`, merged after the 0.2.5 batch `bdf35c4`): the
-fork is up to date with upstream, `zig fmt --check build.zig src/`, `zig build test` (148 passed, 4
-skipped - upstream's POSIX-only cases), `zig build`, `zig build check-windows`,
-`node tests/panel_js_test.js` (156/0), `node tests/qml_js_test.js` (184/0) and
-`node tests/panel_dom_test.mjs` (36/0) pass. The full Windows suite passes (207
-passed, 0 failed, 3 skipped on the last run), `windows/tcp-test.ps1` is green
-(100 passed, 0 failed, 3 skipped), `windows/smoke-test.ps1` passes 17/17 (the
-machine has the WebView2 runtime again, version 158.0.4370.61; the extra four
-checks are the missing-runtime path via `VOIPDIALER_TEST_NO_WEBVIEW2=1`), and
-the suite now also checks the caller ID on Windows (`From` and
-`P-Asserted-Identity`), while `tests/fake_sip_server.py` survives Windows UDP
-resets and replays the cached 200 for a retransmitted INVITE. `9e11f43` is
+State as of 2026-12-16, at 0.2.7 (released) on top of upstream `4f3df8b` (the
+QML-pad call in `gui_smoke.sh`, merged after the 0.2.5 batch `bdf35c4`), with
+the AAWS panel v1.9 and host changes from `Documents/AAF/MagikDialer` ported
+in: the browser panel is the v1.9 copy (warm default theme, board frame,
+`text` buttons, `ring`), the host raises on `ring`, accepts second-launch
+`tel:` handoff and minimizes on close. `zig fmt --check build.zig src/`,
+`zig build test` (148 passed, 4 skipped - upstream's POSIX-only cases),
+`zig build`, `zig build check-windows`, `node tests/panel_js_test.js` (149/0),
+`node tests/qml_js_test.js` (184/0), `node tests/panel_dom_test.mjs` (22/0),
+`windows/smoke-test.ps1` (25/25) and the full Windows suite (209 passed, 0
+failed, 3 skipped on the last run) pass; `windows/tcp-test.ps1` remains green
+(100 passed, 0 failed, 3 skipped). `tests/panel_test.sh` and
+`tests/panel_browser_test.js` could not run on this Windows host (CI runs them
+on Linux). The machine has WebView2 runtime 158.0.4370.61;
+`VOIPDIALER_TEST_NO_WEBVIEW2=1` still exits 1 and logs the missing runtime.
+`MagikDialer.exe` was rebuilt (1.3 MB, sha256 `730fd5c7...`) and the installed
+app 0.2.7 in `%LOCALAPPDATA%\Programs\VoIPDialer` matches `dist` (host
+`3c37d59b...`, backend `4668f540...`, panel `f8b8ab54...`) with `dialer.toml`
+kept (`caller_id = "3527821543"`). `9e11f43` is
 released as `v0.2.7` (annotated tag on `adaa028`, the tracked `MagikDialer.exe`
 rebuilt at 0.2.7 from that tree, installed app 0.2.7 in
 `%LOCALAPPDATA%\Programs\VoIPDialer` with hashes matching `dist` and

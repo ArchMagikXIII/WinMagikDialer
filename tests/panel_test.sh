@@ -294,9 +294,11 @@ echo "== finding a conversation by what was written =="
 # The inbox filter runs in the dialer for the same reason as the calls one: the
 # page holds no messages. A conversation comes back only when one of its
 # messages holds every word, and it shows that message rather than its latest.
-grep -q 'id="threadfind"' "$tmp/page.html"; check "the messages tab has a find box" "$?"
-grep -q 'function threadsCommand' "$tmp/page.html"
-check "the page sends the words with the threads command" "$?"
+grep -q 'id="boardframe"' "$tmp/page.html"; check "the messages tab frames the AAWS Messages board" "$?"
+grep -q 'const BOARD_URL = "http://10.0.0.150:8089/m"' "$tmp/page.html"
+check "the page points the frame at the board" "$?"
+grep -q 'const PANEL_VERSION = "[0-9]*\.[0-9]*"' "$tmp/page.html"
+check "the page carries its panel version" "$?"
 # The poll body is one JSON line, so count occurrences, not matching lines.
 thread_snaps() { poll | grep -o '"type":"threads"' | wc -l; }
 wait_threads() {
@@ -340,11 +342,11 @@ poll | grep -q '"type":"probe","state":"\(ok\|silent\|none\|failed\)","message":
 check "the probe line carries a state and a message" "$?"
 
 echo "== the transcript behind a call =="
-# Both GUIs expand a call row by sending the id the history snapshot now
-# carries. The calls above were made with recording and AI off, so nothing was
-# transcribed: the answer has to say so rather than invent text.
-grep -q 'id="calltext"' "$tmp/page.html"; check "the calls tab has a transcript pane" "$?"
-grep -q 'button\[data-read\]' "$tmp/page.html"; check "a call row offers its stored transcript" "$?"
+# The backend still answers a transcript request for the GUIs that expand a
+# call row. The browser panel has no transcript pane any more: calls and
+# contacts rows carry a text button that opens the AAWS Messages board.
+grep -q 'id="textnum"' "$tmp/page.html"; check "the Dial tab has a text button" "$?"
+grep -q 'button\[data-text\]' "$tmp/page.html"; check "a call or contact row offers its text button" "$?"
 post "history" > /dev/null
 await '"type":"history"' 32; check "the history snapshot arrives" "$?"
 call_id=$(poll | grep -o '"type":"history".*' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)

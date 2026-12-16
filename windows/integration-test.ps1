@@ -1086,24 +1086,25 @@ else:
         Start-Sleep -Milliseconds 500
     }
 
-    # --- the messages page's own logic --------------------------------------
-    # The page is the one part of the messages tab written in JavaScript, so
-    # `tests/panel_dom_test.mjs` runs it against a stub DOM: the conversation
-    # list stays beside an open thread, every row names the contact with the
-    # number under it, and a thread opened by name settles on the number. It
-    # needs no dialer and no PBX, only node, which every Windows runner has.
+    # --- the browser panel's own logic --------------------------------------
+    # `tests/panel_dom_test.mjs` runs the page's script against a stub DOM: the
+    # panel version shows in the header, contact and call rows carry text
+    # buttons that open the AAWS Messages board at the number, the board frame
+    # loads only when the Msgs tab is opened, and a ring switches to Dial and
+    # posts "ring" to the Windows host. It needs only node, which every Windows
+    # runner has.
     if (Test-Scenario 'panel-page') {
         $dir = New-ScenarioDir 'panel-page'
         $node = Get-Command node -ErrorAction SilentlyContinue
         if (-not $node) {
-            Skip 'the messages page keeps its list and names each thread (node is not installed)'
+            Skip 'the panel page frames the board and shows its version (node is not installed)'
         } else {
             $pageLog = Join-Path $dir 'panel-page.log'
             $output = & $node.Source (Join-Path $root 'tests\panel_dom_test.mjs') (Join-Path $root 'gui\panel.html') 2>&1
             $code = $LASTEXITCODE
             $output | Set-Content -LiteralPath $pageLog
             $output | Write-Host
-            Check ($code -eq 0) 'the messages page keeps its list and names each thread'
+            Check ($code -eq 0) 'the panel page frames the board and shows its version'
         }
     }
 
@@ -1576,10 +1577,12 @@ w.close()
             try { $page = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 5).Content } catch {}
             Check ($page -match 'id="probe"') 'the served page has the test-mic button'
             Check ($page -match 'send\("probe"\)') 'the button sends the probe command'
-            Check ($page -match 'id="calltext"') 'the server page has the transcript pane'
-            Check ($page -match 'button\[data-read\]') 'a call row offers its stored transcript'
+            Check ($page -match 'id="textnum"') 'the Dial tab has a text button'
+            Check ($page -match 'id="boardframe"') 'the messages tab frames the AAWS Messages board'
+            Check ($page -match 'const BOARD_URL = "http://10\.0\.0\.150:8089/m"') 'the frame points at the board'
+            Check ($page -match 'const PANEL_VERSION = "\d+\.\d+"') 'the page carries its panel version'
+            Check ($page -match 'button\[data-text\]') 'contacts and calls rows offer a text button'
             Check ($page -match 'id="callfind"') 'the calls tab has the find box'
-            Check ($page -match 'id="threadfind"') 'the messages tab has the find box'
             Check ($page -match 'class="hit"') 'a filtered call row draws the line that matched'
 
             try {

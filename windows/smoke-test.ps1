@@ -171,6 +171,7 @@ try {
     } while ((Get-Date) -lt $deadline)
     Check ($backends.Count -ge 1) 'the backend starts'
 
+    $backendCount = (Get-BackendProcesses).Count
     $backendPids = @($backends | ForEach-Object { $_.Id })
     $port = 0
     $deadline = (Get-Date).AddSeconds(10)
@@ -204,11 +205,55 @@ try {
             'a foreign Host is refused'
     }
 
+    # The window is the phone: closing it minimizes to the taskbar and keeps
+    # the dialer running so an incoming call can still ring. The host is the
+    # only window, and a second launch hands off to it instead of opening one.
     if (-not $app.HasExited) { $null = $app.CloseMainWindow() }
-    $exited = $app.WaitForExit(10000)
-    Check $exited 'closing the window exits the host'
+    Start-Sleep -Milliseconds 600
+    $app.Refresh()
+    Check (-not $app.HasExited) 'closing the window minimizes instead of quitting'
+    Check ((Get-BackendProcesses).Count -eq $backendCount) 'the backend keeps running while minimized'
+    if (-not ('VoipDialerSmoke.Win32' -as [type])) {
+        Add-Type -Namespace VoipDialerSmoke -Name Win32 -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+'@
+    }
+    if ($app.MainWindowHandle -ne 0) {
+        Check ([VoipDialerSmoke.Win32]::IsIconic($app.MainWindowHandle)) 'the window is minimized'
+    } else {
+        Check $false 'the window is minimized (no main window handle)'
+    }
+
+    $second = $null
+    try {
+        $second = Start-Process -FilePath $hostExe -WorkingDirectory $dist -PassThru
+        $secondExited = $second.WaitForExit(10000)
+        Check $secondExited 'a second launch hands off to the running window and exits'
+        Check ($secondExited -and $second.ExitCode -eq 0) 'the second launch exits 0'
+    } finally {
+        if ($second -and -not $second.HasExited) {
+            & taskkill /PID $second.Id /T /F 2>$null | Out-Null
+        }
+    }
+    Start-Sleep -Milliseconds 800
+    $app.Refresh()
+    Check ((Get-Process -Name 'VoIPDialer' -ErrorAction SilentlyContinue).Count -eq 1) 'only one host is running'
+    Check ((Get-BackendProcesses).Count -eq $backendCount) 'no second backend starts'
+    if ($app.MainWindowHandle -ne 0) {
+        Check (-not [VoipDialerSmoke.Win32]::IsIconic($app.MainWindowHandle)) 'the second launch restores the window'
+    } else {
+        Check $false 'the second launch restores the window (no main window handle)'
+    }
+
+    # There is no close-to-quit in the window by design; stop the test copy the
+    # way Task Manager would and check the tree goes with it.
+    if (-not $app.HasExited) {
+        & taskkill /PID $app.Id /T /F 2>$null | Out-Null
+    }
+    $stopped = $app.WaitForExit(10000)
+    Check $stopped 'stopping the host ends it'
     Start-Sleep -Milliseconds 500
-    Check ((Get-BackendProcesses).Count -eq 0) 'the backend exits with the host'
+    Check ((Get-BackendProcesses).Count -eq 0) 'the backend goes with the host tree'
 }
 finally {
     if ($app -and -not $app.HasExited) {

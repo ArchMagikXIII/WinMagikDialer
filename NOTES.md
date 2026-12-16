@@ -5,7 +5,7 @@ changed most recently, how it was verified, and what is known to be missing.
 User-facing documentation lives in `README.md`; this file is the record of
 decisions and state.
 
-Last updated: 2026-12-15.
+Last updated: 2026-12-16.
 
 ## Build and test
 
@@ -17,15 +17,16 @@ zig test src/main.zig -lc       # 148 passed, 4 skipped
 bash tests/integration_test.sh  # 139 checks, fake UDP SIP server
 bash tests/tcp_test.sh          # 124 checks, TCP/TLS/Opus/SRTP/reconnect/re-INVITE/glare
                                    # (4 SKIP without a capture source)
-bash tests/panel_test.sh        # 88 checks, the browser panel's HTTP API
+bash tests/panel_test.sh        # 89 checks, the browser panel's HTTP API
 bash tests/stress_test.sh       # 3 checks, 4 processes x 45 concurrent calls
 bash tests/gui_smoke.sh         # 20 checks, real clicks/keys and a call from the panel
-node tests/panel_js_test.js     # 156 checks, the browser page's script
+node tests/panel_js_test.js     # 149 checks, the browser page's script
+node tests/panel_dom_test.mjs   # 22 checks, the browser page against a stub DOM
 node tests/qml_js_test.js       # 184 checks, the QML panel's script
 node tests/panel_browser_test.js # 24 checks, the browser page in real Chromium, a call included
 bash tests/installed_panel_test.sh  # 11 checks, the installed panel and its child
 bash packaging/android/test-check-bundled-config.sh  # 23 checks, APK config gate
-.\windows\integration-test.ps1  # 203 checks, the Windows app end to end (PowerShell)
+.\windows\integration-test.ps1  # 209 checks, the Windows app end to end (PowerShell)
 .\windows\tcp-test.ps1          # 100 checks, TCP/TLS signalling on Windows (3 SKIP)
 zig build check-windows         # compile-only Windows cross-build
 ./install.sh                    # build + install binary, config, .desktop entry
@@ -53,6 +54,72 @@ exists and `zig` on `PATH` otherwise, which is how CI runs them.
   recordings and the real `dialer.toml` stay out of it (see `.gitignore`),
   so `dialer.toml.example` is the committed reference. `NOTES.md` and
   `README.md` remain the detailed record of decisions.
+
+## Latest increment: the AAWS panel v1.9 and host activation from Documents/AAF (complete)
+
+Source: `C:/Users/swyatt/Documents/AAF/MagikDialer` held a newer
+`gui/panel.html` (v1.9, 1642 lines, sha256
+`f8b8ab546c4033e7b15301b8f22f3270c78d66d7d1177f5b117f784055a49934`) and a
+custom host `MagikDialer.exe` (0.2.5, hash `b0803b47...`). Its
+`voipdialer-backend.exe` was older (0.2.5), so the repo backend at 0.2.7 was
+kept.
+
+### Panel
+
+`gui/panel.html` is that v1.9 copy verbatim: three themes with
+`DEFAULT_THEME = "warm"` and the Colours select (Dark, Light, Warm),
+`PANEL_VERSION = "1.9"` beside the account, the AAWS Messages board framed in
+the Msgs tab (`BOARD_URL = "http://10.0.0.150:8089/m"`), `+ new` and `board`
+buttons, `text` buttons on Dial, Contacts and Calls that open the board for
+that number, local keypad DTMF tones, amber notices that clear after
+`NOTICE_WARN_SECS`, the `DIAL_HOLD_SECS` hold on Call, and an incoming call
+that switches to the Dial tab and posts `ring` to the host. The old in-panel
+thread list and composer, call transcript viewer, contact-add row and
+Mic/Speaker sliders are gone; the backend commands behind them remain for the
+QML panel and CLI.
+
+`tests/panel_js_test.js` was rewritten for the new script (149 passed, 0
+failed), `tests/panel_dom_test.mjs` rewritten against a stub DOM (22 passed),
+`tests/panel_test.sh`'s page greps updated (89 checks; the Linux shell suite
+was not runnable on this Windows host, so CI runs it), and
+`windows/integration-test.ps1`'s `panel-page`/`panel-events` checks updated.
+
+### Host
+
+`windows/VoIPDialerHost.cs` ports the AAF host while keeping the repo's
+missing-WebView2 checks and `VOIPDIALER_TEST_NO_WEBVIEW2`, `host.log`, the
+missing-runtime exit code, the `VoIP Dialer` branding and version metadata
+0.2.7:
+
+- activation pipe `MagikDialer.Desktop.Activate.v1` (current user only) with
+  `Activation.Clean` stripping `tel:`, keeping dial characters and capping at
+  64 characters; a second launch of `Program.Main(string[] args)` hands off its
+  first argument, exits 0 (or shows `VoIP Dialer is already running.`), and the
+  running form restores/focuses and dials the number once the page is ready;
+- `WndProc` intercepts `WM_CLOSE` and minimizes instead, logging `close
+  requested by the window: minimizing instead`; `QuitForReal()` sets
+  `allowClose` for the missing-runtime and backend-exit paths;
+- a resizable window with `MinimumSize` 360x520, a listener thread calling
+  `RestoreAndFocus`, handling the panel's `ring` message via
+  `WebMessageReceived`, and injecting the pending number into `#number` after
+  `NavigationCompleted` (with a 1500 ms flush timer).
+
+`windows/smoke-test.ps1` now has 25 checks (close minimizes while the backend
+keeps running, second launch hands off and restores, taskkill tree cleanup) and
+passes 25/25. The full `windows/integration-test.ps1 -SkipBuild` run passes 209
+passed, 0 failed, 3 skipped (the installer scenario skips while the app is
+installed). `build-windows.ps1` rebuilt `dist\VoIPDialer` (new host and
+panel), `windows\make-installer.ps1 -SkipBuild` rebuilt the tracked
+`MagikDialer.exe` (1.3 MB, sha256 `730fd5c7...`), and
+`install-windows.ps1 -SkipBuild` installed the matching host
+(`3c37d59b...`), backend (`4668f540...`, still 0.2.7) and panel
+(`f8b8ab54...`) into `%LOCALAPPDATA%\Programs\VoIPDialer` while keeping
+`caller_id = "3527821543"`; the installed host metadata is 0.2.7.0.
+
+Not verified locally: `tests/panel_test.sh` (hung on Windows loopback/process
+semantics) and `tests/panel_browser_test.js` (skips here without a Unix-named
+browser; a temporary Windows-adapted run hung in Git Bash). CI runs both on
+Linux.
 
 ## Latest increment: the Windows CI timeout, retransmitted INVITEs and the missing-runtime path (complete)
 

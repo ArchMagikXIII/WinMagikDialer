@@ -33,10 +33,10 @@ zig build test                 # 141 unit tests
 bash tests/integration_test.sh # 139 end-to-end checks over UDP
 bash tests/tcp_test.sh         # 124 checks over TCP, TLS, Opus, SRTP, reconnect
                                # (4 skip when there is no capture source)
-bash tests/panel_test.sh       # 88 checks against the browser panel's HTTP API
+bash tests/panel_test.sh       # 89 checks against the browser panel's HTTP API
 bash tests/gui_smoke.sh        # 20 checks that click, type and place a call (needs a desktop)
 bash tests/installed_panel_test.sh # 11 checks on the installed panel (needs both)
-node tests/panel_js_test.js    # 157 checks on the browser page's script
+node tests/panel_js_test.js    # 149 checks on the browser page's script
 node tests/panel_browser_test.js # 24 checks on that page in real Chromium, including a call placed from the pad
 node tests/qml_js_test.js      # 184 checks on the QML panel's script
 zig build check-windows

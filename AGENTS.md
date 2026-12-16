@@ -36,7 +36,7 @@ bash tests/stress_test.sh                      # concurrent calls sharing an all
 bash tests/gui_smoke.sh                        # drives the real panel UI, a call from the pad included (needs a display)
 powershell -File windows/tcp-test.ps1          # the TCP/TLS suite against the Windows binary
 bash tests/installed_panel_test.sh             # the installed panel: named config, baked path, restart (needs ./install.sh and a display)
-node tests/panel_js_test.js                    # 157 checks on the browser page's script (needs node)
+node tests/panel_js_test.js                    # 149 checks on the browser page's script (needs node)
 node tests/qml_js_test.js                    # 184 checks on the QML panel's script (needs node)
 node tests/panel_browser_test.js             # 24 checks on the browser page in headless Chromium, a call from the pad included
 bash packaging/android/test-check-bundled-config.sh  # APK config gate, needs python3
@@ -101,10 +101,11 @@ need only `zig fmt --check` plus the suite that asserts what you touched
   `0.2.7`, and `CHANGELOG.md` has the dated `[0.2.7]` heading. The previous
   release is `0.2.6` (tag `v0.2.6`); both published four tarballs (x86_64/aarch64
   Linux, x86_64 Windows, aarch64 macOS) and `SHA256SUMS` cleanly.
-- Test counts on this tree: unit 141, integration 139, TCP 124, panel 88,
-  stress 3, `gui_smoke` 20 checks, `installed_panel_test` 11 checks, 157
+- Test counts on this tree: unit 141, integration 139, TCP 124, panel 89,
+  stress 3, `gui_smoke` 20 checks, `installed_panel_test` 11 checks, 149
   checks on the browser page's script
-  (`tests/panel_js_test.js`, needs `node`), 24 on the page in headless Chromium
+  (`tests/panel_js_test.js`, needs `node`), 22 on the page against a stub DOM
+  (`tests/panel_dom_test.mjs`), 24 on the page in headless Chromium
   (`tests/panel_browser_test.js`, skips without a browser), 184 on the QML
   panel's script
   (`tests/qml_js_test.js`, needs `node`), and 23 checks in the Android

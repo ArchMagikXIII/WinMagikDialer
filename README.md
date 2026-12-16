@@ -672,11 +672,11 @@ confirm the signalling and RTP path.
 zig build test                 # 148 unit tests: codecs, SRTP/SRTCP, framing, SIP, SDP, RTP, RTCP, config, store, contacts, HTTP, WAV, IPC, settings, devices, panel
 bash tests/integration_test.sh # 139 end-to-end checks against a fake UDP SIP server
 bash tests/tcp_test.sh         # 124 end-to-end checks over TCP, TLS, Opus, SRTP and reconnect, including a mid-call drop (4 report SKIP without a capture source)
-bash tests/panel_test.sh       # 88 checks driving the browser panel's HTTP API, token, origin, busy-port and 40000-contact checks included
+bash tests/panel_test.sh       # 89 checks driving the browser panel's HTTP API, token, origin, busy-port and 40000-contact checks included
 bash tests/stress_test.sh      # 4 processes place 45 calls at once (180 calls) to catch allocator races
 bash tests/gui_smoke.sh        # 20 checks that click and type into the panel, plus a call placed from the pad
 bash tests/installed_panel_test.sh  # 11 checks on the installed panel: named config, baked binary path, layout, a killed dialer restarted, nothing left behind (needs ./install.sh and a session)
-node tests/panel_js_test.js    # 156 checks on the browser page's script: parses, every element id exists, escaping, contact paging, the inbox and a thread, the calls list and a transcript, the settings form, the lines the dialer sends, tab switching, the wired buttons and polling (needs node)
+node tests/panel_js_test.js    # 149 checks on the browser page's script: parses, every element id exists, themes, panel version, the AAWS board frame and text buttons, contact paging, the calls list and find box, the settings form, the lines the dialer sends, dial hold, keypad tones, tab switching and polling (needs node)
 node tests/qml_js_test.js      # 184 checks on the QML panel's script: parses, the settings form, dial pad, tabs, threads and messages, the calls list, panel position, the dialer's restart budget, and every line the dialer sends (needs node)
 node tests/panel_browser_test.js  # 24 checks on the browser page in real headless Chromium: it loads, every tab switches and draws, the setup form matches the config, nothing overflows at 320/390/412 px, and a call placed from the pad reaches a fake SIP server, shows active with its clock, mutes and hangs up (needs node and a Chromium-family browser)
 zig build check-windows        # compile-only: cross-compiles the binary for Windows
@@ -792,8 +792,13 @@ as a console program:
 - **Desktop app** — `build-windows.ps1` builds `dist\VoIPDialer\`: a native
   WinForms window (`windows/VoIPDialerHost.cs`) that starts `voipdialer panel`
   without a console and hosts the page in WebView2. The window owns the backend
-  process, so closing it shuts the dialer down; there is no browser tab, chrome
-  or address bar. It needs the WebView2 runtime (installed with Edge on current
+  process; closing the window minimizes it to the taskbar so the dialer keeps
+  answering calls (Alt+F4 and the taskbar's Close do the same; end the process
+  from Task Manager to quit), and the window is resizable down to 360x520. The
+  panel can raise and focus the window for an incoming call; a second launch
+  hands its first argument (including a `tel:` link) to the running window and
+  dials it once the page is ready. There is no browser tab, chrome or address
+  bar. It needs the WebView2 runtime (installed with Edge on current
   Windows) and .NET Framework 4.x. When the WebView2 runtime is missing the
   window says so with Microsoft's download address, starts no backend and
   exits 1 instead of falling back to a browser tab. The folder keeps its own `dialer.toml`
@@ -801,8 +806,8 @@ as a console program:
   your checkout's `dialer.toml`: a config with a password in it is replaced in
   `dist\` by the starter `windows\dialer.toml`, and `windows\make-installer.ps1`
   refuses to pack a folder whose config still has one. `build-windows.ps1 -SmokeTest`
-  launches the packaged app, checks the window, token refusal and clean
-  shutdown, and closes it. The host carries product/version metadata, and the
+  launches the packaged app, checks the window, token refusal, close-to-minimize
+  and clean tree shutdown, and closes it. The host carries product/version metadata, and the
   build refuses while the app is open so `dist\` is never half-updated. When
   ffmpeg is on `PATH` or `%FFMPEG_DIR%` names its folder, `ffmpeg.exe` and
   `ffplay.exe` are copied into the folder, so video works without installing

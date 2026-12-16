@@ -12,8 +12,11 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -24,29 +27,85 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace VoipDialerHost
 {
+    internal static class Activation
+    {
+        internal const string PipeName = "MagikDialer.Desktop.Activate.v1";
+
+        // A number arriving on the command line or through the activation pipe:
+        // strip a tel: scheme, keep dial characters only, and cap the length.
+        internal static string Clean(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "";
+            string text = value.Trim();
+            if (text.StartsWith("tel:", StringComparison.Ordinal))
+                text = text.Substring(4);
+            var clean = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                bool keep = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '+' || c == '*' || c == '#' ||
+                    c == '@' || c == '.' || c == ':' || c == '-' || c == '_';
+                if (keep)
+                    clean.Append(c);
+                if (clean.Length >= 64)
+                    break;
+            }
+            return clean.ToString();
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
-        private static int Main()
+        private static int Main(string[] args)
         {
+            string number = Activation.Clean(args != null && args.Length > 0 ? args[0] : "");
             bool created;
             using (var mutex = new Mutex(true, "VoIPDialer.Desktop.SingleInstance", out created))
             {
                 if (!created)
                 {
-                    MessageBox.Show("VoIP Dialer is already running.", "VoIP Dialer",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    // A second launch hands its number (if any) to the running
+                    // window and wakes that window instead of opening another.
+                    if (!HandOff(number))
+                    {
+                        MessageBox.Show("VoIP Dialer is already running.", "VoIP Dialer",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                     return 0;
                 }
 
                 NativeMethods.SetCurrentProcessExplicitAppUserModelID("Magik.VoIPDialer");
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                var form = new MainForm();
+                var form = new MainForm(number);
                 Application.Run(form);
                 // Non-zero when the window could not start, so `voipdialer gui`
                 // and scripts see why it closed instead of a silent zero.
                 return form.ExitCode;
+            }
+        }
+
+        private static bool HandOff(string number)
+        {
+            try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); }
+            catch { }
+            try
+            {
+                using (var pipe = new NamedPipeClientStream(".", Activation.PipeName, PipeDirection.Out))
+                {
+                    pipe.Connect(4000);
+                    byte[] bytes = Encoding.UTF8.GetBytes(number ?? "");
+                    if (bytes.Length > 0)
+                        pipe.Write(bytes, 0, bytes.Length);
+                    pipe.Flush();
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
     }
@@ -63,16 +122,22 @@ namespace VoipDialerHost
         private string panelUrl;
         private StreamWriter logFile;
         private bool closing;
+        private bool panelReady;
+        private bool allowClose;
+        private volatile bool stopListening;
+        private string pendingNumber;
 
         // Set when the window could not show the panel; Program.Main returns it.
         internal int ExitCode { get; private set; }
 
-        public MainForm()
+        public MainForm(string pendingNumber)
         {
+            this.pendingNumber = Activation.Clean(pendingNumber);
             Text = "VoIP Dialer";
-            ClientSize = new Size(400, 660);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
+            MinimumSize = new Size(360, 520);
+            Size = MinimumSize;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.Black;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -94,6 +159,27 @@ namespace VoipDialerHost
             Controls.Add(status);
 
             Shown += OnShown;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_CLOSE = 0x10;
+            if (m.Msg == WM_CLOSE && !allowClose)
+            {
+                // The window is the phone: closing it keeps the dialer running
+                // in the taskbar so incoming calls still ring.
+                LogLine("close requested by the window: minimizing instead");
+                if (WindowState != FormWindowState.Minimized)
+                    WindowState = FormWindowState.Minimized;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private void QuitForReal()
+        {
+            allowClose = true;
+            Close();
         }
 
         private static string AppDir
@@ -133,9 +219,11 @@ namespace VoipDialerHost
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            LogLine("form closing, reason " + e.CloseReason + ", allowClose " + allowClose);
             if (closing)
                 return;
             closing = true;
+            stopListening = true;
             Hide();
             StopBackend();
         }
@@ -186,7 +274,7 @@ namespace VoipDialerHost
                     "Then start VoIP Dialer again.",
                     "VoIP Dialer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            Close();
+            QuitForReal();
         }
 
         private async void OnShown(object sender, EventArgs e)
@@ -206,6 +294,8 @@ namespace VoipDialerHost
                 Directory.CreateDirectory(userData);
                 Task<CoreWebView2Environment> environment =
                     CoreWebView2Environment.CreateAsync(null, userData, null);
+                Size = MinimumSize;
+                StartActivationListener();
 
                 panelUrl = await StartBackendAsync();
                 try
@@ -358,9 +448,173 @@ namespace VoipDialerHost
                 catch { }
             };
 
+            webView.CoreWebView2.WebMessageReceived += delegate(
+                object s, CoreWebView2WebMessageReceivedEventArgs e)
+            {
+                string message = "";
+                try { message = e.TryGetWebMessageAsString(); }
+                catch { }
+                if (message == "ring")
+                    RestoreAndFocus();
+            };
+
+            webView.CoreWebView2.NavigationCompleted += delegate(
+                object s, CoreWebView2NavigationCompletedEventArgs e)
+            {
+                panelReady = e.IsSuccess;
+                if (panelReady)
+                    FlushPendingNumber();
+            };
+
             // Full-bleed black layout for the app window; a browser tab keeps
             // the floating card.
             webView.Source = new Uri(url + (url.IndexOf('?') >= 0 ? "&" : "?") + "app=1");
+        }
+
+        private void StartActivationListener()
+        {
+            var thread = new Thread(ActivationLoop);
+            thread.IsBackground = true;
+            thread.Name = "VoIP Dialer activation";
+            thread.Start();
+        }
+
+        private static NamedPipeServerStream CreateActivationServer()
+        {
+            var security = new PipeSecurity();
+            security.AddAccessRule(new PipeAccessRule(
+                WindowsIdentity.GetCurrent().User,
+                (PipeAccessRights)131483,
+                AccessControlType.Allow));
+            return new NamedPipeServerStream(
+                Activation.PipeName,
+                PipeDirection.In,
+                1,
+                PipeTransmissionMode.Byte,
+                PipeOptions.None,
+                4096,
+                4096,
+                security);
+        }
+
+        private void ActivationLoop()
+        {
+            while (!stopListening)
+            {
+                try
+                {
+                    using (NamedPipeServerStream server = CreateActivationServer())
+                    {
+                        server.WaitForConnection();
+                        if (stopListening)
+                            return;
+                        string text;
+                        using (var reader = new StreamReader(server, Encoding.UTF8))
+                        {
+                            text = reader.ReadToEnd();
+                        }
+                        string number = Activation.Clean(text);
+                        try { BeginInvoke(new Action<string>(OnActivated), number); }
+                        catch { }
+                    }
+                }
+                catch
+                {
+                    if (stopListening)
+                        return;
+                    Thread.Sleep(250);
+                }
+            }
+        }
+
+        private void OnActivated(string number)
+        {
+            RestoreAndFocus();
+            if (!string.IsNullOrEmpty(number))
+                DialNumber(number);
+        }
+
+        private void RestoreAndFocus()
+        {
+            try
+            {
+                if (!Visible)
+                    Show();
+                if (WindowState == FormWindowState.Minimized)
+                    WindowState = FormWindowState.Normal;
+                Activate();
+                BringToFront();
+                NativeMethods.SetForegroundWindow(Handle);
+                if (webView != null && webView.Visible)
+                    webView.Focus();
+            }
+            catch { }
+        }
+
+        private void DialNumber(string raw)
+        {
+            string number = Activation.Clean(raw);
+            if (number.Length == 0)
+                return;
+            if (!panelReady || webView == null || webView.CoreWebView2 == null)
+            {
+                pendingNumber = number;
+                return;
+            }
+            string script = "(function(n){var f=document.getElementById('number');if(!f)return 'no field';" +
+                "f.value=n;if(typeof dial==='function'){dial();return 'ok';}return 'no dial';})(" +
+                JsString(number) + ")";
+            try
+            {
+                webView.CoreWebView2.ExecuteScriptAsync(script);
+            }
+            catch (Exception ex)
+            {
+                LogLine("dial: " + ex.Message);
+            }
+        }
+
+        private static string JsString(string value)
+        {
+            string text = value ?? "";
+            var builder = new StringBuilder(text.Length + 2);
+            builder.Append('"');
+            foreach (char c in text)
+            {
+                if (c == '"' || c == '\\')
+                {
+                    builder.Append('\\');
+                    builder.Append(c);
+                }
+                else if (c >= ' ' && c <= '~')
+                {
+                    builder.Append(c);
+                }
+                else
+                {
+                    builder.Append("\\u");
+                    builder.Append(((int)c).ToString("x4"));
+                }
+            }
+            builder.Append('"');
+            return builder.ToString();
+        }
+
+        private void FlushPendingNumber()
+        {
+            if (string.IsNullOrEmpty(pendingNumber))
+                return;
+            string number = pendingNumber;
+            pendingNumber = null;
+            var timer = new System.Windows.Forms.Timer();
+            timer.Interval = 1500;
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                timer.Dispose();
+                DialNumber(number);
+            };
+            timer.Start();
         }
 
         private void OnBackendExit()
@@ -376,9 +630,10 @@ namespace VoipDialerHost
             }
 
             closing = true;
+            stopListening = true;
             MessageBox.Show(this, "The dialer backend stopped." + TailLog(), "VoIP Dialer",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
-            Close();
+            QuitForReal();
         }
 
         private void StopBackend()
@@ -505,5 +760,13 @@ namespace VoipDialerHost
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         internal static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+        [DllImport("user32.dll")]
+        internal static extern bool AllowSetForegroundWindow(int processId);
+
+        [DllImport("user32.dll")]
+        internal static extern bool SetForegroundWindow(IntPtr hwnd);
+
+        internal const int ASFW_ANY = -1;
     }
 }
